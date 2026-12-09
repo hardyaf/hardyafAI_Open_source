@@ -3,7 +3,7 @@ package family.hardy.home.model
 import android.graphics.Bitmap
 
 enum class WorkspaceTab(val label: String, val wire: String) {
-    Chat("Conversation", "chat"), Lists("Lists", "lists"), Contacts("People", "contacts"),
+    Chat("Conversation", "chat"), Lists("Lists", "lists"), Contacts("Rolodex", "contacts"),
     Wiki("Knowledge", "wiki"), Receipts("Receipts", "receipts"),
 }
 enum class InteractionMode(val label: String, val wire: String) {

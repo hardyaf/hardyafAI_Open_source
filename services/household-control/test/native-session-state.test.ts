@@ -74,3 +74,11 @@ test("restricted inputs cannot select host paths or mismatched helper namespaces
   assert.throws(() => validateRestrictedAttachments([{ type: "file", fileName: "../secrets", mimeType: "text/plain", content: "", sizeBytes: 0 }], "household-analysis"));
   assert.throws(() => validateRestrictedAttachments([{ type: "file", fileName: "input.txt", mimeType: "text/plain", content: "aGVsbG8=", sizeBytes: 2 }], "household-analysis"));
 });
+
+test("native context failures are classified only for their correlated terminal run",()=>{
+  const row={status:"failed",lastRunId:"failed-run",lastRunError:"Context overflow: prompt too large for the model. Try a new chat."};
+  assert.equal(stateFromRow(row,"failed-run").failureCode,"native_context_overflow");
+  assert.equal(stateFromRow(row,"different-run").failureCode,undefined);
+  assert.equal(stateFromRow({...row,status:"running"},"failed-run").failureCode,undefined);
+  assert.equal(stateFromRow({...row,lastRunError:"Other internal failure"},"failed-run").failureCode,undefined);
+});

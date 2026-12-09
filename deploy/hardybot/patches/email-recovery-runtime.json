@@ -1,0 +1,21 @@
+{
+  "nativeVersion": "2026.9.8",
+  "purpose": "Compaction inherits an explicitly unbounded admitted run; preserve caller cancellation, finite opt-in deadlines and all writer ownership checks",
+  "files": [
+    {
+      "path": "dist/diagnostic-DLixObfX.mjs",
+      "beforeSha256": "e3997c518121b11fb593446e530ce7be59299381bb040bfd74cd9dcb184103d2",
+      "afterSha256": "519cfb95ee00dea24bb88f6ae26d4b68f9dba1835b5dc59743d1e0926f1b1e1a",
+      "edits": [
+        [
+          "function resolveCompactionTimeoutMs(cfg) {\n\treturn finiteSecondsToTimerSafeMilliseconds",
+          "function resolveCompactionTimeoutMs(cfg) {\n\tconst configured = cfg?.agents?.defaults?.compaction?.timeoutSeconds;\n\tif (configured === void 0 && cfg?.agents?.defaults?.timeoutSeconds === 0) return 0;\n\treturn finiteSecondsToTimerSafeMilliseconds"
+        ],
+        [
+          "\treturn await runAbortableTimeout(async (timeoutSignal, resetTimeout) => {",
+          "\t// An unbounded admitted run keeps caller cancellation without a hidden compaction deadline.\n\tif (timeoutMs === 0) return await raceCompactionWithAbortSignal(() => trackAsyncWork(() => compact(opts?.abortSignal, () => {})), opts?.abortSignal, cancel);\n\treturn await runAbortableTimeout(async (timeoutSignal, resetTimeout) => {"
+        ]
+      ]
+    }
+  ]
+}

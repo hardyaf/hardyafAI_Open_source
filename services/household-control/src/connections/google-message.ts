@@ -3,6 +3,7 @@ import {ConnectionsError,object} from './contracts.ts';
 import {googleHtmlText} from './google-html.ts';
 import type {GoogleMessageReadInput} from '../domains/google/message-read.ts';
 const projection='gmail-plain-text-v1';
+const standardHeaders=new Set(['from','sender','to','cc','bcc','subject','date','reply-to','message-id']);
 type Part={value:Record<string,unknown>;path:string};
 export function googleMessageParts(payload:unknown):Part[]{
   const stack:Part[]=[{value:payload&&typeof payload==='object'&&!Array.isArray(payload)?payload as Record<string,unknown>:{},path:'0'}],result:Part[]=[],seen=new Set<object>();
@@ -25,8 +26,10 @@ export function projectGoogleMessage(value:unknown,input:GoogleMessageReadInput,
   if(!/^[a-f0-9]{64}$/.test(messageScope))throw new ConnectionsError('google_message_scope_required',403);
   const payload=message.payload&&typeof message.payload==='object'&&!Array.isArray(message.payload)?object(message.payload):{};
   const omissions=new Set<string>();
-  const headers=(Array.isArray(payload.headers)?payload.headers:[]).filter(h=>h&&typeof h==='object'&&typeof h.name==='string'&&typeof h.value==='string')
+  const allHeaders=(Array.isArray(payload.headers)?payload.headers:[]).filter(h=>h&&typeof h==='object'&&typeof h.name==='string'&&typeof h.value==='string')
     .map(h=>({name:String(h.name),value:String(h.value).replace(/[\u0000-\u001f\u007f]/g,' ')}));
+  const headerMode=input.headerMode??'standard';
+  const headers=headerMode==='all'?allHeaders:allHeaders.filter(h=>standardHeaders.has(h.name.toLowerCase()));
   const plain:string[]=[],html:string[]=[],attachments:Record<string,unknown>[]=[];let projectionComplete=input.format!=='metadata';
   if(input.format==='metadata')omissions.add('body_not_requested');
   for(const part of googleMessageParts(payload)){
@@ -50,14 +53,14 @@ export function projectGoogleMessage(value:unknown,input:GoogleMessageReadInput,
   const bodySource=plain.length?'text/plain':html.length?'text/html':'snippet';
   if(!plain.length&&!html.length&&input.format!=='metadata'){projectionComplete=false;omissions.add('snippet_only');}
   const text=plain.length?plain.join('\n'):html.length?html.join('\n'):snippet;
-  const version='sha256-v1:'+createHash('sha256').update(JSON.stringify({projection,messageScope,id:message.id,threadId:message.threadId??'',headers,snippet,internalDate:message.internalDate??'',bodySource,text,attachments,projectionComplete,omissions:[...omissions].sort()})).digest('hex');
+  const version='sha256-v1:'+createHash('sha256').update(JSON.stringify({projection,messageScope,id:message.id,threadId:message.threadId??'',headers:allHeaders,snippet,internalDate:message.internalDate??'',bodySource,text,attachments,projectionComplete,omissions:[...omissions].sort()})).digest('hex');
   const offset=input.bodyWindow?.offset??0,chars=Array.from(text),totalChars=chars.length;
   if(input.bodyWindow?.version!==undefined&&input.bodyWindow.version!==version)throw new ConnectionsError('google_message_version_changed',409);
   if(offset>totalChars)throw new ConnectionsError('google_message_window_out_of_range',400);
   const endOffset=input.bodyWindow?Math.min(totalChars,offset+input.bodyWindow.maxChars):totalChars;
   if(offset>0||endOffset<totalChars)omissions.add('body_window');
   const complete=projectionComplete&&endOffset===totalChars;
-  return {id:String(message.id),threadId:typeof message.threadId==='string'?message.threadId:'',headers,snippet,body:chars.slice(offset,endOffset).join(''),bodySource,
+  return {id:String(message.id),threadId:typeof message.threadId==='string'?message.threadId:'',headers,headerMode,headersComplete:headers.length===allHeaders.length,snippet,body:chars.slice(offset,endOffset).join(''),bodySource,
     bodyTruncated:!projectionComplete||offset>0||endOffset<totalChars,bodyComplete:complete&&offset===0,
     bodyWindow:{projection,version,offset,endOffset,totalChars,nextOffset:endOffset<totalChars?endOffset:null,complete},attachments,omissions:[...omissions],
     ...(typeof message.internalDate==='string'?{internalDate:message.internalDate}:{})};

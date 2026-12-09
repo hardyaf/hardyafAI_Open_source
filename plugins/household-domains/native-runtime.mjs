@@ -1,3 +1,4 @@
+import {registerNativeAppChannel} from './native-app-channel.mjs';
 import {registerNativeDiagnosticHooks} from "./native-diagnostic-hooks.mjs";
 import { HOUSEHOLD_VERSION } from "../../services/household-control/src/version.ts";
 import {registerNativeTaskBridge} from './native-task-hooks.mjs';
@@ -14,6 +15,7 @@ const contextPhases=new Set(['before_model_resolve','agent_turn_prepare','before
 const unavailable=code=>Object.assign(Error(code),{code});
 
 /** One owning graph per plugin process, backed by the existing stores/native authorities. */
+import {registerLocalImages} from "./native-local-images.mjs";
 export function registerHouseholdRuntime(api,{descriptors,createOwned,spawnNativeAnalysis,resolveSandboxRuntimeStatus}){
   let owned,initializing,disposing,serviceOwned=false,stopped=false,generation=0;
   const activeRuns=new Set();
@@ -78,6 +80,7 @@ export function registerHouseholdRuntime(api,{descriptors,createOwned,spawnNativ
       try{return await (await ensureOwned()).runtime.executeNativeInvocation(name,args,context,signal);}
       finally{activeCalls--;if(!serviceOwned&&activeRuns.size===0&&activeCalls===0)await dispose();}
     },
+    modelPersona:async(context)=>(await ensureOwned(context)).runtime.modelPersona(context),
     bindInvocation:async(binding,event,context)=>(await ensureOwned(context)).runtime.bindNativeInvocation(binding,event,context),
     admitNativeTurn:async(event,context,observation)=>{const current=await ensureOwned(context);return current.runtime.admitNativeTurn(event,context,observation);},
     guardScheduledDelivery:async(event,context)=>{
@@ -90,7 +93,7 @@ export function registerHouseholdRuntime(api,{descriptors,createOwned,spawnNativ
     observeInbound:async(event,context)=>(await ensureOwned(context)).runtime.observeNativeInbound(event,context),
     registerNativeChild:async(event,context)=>(await ensureOwned()).runtime.registerNativeChild(event,context),
     getTaskContext:async(hook,event,context)=>{
-      const completionCall=event.toolName==="household_task_complete"||event.toolName==="tool_call"&&
+      const completionCall=event.toolName==="household_task_complete"||["dispatch_action","tool_call"].includes(event.toolName)&&
         ["household_task_complete","openclaw:hardy-household:household_task_complete"].includes(event.params?.id);
       const bound={...context,runId:context.runId??event.runId,
         completionRecovery:hook==="before_agent_finalize"||hook==="before_tool_call"&&completionCall};
@@ -111,6 +114,8 @@ export function registerHouseholdRuntime(api,{descriptors,createOwned,spawnNativ
   });
   registerNativeDiagnosticHooks(api,{isManagedAgent:(agentId,key)=>owned?.runtime.isManagedAgent(agentId,key)??managedAgents.has(agentId),
     observe:async(observation,context)=>(await ensureOwned(context)).runtime.observeNativeDiagnostic?.(observation,context)});
+  registerNativeAppChannel(api,{ensureOwned});
+  registerLocalImages(api,ensureOwned);
   api.registerService({id:'hardy-household-domain-resources',reload:{configPrefixes:['plugins.entries.hardy-household.config']},
     async start(){serviceOwned=true;stopped=false;try{await ensureOwned();}catch(error){serviceOwned=false;throw error;}},
     async stop(){serviceOwned=false;stopped=true;activeRuns.clear();await dispose();}});

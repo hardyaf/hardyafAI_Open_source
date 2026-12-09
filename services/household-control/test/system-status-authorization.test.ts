@@ -151,3 +151,10 @@ test("cancellation before or during a status read cannot return a snapshot",asyn
  const during=new AbortController();
  await assert.rejects(readSystemStatus({async read(){during.abort();return snapshot();}},{assertCurrent(){},signal:during.signal}),/operation_cancelled/);
 });
+
+test("native captured plugin uses the configured source collector rather than its relocated import path",async()=>{
+ const expected=path.resolve(import.meta.dirname,"../../../tools/read-system-status.py");let captured:any;
+ const reader=new LocalSystemStatusReader({async runJson(binary,args,options){captured={binary,args,options};return snapshot();}},expected);
+ await readSystemStatus(reader,{assertCurrent(){}});assert.deepEqual(captured.args,["-I",expected]);
+ assert.throws(()=>new LocalSystemStatusReader({async runJson(){return snapshot();}},"relative/collector.py"));
+});

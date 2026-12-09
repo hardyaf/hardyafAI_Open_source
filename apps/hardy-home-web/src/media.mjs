@@ -10,7 +10,7 @@ export function createMedia({ api, binary, notice, context, addText, changed, st
   const drafts = new Map();
   let restoring = false;
   let stream;
-  let recognition;
+  let cameraCapture;
   let previewUrl;
   let generation = 0;
   const thumbs = new Map();
@@ -22,7 +22,7 @@ export function createMedia({ api, binary, notice, context, addText, changed, st
     if ($('media-preview').open) $('media-preview').close();
     if ($('camera-dialog').open) $('camera-dialog').close();
     stopCamera();
-    recognition?.abort();
+
   }
 
   function render() {
@@ -87,45 +87,28 @@ export function createMedia({ api, binary, notice, context, addText, changed, st
   }
 
   async function preview(artifact, chatId) {
-    const ticket = ++previewRevision;
-    const scope = generation;
+    const ticket = ++previewRevision, scope = generation;
     try {
       const blob = await binary(urlFor(artifact, chatId), 26 * 1024 * 1024);
       if (ticket !== previewRevision || scope !== generation) return;
       if (artifact.mimeType && blob.type !== artifact.mimeType) throw new Error('preview_type');
-      const body = $('preview-content');
-      releasePreview();
-      $('preview-title').textContent = artifact.filename;
+      const body = $('preview-content'); releasePreview(); $('preview-title').textContent = artifact.filename;
+      previewUrl = URL.createObjectURL(blob);
       if (raster.has(blob.type)) {
-        const image = new Image();
-        previewUrl = URL.createObjectURL(blob);
-        image.src = previewUrl;
-        image.alt = artifact.filename;
-        body.append(image);
+        const image = new Image(); image.src = previewUrl; image.alt = artifact.filename; body.append(image);
       } else if (blob.type === 'application/pdf') {
-        previewUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = previewUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.textContent = 'Open PDF in Chrome';
-        body.append(link);
+        const link = document.createElement('a');link.href=previewUrl;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open PDF in viewer';body.append(link);
       } else if (blob.type.startsWith('text/') || ['application/json', 'image/svg+xml'].includes(blob.type)) {
-        const text = await blob.slice(0, 800_000).text();
+        const text = (await blob.slice(0, 800_000).text()).slice(0, 200_000);
         if (ticket !== previewRevision || scope !== generation) return;
-        const pre = document.createElement('pre');
-        pre.textContent = text.slice(0, 200_000);
-        body.append(pre);
-      } else {
-        body.textContent = 'A browser preview is unavailable for this file type.';
-      }
-      if (previewUrl) {
-        const download = document.createElement('a');
-        download.download = artifact.filename;
-        download.href = previewUrl;
-        download.textContent = 'Download';
-        body.append(download);
-      }
+        if (['text/html','image/svg+xml'].includes(blob.type)) {
+          const frame=document.createElement('iframe');frame.title=artifact.filename;frame.setAttribute('sandbox','');frame.referrerPolicy='no-referrer';
+          const content=blob.type==='image/svg+xml'?'<html><body>'+text+'</body></html>':text;
+          frame.srcdoc=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">${content}`;body.append(frame);
+          const source=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');summary.textContent='View source';pre.textContent=text;source.append(summary,pre);body.append(source);
+        } else {const pre=document.createElement('pre');pre.textContent=text;body.append(pre);}
+      } else body.append(document.createTextNode('Download this output to open it in a compatible viewer.'));
+      const download=document.createElement('a');download.download=artifact.filename;download.href=previewUrl;download.textContent='Download';body.append(download);
       if (!$('media-preview').open) $('media-preview').showModal();
     } catch (error) { if (ticket === previewRevision && scope === generation) notice('Could not open this output.'); }
   }
@@ -177,7 +160,7 @@ export function createMedia({ api, binary, notice, context, addText, changed, st
     for (const file of $('file-input').files) add(file);
     $('file-input').value = '';
   });
-  $('camera').addEventListener('click', async () => {
+  async function startCamera() {
     if ($('camera-dialog').open) return;
     $('camera-status').textContent = 'Starting camera…';
     $('camera-dialog').showModal();
@@ -196,7 +179,8 @@ export function createMedia({ api, binary, notice, context, addText, changed, st
       stopCamera();
       $('camera-status').textContent = 'Could not start the camera. Choose an existing photo instead.';
     }
-  });
+  }
+  $('camera').addEventListener('click', () => { cameraCapture=undefined;void startCamera(); });
   $('capture').addEventListener('click', () => {
     const video = $('camera-feed');
     if (!video.videoWidth || !video.videoHeight) return;
@@ -208,53 +192,20 @@ export function createMedia({ api, binary, notice, context, addText, changed, st
     const scope = generation;
     canvas.toBlob(blob => {
       if (scope !== generation || !$('camera-dialog').open) return;
-      if (blob) add(new File([blob], 'Hardy-Home-photo.jpg', { type: 'image/jpeg' }));
+      if (blob) { const file=new File([blob], 'Hardy-Home-photo.jpg', {type:'image/jpeg'}); if(cameraCapture)cameraCapture(file);else add(file); }
       $('camera-dialog').close();
     }, 'image/jpeg', .92);
   });
   $('camera-close').addEventListener('click', () => $('camera-dialog').close());
-  $('camera-dialog').addEventListener('close', stopCamera);
+  $('camera-dialog').addEventListener('close', () => {stopCamera();cameraCapture=undefined;});
   $('preview-close').addEventListener('click', () => $('media-preview').close());
   $('media-preview').addEventListener('close', () => { previewRevision++; releasePreview(); });
-
-  $('dictate').addEventListener('click', async () => {
-    if (recognition) { recognition.stop(); return; }
-    const Speech = window.SpeechRecognition ?? window.webkitSpeechRecognition;
-    const lang = navigator.language || 'en-US';
-    if (!Speech?.available || !('processLocally' in Speech.prototype)) {
-      notice('This Chrome version does not support on-device dictation.');
-      return;
-    }
-    const scope = generation;
-    try {
-      const settings = { langs: [lang], processLocally: true };
-      const available = await Speech.available(settings);
-      if (scope !== generation) return;
-      if (available === 'downloadable' && Speech.install) {
-        notice('Installing the on-device speech language pack…');
-        const installed = await Speech.install(settings);
-        if (scope === generation) notice(installed ? 'Language pack ready. Select Dictate again.' : 'Could not install the local language pack.');
-        return;
-      }
-      if (available !== 'available') { notice('The on-device speech language pack is unavailable or still downloading.'); return; }
-      const session = new Speech();
-      recognition = session;
-      session.lang = lang;
-      session.processLocally = true;
-      session.onresult = event => {
-        if (scope === generation) addText(event.results[0][0].transcript);
-      };
-      session.onerror = () => { if (scope === generation) notice('Local dictation could not finish. Check Chrome’s microphone permission.'); };
-      session.onend = () => { if (recognition === session) recognition = undefined; };
-      session.start();
-      notice('Listening on this device…');
-    } catch { recognition = undefined; notice('Could not start on-device dictation.'); }
-  });
 
   return {
     get hasFiles() { return files.length > 0; },
     get loading() { return restoring; },
     render, upload, preview, thumbnail,
+    capture(callback) { cameraCapture=callback;void startCamera(); },
     async switchChat(previous, next) {
       if (previous) {
         if (files.length) drafts.set(previous, files);

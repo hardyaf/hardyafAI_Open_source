@@ -32,6 +32,27 @@ def config():
                                "binds": [], "capDrop": ["ALL"]}}}}}}
 
 class IsolationPolicyTests(unittest.TestCase):
+    def test_image_generation_requires_main_and_configured_local_provider(self):
+        value = config()
+        value["agents"]["entries"]["main"]["tools"]["allow"].append("image_generate")
+        def known(agent="main"):
+            return audit.policy_checks(value)[agent + "_known_tools"]
+        self.assertFalse(known())
+        image = {"primary": "hardy-local/sdxl", "timeoutMs": 900000}
+        value["agents"]["defaults"] = {"mediaModels": {"image": image}}
+        value["plugins"] = {"entries": {"hardy-household": {"enabled": True}}}
+        self.assertTrue(known())
+        value["agents"]["entries"]["analysis"]["tools"]["allow"].append("image_generate")
+        self.assertFalse(known("analysis"))
+        image["fallbacks"] = ["other/model"]
+        self.assertFalse(known())
+        image.pop("fallbacks")
+        image["primary"] = "other/model"
+        self.assertFalse(known())
+        image["primary"] = "hardy-local/sdxl"
+        value["plugins"]["entries"]["hardy-household"]["enabled"] = False
+        self.assertFalse(known())
+
     def test_direct_owner_workshop_is_online_and_unlimited_with_lab_only_mounts(self):
         workshop = {"ownerProfileId": "alex", "dataRoot": "/data/lab", "sandboxRoot": "/data/lab/sandboxes", "image": "sha256:fixture"}
         value = config()
@@ -43,6 +64,12 @@ class IsolationPolicyTests(unittest.TestCase):
                 "binds": ["/data/lab/system/"+name+":/"+name+":rw" for name in ["usr", "etc", "var", "opt", "tmp", "root"]]+["/data/lab/reference:/reference:ro"]},
             "browser": {"allowHostControl": False, "binds": []}}
         self.assertTrue(all(audit.policy_checks(value, workshop).values()))
+        main["workspace"] = "/data/main"
+        workshop["skillsRoot"] = "/data/main/skills"
+        main["sandbox"]["docker"]["binds"].append("/data/main/skills:/workspace/agent-skills:rw")
+        self.assertTrue(all(audit.policy_checks(value, workshop).values()))
+        unsafe = copy.deepcopy(workshop); unsafe["skillsRoot"] = "/etc/private"
+        self.assertFalse(audit.workshop_policy(main, unsafe))
         for mutate in [lambda c:c["agents"]["entries"]["main"]["sandbox"]["docker"]["binds"].append("/:/host"),
                        lambda c:c["agents"]["entries"]["main"]["tools"]["exec"].update(host="gateway"),
                        lambda c:c["agents"].update(defaults={"sandbox":{"docker":{"cpus":4}}})]:

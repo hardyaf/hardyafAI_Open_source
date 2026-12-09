@@ -34,14 +34,24 @@ export function createWorkspace({ api, context, element, media, notice, showErro
     const task = result?.task;
     const allowTask = chat && profile?.role !== 'child';
     const isPrivate = chat?.audience === 'private';
-    const diagnostic = allowTask && isPrivate && profile.capabilities.includes('viewDiagnostics');
-    if (!allowTask || mode === 'diagnostic' && !diagnostic) mode = 'conversation';
+    const allowDiagnostic = allowTask && profile.role === 'admin' && profile.capabilities.includes('viewDiagnostics');
+    if (!allowTask || mode === 'diagnostic' && !allowDiagnostic) mode = 'conversation';
     $('mode-field').hidden = !allowTask;
-    $('mode').querySelector('[value=diagnostic]').hidden = !diagnostic;
+    const brainDumpOption = $('mode').querySelector('[value=brain_dump]');
+    const simpleHome = profile?.webLayout === 'simple';
+    brainDumpOption.hidden = brainDumpOption.disabled = !isPrivate || simpleHome;
+    const diagnosticOption = $('mode').querySelector('[value=diagnostic]');
+    diagnosticOption.hidden = diagnosticOption.disabled = !isPrivate || !allowDiagnostic;
     $('mode').disabled = locked;
     $('mode').value = mode;
-    $('mode-note').textContent = mode === 'diagnostic' ? 'Read-only diagnosis. Jarvis can explain a problem and suggest repairs.' :
-      mode === 'brain_dump' ? 'Jarvis can handle clear items and ask about uncertain ones.' : '';
+    if (simpleHome) {
+      $('mode-note').textContent = '';
+    } else if (allowTask && !isPrivate) {
+      $('mode-note').textContent = allowDiagnostic ? 'Brain dump and diagnostics use an Only me conversation.' : 'Brain dump uses an Only me conversation.';
+    } else {
+      $('mode-note').textContent = mode === 'diagnostic' ? 'Read-only diagnosis. Jarvis can explain a problem and suggest repairs.' :
+        mode === 'brain_dump' ? 'Jarvis can handle clear items and ask about uncertain ones.' : '';
+    }
     const parts = [];
     if (focus) {
       parts.push(element('p', 'Discussing ' + focus.label),

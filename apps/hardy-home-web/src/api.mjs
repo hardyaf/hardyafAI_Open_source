@@ -2,14 +2,15 @@ import { base64, createDeviceSigner } from './signing.mjs';
 
 const routes = new Set([
   '/v1/me', '/v1/conversations', '/v1/events', '/v1/presets', '/v1/household/status', '/v1/admin/diagnostics',
-  '/v1/conversation-folders', '/v1/contacts', '/v1/lists', '/v1/wiki', '/v1/receipts/review', '/v1/fitbit', '/v1/fitbit/sync',
+  '/v1/conversation-folders', '/v1/contacts', '/v1/lists', '/v1/wiki', '/v1/receipts/review', '/v1/fitbit', '/v1/fitbit/sync', '/v1/dictation', '/v1/receipt-captures',
 ]);
-const conversationRoute = /^\/v1\/conversations\/[A-Za-z0-9._%-]+(?:\/(?:messages|metadata|folder|workspace|goal|cancel|artifacts(?:\/artifact-[a-f0-9]{64}\/content)?))?$/;
+const conversationRoute = /^\/v1\/conversations\/[A-Za-z0-9._%-]+(?:\/(?:messages|metadata|folder|workspace|goal|cancel|image-requests\/[a-f0-9]{64}\/(?:start|stop)|artifacts(?:\/artifact-[a-f0-9]{64}\/content)?))?$/;
 const folderRoute = /^\/v1\/conversation-folders\/[A-Za-z0-9._%-]+$/;
 const libraryRoute = /^\/v1\/(?:wiki\/[A-Za-z0-9._%-]+|contacts\/[A-Za-z0-9._%-]+(?:\/sources\/artifact-[a-f0-9]{64}\/content)?)$/;
+const receiptRoute = /^\/v1\/receipt-captures\/[a-f0-9-]{36}(?:\/(?:summary|photo))?$/;
 const sign = createDeviceSigner(path => {
   const route = path.split('?')[0];
-  return routes.has(route) || conversationRoute.test(route) || folderRoute.test(route) || libraryRoute.test(route);
+  return routes.has(route) || conversationRoute.test(route) || folderRoute.test(route) || libraryRoute.test(route) || receiptRoute.test(route);
 });
 export const encode = value => encodeURIComponent(value).replace(/[!'()*]/g, character =>
   '%' + character.charCodeAt(0).toString(16).toUpperCase());
@@ -21,19 +22,27 @@ export class RequestError extends Error {
   }
 }
 
-async function fetchSigned(identity, method, path, payload, signal) {
-  const body = payload === undefined ? undefined : JSON.stringify(payload);
+async function fetchSigned(identity, method, path, payload, signal, contentType) {
+  const body = contentType ? payload : payload === undefined ? undefined : JSON.stringify(payload);
   if (!identity && (path !== '/v1/enrollment/claim' || method !== 'POST')) throw new RequestError(401);
   return fetch(path, {
     method, body, signal, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    headers: { ...(body === undefined ? {} : { 'Content-Type': contentType ?? 'application/json' }),
       ...(identity ? await sign(identity, method, path, body) : {}) },
   });
 }
 
 export async function request(identity, method, path, payload) {
-  const timeout = path.endsWith('/artifacts') ? 60_000 : 18_000;
+  const timeout = path.startsWith('/v1/receipt-captures') ? 360_000 : path.endsWith('/artifacts') ? 120_000 : 45_000;
   const response = await fetchSigned(identity, method, path, payload, AbortSignal.timeout(timeout));
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw new RequestError(response.status, result?.error);
+  return result;
+}
+
+export async function binaryRequest(identity, method, path, blob, signal) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const response = await fetchSigned(identity, method, path, bytes, signal ? AbortSignal.any([signal, AbortSignal.timeout(path === '/v1/dictation' ? 330_000 : 120_000)]) : AbortSignal.timeout(path === '/v1/dictation' ? 330_000 : 120_000), blob.type.split(';')[0]);
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) throw new RequestError(response.status, result?.error);
   return result;
@@ -70,9 +79,10 @@ export async function enroll(code) {
 
 export function openStorage() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('hardy-home-web', 2);
+    const request = indexedDB.open('hardy-home-web', 3);
     request.onupgradeneeded = () => {
       const db = request.result;
+      if (!db.objectStoreNames.contains('localDrafts')) db.createObjectStore('localDrafts', {keyPath: ['deviceId', 'key']});
       if (!db.objectStoreNames.contains('devices')) db.createObjectStore('devices');
       if (!db.objectStoreNames.contains('delivery')) db.createObjectStore('delivery', { keyPath: ['deviceId', 'operationId'] });
       if (!db.objectStoreNames.contains('attachmentDrafts')) db.createObjectStore('attachmentDrafts');
@@ -109,10 +119,10 @@ export function listDelivery(database, deviceId) {
 }
 
 export function saveDelivery(database, deviceId, entry) {
-  const { id, resource, body, operationId, consumeDraft, receipt, replaces } = entry;
+  const { id, resource, body, operationId, consumeDraft, receipt, replaces, messageBaseline, displayTime } = entry;
   return storage(database, 'delivery', true, store => {
     if (replaces) store.delete([deviceId, replaces]);
-    return store.put({ deviceId, id, resource, body, operationId, consumeDraft, receipt });
+    return store.put({ deviceId, id, resource, body, operationId, consumeDraft, receipt, messageBaseline, displayTime });
   });
 }
 
@@ -128,6 +138,17 @@ export function attachmentDraft(database, deviceId, conversationId, files) {
 
 export function clearAttachmentDrafts(database, deviceId) {
   return storage(database, 'attachmentDrafts', true, store => store.delete(deviceEntries(deviceId)));
+}
+
+export function localDraft(database, deviceId, key, value) {
+  return storage(database, 'localDrafts', value !== undefined, store => value === undefined
+    ? store.get([deviceId, key]) : value === null ? store.delete([deviceId, key]) : store.put({deviceId, key, value}));
+}
+export function listLocalDrafts(database, deviceId) {
+  return storage(database, 'localDrafts', false, store => store.getAll(deviceEntries(deviceId)));
+}
+export function clearLocalDrafts(database, deviceId) {
+  return storage(database, 'localDrafts', true, store => store.delete(deviceEntries(deviceId)));
 }
 
 export async function readEvents(identity, signal, onEvent, onOpen) {

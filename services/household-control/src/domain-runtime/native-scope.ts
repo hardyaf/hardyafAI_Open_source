@@ -1,3 +1,4 @@
+import { canSpeak, isFamilyChat } from "../family-routing.ts";
 import { createHash } from "node:crypto";
 import { independentTopicTaskId } from "./topic-scope.ts";
 import type { HouseholdDatabase } from "../database.ts";
@@ -16,7 +17,22 @@ export type ProfileDomainGrant = {
   enabled:boolean;domains:string[];scopes:Array<"personal"|"household">;contactEditing:boolean;
   projectCodes:string[];canManageProjects:boolean;canReviewReceipts:boolean;allowedAttendees:string[];sharedDomains:string[];
 };
-export type AuthorizedScope={principal:DomainPrincipal;grant:ProfileDomainGrant;conversation:Conversation;sourceHash:string;packet:MessageTaskContext|null;mode:"normal"|"brain_dump"|"diagnostic";rootSessionId:string|null;rootGoalId:string|null};
+export function domainGrantAllowsAudience(grant:ProfileDomainGrant|undefined,audience:Conversation["audience"]):boolean {
+  return grant?.enabled===true&&grant.scopes.includes(audience==="household"?"household":"personal");
+}
+// Only the application runtime supplies this local baseline. The credential service uses provider grants.
+export function familyLocalGrant(configured: ProfileDomainGrant | undefined, audience: Conversation["audience"], householdCalendar=false, requesterStores=false): ProfileDomainGrant {
+  const local = requesterStores ? ["documents","memory","lists","bank","calendar","email"] : ["documents","memory"];
+  const base = domainGrantAllowsAudience(configured,audience) ? configured : undefined;
+  const storeGrant = requesterStores && configured?.enabled ? configured : base;
+  const stores = requesterStores ? storeGrant?.domains.filter(name=>["contacts","receipts"].includes(name)) ?? [] : [];
+  const calendar = householdCalendar || configured?.enabled && configured.scopes.includes("household") && configured.sharedDomains.includes("calendar") && configured.domains.includes("calendar");
+  const domains = [...new Set([...(base?.domains ?? []), ...stores, ...local, ...(calendar ? ["calendar"] : [])])];
+  return { enabled: true, domains, scopes: ["personal","household"], contactEditing: storeGrant?.contactEditing ?? false,
+    projectCodes: storeGrant?.projectCodes ?? [], canManageProjects: storeGrant?.canManageProjects ?? false, canReviewReceipts: storeGrant?.canReviewReceipts ?? false,
+    allowedAttendees: storeGrant?.allowedAttendees ?? [], sharedDomains: [...new Set([...(base?.sharedDomains ?? []), ...(requesterStores ? domains.filter(d=>["contacts","receipts","calendar","email"].includes(d)) : []), ...local, ...(calendar ? ["calendar"] : [])])] };
+}
+export type AuthorizedScope={configuredGrant?:ProfileDomainGrant;principal:DomainPrincipal;grant:ProfileDomainGrant;conversation:Conversation;sourceHash:string;packet:MessageTaskContext|null;mode:"normal"|"brain_dump"|"diagnostic";rootSessionId:string|null;rootGoalId:string|null};
 export function normalizedSessionKey(agentId:string,key:string){return key.startsWith(`agent:${agentId}:hardy-home:`)?key.slice(`agent:${agentId}:`.length):key;}
 
 /** Admission and native lineage are independent of model-selected tools or identities. */
@@ -25,7 +41,10 @@ export class NativeDomainAuthorization {
   private readonly database:HouseholdDatabase;
   private readonly grants:Record<string,ProfileDomainGrant>;
   private readonly externalCurrent?: (packet:MessageTaskContext,profileId:string)=>boolean;
-  constructor(database:HouseholdDatabase,grants:Record<string,ProfileDomainGrant>,externalCurrent?:(packet:MessageTaskContext,profileId:string)=>boolean){this.database=database;this.grants=grants;this.externalCurrent=externalCurrent;this.authority=new ExecutionAuthorityRepository(database.domainConnection());}
+  private readonly hasFamilyCalendar: boolean;
+  private readonly requesterPolicy:boolean;
+  private readonly localFamily: boolean;
+  constructor(database:HouseholdDatabase,grants:Record<string,ProfileDomainGrant>,externalCurrent?:(packet:MessageTaskContext,profileId:string)=>boolean,localFamily=false,hasFamilyCalendar=false,requesterPolicy=false){this.requesterPolicy=requesterPolicy;this.hasFamilyCalendar=hasFamilyCalendar;this.localFamily=localFamily;this.database=database;this.grants=grants;this.externalCurrent=externalCurrent;this.authority=new ExecutionAuthorityRepository(database.domainConnection());}
   root(context:NativeToolContext):Conversation|undefined {
     if(!context.agentId||!context.sessionKey)return;
     const projection=this.authority.get(normalizedSessionKey(context.agentId,context.sessionKey));
@@ -45,14 +64,19 @@ export class NativeDomainAuthorization {
     if(projection?.parentSessionKey){
       if(projection.agentId!==context.agentId||projection.rootSessionKey!==conversation.sessionKey)return null;
     }else if(context.agentId!==conversation.agentId||key!==conversation.sessionKey)return null;
-    const profile=this.database.getProfile(source?.receipt.profileId??conversation.ownerProfileId),grant=profile&&this.grants[profile.id];
-    if(!profile||profile.role==="child"||!profile.capabilities.includes("chat")||["paused","offline"].includes(profile.status)||!grant?.enabled)return null;
+    const profile=this.database.getProfile(source?.receipt.profileId??conversation.ownerProfileId);
+    const family = !!profile && !!source?.originDeviceId && isFamilyChat(conversation) && canSpeak(profile,conversation);
+    const configured = profile && this.grants[profile.id];
+    const requesterStores=Boolean(this.requesterPolicy && family && !projection?.parentSessionKey && context.agentId===conversation.agentId && !source?.taskContext?.origin && !["diagnostic","brain_dump"].includes(source?.taskContext?.mode??"") && !["diagnostic","brain_dump"].includes(projection?.mode??""));
+    const grant = family && (this.localFamily || requesterStores) ? familyLocalGrant(configured,conversation.audience,this.hasFamilyCalendar,requesterStores) : configured;
+    if(!profile||profile.role==="child"&&!family||!profile.capabilities.includes("chat")||["paused","offline"].includes(profile.status)||!grant||!domainGrantAllowsAudience(grant,conversation.audience))return null;
     const shared=conversation.audience==="household"&&source?.taskContext?.origin?.shared===true;
-    if(!shared&&(conversation.ownerProfileId!==profile.id||conversation.agentId!==profile.agentId))return null;
-    if(conversation.audience==="household")return grant.scopes.includes("household")?{...grant,domains:grant.domains.filter(domain=>grant.sharedDomains.includes(domain))}:null;
-    return grant.scopes.includes("personal")?grant:null;
+    const scheduled = source?.taskContext?.origin?.kind==="scheduled" && conversation.ownerProfileId===profile.id && this.externalCurrent?.(source.taskContext,profile.id);
+    if(!family&&!shared&&!scheduled&&(conversation.ownerProfileId!==profile.id||conversation.agentId!==profile.agentId))return null;
+    if(conversation.audience==="household")return {...grant,domains:grant.domains.filter(domain=>grant.sharedDomains.includes(domain))};
+    return grant;
   }
-  resolve(context:NativeToolContext,signal?:AbortSignal):AuthorizedScope {
+  resolve(context:NativeToolContext,signal?:AbortSignal,householdCalendar=false):AuthorizedScope {
     if(!context.agentId||!context.sessionKey||!context.sessionId||!context.runId||typeof context.assertInvocationCurrent!=="function")throw new DomainError("trusted_native_context_required",{httpStatus:403});
     context.assertInvocationCurrent();
     const key=normalizedSessionKey(context.agentId,context.sessionKey),projection=this.authority.get(key),conversation=this.root(context);
@@ -61,11 +85,16 @@ export class NativeDomainAuthorization {
     const candidates=this.database.submissions.listForConversation(conversation.id).filter(item=>["running","dispatching"].includes(item.receipt.status)&&!item.recoveryRequired);
     const source=projection?this.database.submissions.get(projection.sourceId):candidates.length===1?candidates[0]:undefined;
     if(!source||source.recoveryRequired)throw new DomainError("admitted_household_request_required",{httpStatus:403});
-    const profile=this.database.getProfile(source.receipt.profileId),grant=profile&&this.grants[profile.id],packet=source.taskContext;
-    if(!profile||profile.role==="child"||!profile.capabilities.includes("chat")||!grant?.enabled)throw new DomainError("domain_profile_not_authorized",{httpStatus:403});
+    const profile=this.database.getProfile(source.receipt.profileId),packet=source.taskContext;
+    const family = !!profile && !!source?.originDeviceId && isFamilyChat(conversation) && canSpeak(profile,conversation);
+    const configured = profile && this.grants[profile.id];
+    const requesterStores=Boolean(this.requesterPolicy && family && !projection?.parentSessionKey && context.agentId===conversation.agentId && !packet?.origin && !["diagnostic","brain_dump"].includes(packet?.mode??"") && !["diagnostic","brain_dump"].includes(projection?.mode??""));
+    const grant = family && (this.localFamily || householdCalendar || requesterStores) ? familyLocalGrant(configured,conversation.audience,this.hasFamilyCalendar || householdCalendar,requesterStores) : configured;
+    if(!profile||profile.role==="child"&&!family||!profile.capabilities.includes("chat")||!grant||!domainGrantAllowsAudience(grant,householdCalendar&&family?"household":conversation.audience))throw new DomainError("domain_profile_not_authorized",{httpStatus:403});
     if(packet?.origin?.kind==="discord"&&packet.origin.confirmedHuman!==true)throw new DomainError("verified_native_human_source_required",{httpStatus:403});
     const shared=conversation.audience==="household"&&packet?.origin?.shared===true;
-    if(!shared&&(conversation.ownerProfileId!==profile.id||conversation.agentId!==profile.agentId))throw new DomainError("native_principal_mismatch",{httpStatus:403});
+    const scheduled = packet?.origin?.kind==="scheduled" && conversation.ownerProfileId===profile.id && this.externalCurrent?.(packet,profile.id);
+    if(!family&&!shared&&!scheduled&&(conversation.ownerProfileId!==profile.id||conversation.agentId!==profile.agentId))throw new DomainError("native_principal_mismatch",{httpStatus:403});
     if(projection?.parentSessionKey){if(projection.agentId!==context.agentId||projection.rootSessionKey!==conversation.sessionKey)throw new DomainError("native_child_not_authorized",{httpStatus:403});}
     else if(context.agentId!==conversation.agentId||normalizedSessionKey(context.agentId,context.sessionKey)!==conversation.sessionKey)throw new DomainError("native_session_not_authorized",{httpStatus:403});
     const admission=this.database.getSubmissionDomainBinding(source.receipt.submissionId),watermark=this.database.getGoalControlIssuedAt(conversation.id);
@@ -101,7 +130,7 @@ export class NativeDomainAuthorization {
       projection?.sessionId===context.sessionId&&projection?.goalId&&projection.goalId===rootGoal&&boundGoal===rootGoal&&context.nativeGoalStatus==="active");
     if(!projection?.parentSessionKey&&!exact&&!ownedContinuation&&!completedOwnerControl&&!(boundGoal&&boundGoal===rootGoal&&context.nativeRunId===context.runId))throw new DomainError("native_request_lineage_not_authorized",{httpStatus:403});
     if(!projection?.parentSessionKey&&context.nativeSessionId!==context.sessionId)throw new DomainError("native_session_generation_changed",{httpStatus:409});
-    const completionGrantFingerprint=fingerprint(grant),completionProfileFingerprint=fingerprint({agentId:profile.agentId,role:profile.role,status:profile.status,capabilities:profile.capabilities});
+    const completionGrantFingerprint=fingerprint(configured??null),completionProfileFingerprint=fingerprint({agentId:profile.agentId,role:profile.role,status:profile.status,capabilities:profile.capabilities});
     const completionAdmissionFingerprint=fingerprint(admission),completionDeviceFingerprint=fingerprint(source.originDeviceId?this.database.getDevice(source.originDeviceId)??null:null);
     const completionConversationFingerprint=fingerprint({id:conversation.id,ownerProfileId:conversation.ownerProfileId,agentId:conversation.agentId,sessionKey:conversation.sessionKey,audience:conversation.audience});
     const completionSourceFingerprint=fingerprint({profileId:source.receipt.profileId,conversationId:source.receipt.conversationId,runId:source.receipt.runId,goalId:source.receipt.goalId,textHash:source.textHash,packet});
@@ -110,6 +139,7 @@ export class NativeDomainAuthorization {
       const latestProfile=this.database.getProfile(profile.id),latest=this.database.submissions.get(source.receipt.submissionId),binding=this.database.getConversation(conversation.id);
       const device=source.originDeviceId?this.database.getDevice(source.originDeviceId):null;
       const execution=this.authority.get(key);
+      if(requesterStores && fingerprint(this.grants[profile.id]??null)!==completionGrantFingerprint)throw new DomainError("domain_authority_revoked",{httpStatus:403});
       if(projection&&!projection.parentSessionKey&&(execution?.runId!==context.runId||execution?.sourceId!==source.receipt.submissionId))throw new DomainError("native_run_authority_changed",{httpStatus:403});
       if(completedOwnerControl&&(!completedControlCurrent(execution)||!latest||!latestProfile||!binding||
         fingerprint(this.grants[profile.id]??null)!==completionGrantFingerprint||
@@ -119,7 +149,7 @@ export class NativeDomainAuthorization {
         fingerprint({id:binding.id,ownerProfileId:binding.ownerProfileId,agentId:binding.agentId,sessionKey:binding.sessionKey,audience:binding.audience})!==completionConversationFingerprint||
         fingerprint({profileId:latest.receipt.profileId,conversationId:latest.receipt.conversationId,runId:latest.receipt.runId,goalId:latest.receipt.goalId,textHash:latest.textHash,packet:latest.taskContext})!==completionSourceFingerprint))
         throw new DomainError("domain_authority_revoked",{httpStatus:403});
-      if(!latestProfile||latestProfile.role==="child"||!latestProfile.capabilities.includes("chat")||latestProfile.agentId!==profile.agentId||
+      if(!latestProfile||latestProfile.role==="child"&&!family||!latestProfile.capabilities.includes("chat")||latestProfile.agentId!==profile.agentId||
         ["paused","offline"].includes(latestProfile.status)||fingerprint(latestProfile.capabilities)!==fingerprint(profile.capabilities)||
         !latest||binding?.deletedAt||!["dispatching","running"].includes(latest.receipt.status)&&!(latest.receipt.status==="complete"&&completedOwnerControl)||latest.recoveryRequired||binding?.audience!==conversation.audience||
         this.database.getGoalControlIssuedAt(conversation.id)!==watermark||
@@ -127,11 +157,11 @@ export class NativeDomainAuthorization {
     };
     const original=packet?.sourceReferenceId?this.database.submissions.get(packet.sourceReferenceId):source;
     if(!original||original.receipt.conversationId!==conversation.id||original.recoveryRequired||original.receipt.profileId!==profile.id&&conversation.audience!=="household")throw new DomainError("source_reference_not_authorized");
-    const principal:DomainPrincipal={profileId:profile.id,agentId:profile.agentId,sessionKey:conversation.sessionKey,conversationId:conversation.id,
+    const principal:DomainPrincipal={requesterStores,profileId:profile.id,agentId:conversation.agentId,sessionKey:conversation.sessionKey,conversationId:conversation.id,
       taskId:(packet as any)?.independentTopicOf?independentTopicTaskId(String((packet as any).independentSourcePromptId??source.receipt.submissionId)):boundGoal??"conversation:"+conversation.id,audience:conversation.audience,sourcePromptId:original.receipt.submissionId,sourcePromptCreatedAt:original.createdAt,
       originDeviceId:source.originDeviceId,authorizationFingerprint:fingerprint({profileId:profile.id,agentId:profile.agentId,role:profile.role,capabilities:profile.capabilities,grant}),
       canReadHousehold:grant.scopes.includes("household"),canWriteHousehold:grant.scopes.includes("household"),canEditContacts:grant.contactEditing,assertCurrent:current,signal};
-    current();return {principal,grant,conversation,sourceHash:original.textHash,packet,mode:projection?.mode??(packet?.mode==="diagnostic"?"diagnostic":packet?.mode==="brain_dump"?"brain_dump":"normal"),rootSessionId:context.nativeSessionId??null,rootGoalId:rootGoal};
+    current();return {principal,grant,configuredGrant:configured,conversation,sourceHash:original.textHash,packet,mode:projection?.mode??(packet?.mode==="diagnostic"?"diagnostic":packet?.mode==="brain_dump"?"brain_dump":"normal"),rootSessionId:context.nativeSessionId??null,rootGoalId:rootGoal};
   }
   async userInput(scope:AuthorizedScope,history:(conversation:Conversation)=>Promise<Array<{role:string;text:string;id:string}>>){
     scope.principal.assertCurrent();const values=await history(scope.conversation);

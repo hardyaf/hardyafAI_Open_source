@@ -1,7 +1,8 @@
 export type DocumentMode="auto"|"fast"|"structured"|"ocr";
 export type DocumentPrincipal={
+  requesterStores?:boolean;
   profileId:string;agentId:string;conversationId:string;taskId:string;audience:"private"|"household";
-  canReadHousehold:boolean;canProcessDocuments:boolean;allowedArtifactIds?:readonly string[];
+  canReadHousehold:boolean;canProcessDocuments:boolean;familyFiles?:boolean;allowedArtifactIds?:readonly string[];
   assertCurrent?:()=>void;signal?:AbortSignal;
 };
 export type DocumentSource={artifactId:string;sha256:string;mimeType:string;byteLength:number;bytes:Buffer};

@@ -31,7 +31,7 @@ function result(value, failure = false, nativeName, params) {
 
 export function assertNativeHookConfiguration(config, pluginId = "hardy-household") {
   const hooks = config?.plugins?.entries?.[pluginId]?.hooks;
-  if (hooks?.allowConversationAccess !== true || hooks?.allowPromptInjection !== true) throw Error("household_native_hook_permissions_required");
+  if (hooks?.allowConversationAccess !== true || hooks?.allowPromptModification !== true) throw Error("household_native_hook_permissions_required");
 }
 
 /** Metadata extraction only. Root admission verifies mapped author/channel/job and source custody. */
@@ -194,9 +194,28 @@ export function registerNativeTaskBridge(api, ports) {
     if (!pendingDiscordSource(event, context)) await admit("agent_turn_prepare", event, context);
   },
     { priority: 1000, registrationId: "hardy-household-pre-policy-admission" });
+  // Session system prompts can be reused across turns. Personal notes belong only
+  // to the outgoing provider payload, never to that cached prompt or native history.
+  if (ports.modelPersona) api.on("before_model_request", async (event,context) => {
+    if (event.runtime !== "embedded" || event.requestKind !== "turn" || !["ollama","strata"].includes(event.provider) ||
+        !runIdentity(event,context).sessionKey?.startsWith("hardy-home:")) return;
+    const payload = event.payload;
+    if (!Array.isArray(payload?.messages)) return;
+    const persona = await ports.modelPersona(context);
+    if (!persona) return;
+    const messages = [...payload.messages];
+    const index = messages.findIndex(message => message.role === "system" && typeof message.content === "string");
+    const system = index < 0 || !messages[index].content ? persona.instructions : messages[index].content + "\n\n" + persona.instructions;
+    if (index < 0) messages.unshift({role:"system",content:system});
+    else messages[index] = {...messages[index],content:system};
+    if (persona.history.length) messages.splice(index < 0 ? 1 : index+1,0,...persona.history);
+    persona.record(event.model,system);
+    return {payload:{...payload,messages}};
+  }, {priority:1000,registrationId:"hardy-household-signed-speaker"});
   api.on("before_prompt_build", async (event, context) => {
     if (!managed(context)) return;
-    if (!await admit("before_prompt_build", event, context)) return { toolsAllow: [],
+    const family = context.agentId === "main" && runIdentity(event,context).sessionKey?.startsWith("hardy-home:family:");
+    if (!await admit("before_prompt_build", event, context)) return family ? {toolsAllow:[]} : { toolsAllow: [],
       appendContext: "This current native turn's source admission was rejected. No previous goal/source projection grants this turn authority. Do not execute actions, continue a task or claim delivery." };
     try {
       context.hookInvocation?.assertActive();
@@ -209,7 +228,7 @@ export function registerNativeTaskBridge(api, ports) {
       return projection;
     } catch (error) {
       rejectAdmission(event, context, error); report("source-context", error);
-      return { toolsAllow: [], appendContext: "This current turn's task context could not be verified. Older task/source authority must not be reused. No household actions are authorized." };
+      return family ? {toolsAllow:[]} : { toolsAllow: [], appendContext: "This current turn's task context could not be verified. Older task/source authority must not be reused. No household actions are authorized." };
     }
   // Native 2026.9.8's ordinary phase preserves system context and toolsAllow.
   // Its later tool-authorized phase keeps only prependContext/appendContext.

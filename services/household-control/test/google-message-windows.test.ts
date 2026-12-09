@@ -182,5 +182,38 @@ test("continuations retain live generation device grant private-audience and pos
 test("legacy-only compatibility never silently ignores a requested body window",async()=>{
  let calls=0;const domain=new GoogleDomain({gogBinary:"/fixture/gog",account:"fixture@example.invalid",client:"fixture",calendarId:"primary",timeZone:"America/New_York"},{runJson:async()=>{calls++;return{};}});
  const context={assertCurrent(){}} as any;
- await assert.rejects(domain.execute("household_email_read",{messageId:"fixture-message",bodyWindow:{maxChars:2}},context),/connected_google_window_unavailable/);assert.equal(calls,0);
+ await assert.rejects(domain.execute("household_email_read",{messageId:"fixture-message",bodyWindow:{maxChars:2}},context),/connected_google_unavailable/);assert.equal(calls,0);
+});
+
+test('routine Gmail reads omit bulky transport headers while all-header inspection preserves every value',()=>{
+ const value=message('Useful message body');value.payload.headers.push({name:'From',value:'Sender <fixture@example.invalid>'},{name:'Date',value:'Sat, 28 Nov 2026 12:00:00 -0500'},{name:'Message-ID',value:'<fixture@example.invalid>'},{name:'DKIM-Signature',value:'x'.repeat(25000)},{name:'Received',value:'y'.repeat(20000)});
+ const normal=project(value,{messageId:'fixture-message',bodyWindow:{maxChars:6}});
+ const raw=project(value,{messageId:'fixture-message',headerMode:'all',bodyWindow:{maxChars:6}});
+ assert.equal(normal.body,'Useful');assert.equal(normal.headerMode,'standard');assert.equal(normal.headersComplete,false);
+ assert.deepEqual(normal.headers.map(h=>h.name),['Subject','From','Date','Message-ID']);
+ assert.equal(raw.headerMode,'all');assert.equal(raw.headersComplete,true);assert.deepEqual(raw.headers,value.payload.headers);
+ assert.equal(normal.bodyWindow.version,raw.bodyWindow.version);
+ assert.ok(JSON.stringify(normal).length<JSON.stringify(raw).length/20);
+ const tail=project(value,{messageId:'fixture-message',headerMode:'all',bodyWindow:{offset:6,maxChars:100,version:normal.bodyWindow.version}});
+ assert.equal(tail.body,' message body');
+});
+test('header inspection is optional and cannot weaken scope or continuation integrity',()=>{
+ const value=message('One message');value.payload.headers.push({name:'Received',value:'Original transport'});
+ const first=project(value,{messageId:'fixture-message',bodyWindow:{maxChars:3}});
+ value.payload.headers.at(-1).value='Changed transport';
+ assert.throws(()=>project(value,{messageId:'fixture-message',bodyWindow:{offset:3,maxChars:10,version:first.bodyWindow.version}}),/google_message_version_changed/);
+ assert.throws(()=>googleMessageReadInput({messageId:'fixture-message',headerMode:'forged'}),/invalid_google_read/);
+ assert.equal(googleMessageReadInput({messageId:'fixture-message',headerMode:'all'}).headerMode,'all');
+ assert.ok(JSON.stringify(googleTools.find(t=>t.name==='household_email_read')).includes('headerMode'));
+});
+test('connected native Gmail path carries explicit all-header selection through the real consumer/provider',async()=>{
+ const f=await fixture(),previous=globalThis.fetch;
+ const value=message('Connected body');value.payload.headers.push({name:'Received',value:'Synthetic transport'});
+ globalThis.fetch=async()=>new Response(JSON.stringify(value));
+ try{
+  const normal=await f.domain.execute('household_email_read',{messageId:'fixture-message'},f.context) as any;
+  const raw=await f.domain.execute('household_email_read',{messageId:'fixture-message',headerMode:'all'},f.context) as any;
+  assert.equal(normal.result.result.headers.length,1);assert.equal(raw.result.result.headers.length,2);
+  assert.equal(normal.result.result.body,raw.result.result.body);assert.equal(f.counts.legacy,0);
+ }finally{globalThis.fetch=previous;await f.close();}
 });

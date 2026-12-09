@@ -7,6 +7,7 @@ internal object DeliveryRules {
     fun canRetry(status: String, recoveryRequired: Boolean, code: String): Boolean = status == "failed" && !recoveryRequired && code in retryable
     fun detail(code: String, recoveryRequired: Boolean): String = when {
         recoveryRequired || code.contains("unknown") || code == "gateway_receipt_invalid" -> "Delivery is uncertain. Jarvis may have received this request. Check its progress before sending it again."
+        code == "native_context_overflow" -> "Jarvis ran out of working context before finishing. Start a new conversation or shorten the request. Check any earlier actions before repeating them."
         code == "new_task_requires_new_conversation" -> "Another goal is still open here. Continue in Chat, or start a new conversation for a separate task."
         code == "question_binding_conflict" -> "The question changed before this answer could be sent. Refresh the conversation and answer the current question."
         code.contains("superseded") -> "A newer pause, edit, or stop replaced this request."

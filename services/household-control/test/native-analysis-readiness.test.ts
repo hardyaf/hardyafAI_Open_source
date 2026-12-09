@@ -58,10 +58,10 @@ test("installed SDK attachment-disabled preflight agrees and returns before file
   skip:!process.env.OPENCLAW_TEST_PACKAGE_ROOT&&"Set OPENCLAW_TEST_PACKAGE_ROOT for installed SDK verification",
 },async()=>{
   const root=process.env.OPENCLAW_TEST_PACKAGE_ROOT!,dist=path.join(root,"dist");
-  // Deliberately pinned integration proof for installed OpenClaw2026.9.8.
-  const {m:materialize}=await import(pathToFileURL(path.join(dist,"subagent-spawn-cleanup-Dooi9-Qf.mjs")).href);
+  // Deliberately pinned integration proof for installed OpenClaw 2026.12.1.
+  const {t:materialize}=await import(pathToFileURL(path.join(dist,"subagent-attachments-BdCeUVNb.mjs")).href);
   const runtime=await import(pathToFileURL(path.join(dist,"plugin-sdk/runtime-config-snapshot.js")).href);
-  assert.equal(typeof runtime.getRuntimeConfig,"function");
+  assert.equal(typeof runtime.captureRuntimeConfigAsyncReader,"function");
   const input=attachment();let assertions=0;
   const disabled=await materialize({config:{},attachments:[input],targetAgentId:"household-analysis",sandboxed:true,
     get childSessionKey(){throw Error("Unexpected attachment filesystem access");},assertActive(){assertions++;}});
@@ -79,7 +79,7 @@ test("installed SDK retains the full enabled bounded attachment policy without c
     const native={agents:{entries:{main:{workspace:directory}}},tools:{sessions_spawn:{attachments:expected}}};
     await writeFile(filename,JSON.stringify(native),{mode:0o600});
     const runtime=pathToFileURL(path.join(process.env.OPENCLAW_TEST_PACKAGE_ROOT!,"dist/plugin-sdk/runtime-config-snapshot.js")).href;
-    const code=`import {getRuntimeConfig} from ${JSON.stringify(runtime)};const config=getRuntimeConfig();console.log(JSON.stringify({attachments:config.tools?.sessions_spawn?.attachments,workspace:config.agents?.entries?.main?.workspace}));`;
+    const code=`import {captureRuntimeConfigAsyncReader} from ${JSON.stringify(runtime)};const config=await captureRuntimeConfigAsyncReader()();console.log(JSON.stringify({attachments:config.tools?.sessions_spawn?.attachments,workspace:config.agents?.entries?.main?.workspace}));`;
     const output=execFileSync(process.execPath,["--input-type=module","-e",code],{encoding:"utf8",timeout:30000,
       env:{PATH:process.env.PATH??"/usr/bin:/bin",LANG:"C.UTF-8",OPENCLAW_CONFIG_PATH:filename,OPENCLAW_STATE_DIR:directory},stdio:["ignore","pipe","pipe"]});
     const actual=JSON.parse(output.trim().split("\n").at(-1)!);
@@ -94,7 +94,7 @@ test("installed native sandbox policy requires the exact helper publisher allow"
   skip:!process.env.OPENCLAW_TEST_PACKAGE_ROOT&&"Set OPENCLAW_TEST_PACKAGE_ROOT for installed sandbox policy verification",
 },async()=>{
   const dist=path.join(process.env.OPENCLAW_TEST_PACKAGE_ROOT!,"dist");
-  const {r:resolve,t:classify}=await import(pathToFileURL(path.join(dist,"tool-policy-CQANCgET.mjs")).href);
+  const {l:resolve,s:classify}=await import(pathToFileURL(path.join(dist,"config-D55BSXLT.mjs")).href);
   const helper="household-analysis",publisher="household_analysis_publish_output";
   const entries=buildNativeExecutionProfiles({analysisWorkspace:"/fixture/analysis",diagnosticWorkspace:"/fixture/diagnostic",image:"fixture-image",sandboxUser:"1001:1001"});
   const {sandbox:omitted,...legacyTools}=entries[helper].tools;

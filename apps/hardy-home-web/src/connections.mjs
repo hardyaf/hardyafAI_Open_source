@@ -5,11 +5,17 @@ function defaultGoogleRedirect() {
   const local = host === 'localhost' || host.endsWith('.localhost') || host.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || !host.includes('.');
   return local ? 'http://localhost:8787/oauth2/callback' : location.origin + '/v1/connections/google/callback';
 }
-const connectionPath = /^\/v1\/connections(?:\/(?:bitwarden|password|google\/(?:config|start|complete|read-only)|connection-[a-f0-9-]+))?$/;
+const connectionPath = /^\/v1\/connections(?:\/(?:bitwarden|password|destination|google\/(?:config|start|complete|read-only)|plaid\/(?:config|start|complete|disconnect)|connection-[a-f0-9-]+))?$/;
 const sign = createDeviceSigner(path => connectionPath.test(path), 'connection_path');
 const failures = {
   bitwarden_not_configured: 'Connect Bitwarden before adding an account.',
   invalid_bitwarden_project: 'Check the Bitwarden organization and project IDs.',
+  plaid_credentials_rejected: 'Plaid rejected these credentials. Check the client ID and Production secret.',
+  plaid_link_expired: 'This bank sign-in expired. Choose Connect bank to start again.',
+  plaid_link_in_progress: 'Finish the bank sign-in already in progress on your other device.',
+  plaid_not_configured: 'Save your Plaid setup first.',
+  plaid_client_in_use: 'Disconnect the accounts on this Plaid team before switching to a different team.',
+  plaid_exchange_needs_review: 'Plaid could not confirm this connection. Check the Plaid Dashboard before opening another sign-in.',
   bitwarden_bootstrap_already_configured: 'Bitwarden is already connected. Refresh its status.',
   credential_vault_unavailable: 'Bitwarden could not be reached or accepted. Check the machine token and project access.',
   credential_vault_outcome_unknown: 'Bitwarden has not confirmed this request. Refresh before trying again.',
@@ -59,7 +65,6 @@ const restartGoogleFailures = new Set([
 ]);
 const presets = [
   ['gmail_read', 'Gmail — read only'],
-  ['gmail_manage', 'Gmail — read and write'],
   ['calendar_read', 'Calendar — read only'],
   ['calendar_manage', 'Calendar — read and write'],
 ];
@@ -114,6 +119,7 @@ export function createConnections({ element }) {
   let pending = false;
   let generation = 0;
   let flow;
+  let bankFlow;
   const fields = new Set();
   const sensitive = new Set();
   const buttons = new Set();
@@ -171,6 +177,7 @@ export function createConnections({ element }) {
     clearSecrets();
     for (const input of fields) input.value = '';
     clearGoogleFlow();
+    clearBankFlow();
   }
   function googleNextStep() {
     return (snapshot?.google?.redirectUri || redirect.value || defaultGoogleRedirect()).startsWith('http:')
@@ -185,6 +192,16 @@ export function createConnections({ element }) {
     googleSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
     googleStart.disabled = pending || !ready() || !snapshot?.vault?.configured || !snapshot?.google?.configured;
     callbackSave.disabled = pending || !ready() || !flow;
+    const bank = snapshot?.plaid?.production;
+    bankSetup.parentElement.hidden = bankConnect.parentElement.hidden = !bank;
+    if (bankFlow || bank?.pendingLabel) bankConnect.parentElement.open = true;
+    bankSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
+    bankStart.disabled = pending || !ready() || !bank?.configured;
+    finishBank.disabled = pending || !ready() || !bankFlow;
+    bankNote.textContent = bank?.pendingLabel
+      ? 'Ready to connect ' + bank.pendingLabel + '.' : 'Link a bank to read balances and transactions.';
+    finishBank.hidden = !bankFlow;
+    bankAuthorization.hidden = !bankAuthorization.hasAttribute('href');
     vaultNote.textContent = snapshot?.vault?.configured ? 'Bitwarden is connected. Account credentials can now be saved in its configured project.' : 'Connect a Bitwarden machine account before adding account credentials.';
     googleNote.textContent = snapshot?.google?.configured ? 'Google authorization is configured.' : 'Create an OAuth web client in your Google Cloud project and enter its client details below.';
     list.replaceChildren();
@@ -205,23 +222,76 @@ export function createConnections({ element }) {
       card.append(info);
       if(row.kind==='google'){
         const service=row.service??(row.preset?.startsWith('gmail_')?'gmail':'calendar');
-        info.append(element('p',(service==='gmail'?'Gmail':'Calendar')+' · '+(row.access==='write'?'Read and write':'Read only'),'hint'));
-        if(row.account&&row.status==='connected'){
-          const access=element('button',row.access==='write'?'Use read only':'Enable write access');access.type='button';access.disabled=pending||!ready();
+        info.append(element('p',(service==='gmail'?'Gmail':'Calendar')+' · '+(service==='calendar'&&row.access==='write'?'Read and write':'Read only'),'hint'));
+        if(row.account&&row.status==='connected'&&(service==='calendar'||row.preset==='gmail_manage')){
+          const access=element('button',row.access==='write'||row.preset==='gmail_manage'?'Use read only':'Enable write access');access.type='button';access.disabled=pending||!ready();
           access.addEventListener('click',()=>void perform(async()=>{
-            if(row.access==='write'){await call('POST','/google/read-only',{connectionId:row.id,operationId:operation()});return 'HardyAI now has read-only access to this connection.';}
-            return beginGoogle(row.label,row.account,service==='gmail'?'gmail_manage':'calendar_manage',row.id);
+            if(row.access==='write'||row.preset==='gmail_manage'){await call('POST','/google/read-only',{connectionId:row.id,operationId:operation()});return 'HardyAI now has read-only access to this connection.';}
+            return beginGoogle(row.label,row.account,'calendar_manage',row.id);
           }));card.append(access);
         }
       }
       card.append(remove);
       list.append(card);
     }
-    if (!snapshot?.connections?.length) list.append(element('p', 'No account connections yet.', 'hint'));
+    for (const row of snapshot?.destinations ?? []) {
+      const editor = element('details');
+      editor.append(element('summary', 'Routing and sharing · ' + row.label + ' · ' + row.target));
+      function input(label, value, type = 'text') {
+        const wrapper = element('label', label + ' ');
+        const control = element('input');
+        control.type = type;
+        if (type === 'checkbox') control.checked = value;
+        else control.value = value;
+        wrapper.append(control); editor.append(wrapper); return control;
+      }
+      const target = input('Destination', row.target);
+      target.readOnly = row.service !== 'calendar' || row.preset.startsWith('household_calendar_');
+      if (!target.readOnly) editor.append(element('p','Enter a different calendar ID to configure a separate calendar on this account.','hint'));
+      const aliases = input('Names (comma separated)', row.aliases.join(', '));
+      const purpose = input('Purpose', row.purpose);
+      const read = row.service === 'calendar' && input('Household can read', row.familyRead, 'checkbox');
+      const write = row.service === 'calendar' && input('Household can edit', row.familyWrite, 'checkbox');
+      if (write) write.disabled = row.access !== 'write';
+      const joint = row.service === 'bank' && input('Additional joint owners (profile IDs, comma separated)',row.jointOwners.join(', '));
+      const save = element('button','Save destination');
+      save.disabled = pending || !ready();
+      const split = value => value.split(',').map(piece=>piece.trim()).filter(Boolean);
+      save.addEventListener('click',()=>void perform(async()=>{
+        await call('POST','/destination',{sourceId:row.sourceId,target:target.value.trim(),aliases:split(aliases.value),purpose:purpose.value.trim(),
+          familyRead:Boolean(read && read.checked),familyWrite:Boolean(write && write.checked),jointOwners:joint ? split(joint.value) : []});
+        return 'Destination saved.';
+      }));
+      editor.append(save); list.append(editor);
+    }
+    for (const bank of snapshot?.plaid?.production?.connections ?? []) {
+      const card = element('article', '', 'connection-row');
+      const info = element('div');
+      info.append(element('strong', bank.label), element('p', labelStatus(bank.status), 'hint'));
+      for (const account of bank.accounts) info.append(element('p', account.name + (account.mask ? ' · ••' + account.mask : ''), 'hint'));
+      card.append(info);
+      if (bank.status !== 'disconnected') {
+        const reconnect = element('button', 'Reconnect');
+        reconnect.disabled = pending || !ready();
+        reconnect.addEventListener('click', () => void perform(() => beginBank(bank.id)));
+        const remove = element('button', 'Disconnect');
+        remove.disabled = pending || !ready();
+        remove.addEventListener('click', () => {
+          if (!confirm('Disconnect this bank from Plaid?')) return;
+          void perform(async () => {
+            await call('POST', '/plaid/disconnect', { connectionId: bank.id });
+            return 'Bank disconnected.';
+          });
+        });
+        card.append(reconnect, remove);
+      }
+      list.append(card);
+    }
+    if (!snapshot?.connections?.length && !snapshot?.plaid?.production?.connections?.length) list.append(element('p', 'No account connections yet.', 'hint'));
   }
   function labelStatus(value) {
     return ({ connected: 'Connected', ready: 'Connected', active: 'Connected', disconnected: 'Disconnected',
-      unknown: 'Needs verification', needs_attention: 'Needs attention', reconnect: 'Reconnect this account', expired: 'Authorization expired',
+      unknown: 'Needs verification', needs_reauthorization: 'Reconnect this account', needs_attention: 'Needs attention', reconnect: 'Reconnect this account', expired: 'Authorization expired',
       error: 'Needs attention', pending: 'Waiting for authorization' })[value] ?? 'Connection saved';
   }
   async function call(method, suffix = '', body) {
@@ -232,6 +302,8 @@ export function createConnections({ element }) {
     const result = await call('GET');
     if (current !== generation) return;
     snapshot = result;
+    bankFlow = result.plaid?.production?.flowId;
+    if (!bankFlow) clearBankFlow();
     if (!redirect.value) redirect.value = result.google?.redirectUri || defaultGoogleRedirect();
     renderRedirectHint();
     if (!ready()) clearSecrets();
@@ -256,6 +328,7 @@ export function createConnections({ element }) {
       clearSecrets();
       if (error.safeMessage) {
         if (restartGoogleFailures.has(error.code)) clearGoogleFlow();
+        if (error.code === 'plaid_link_expired') clearBankFlow();
         if (['credentials_https_required', 'credential_isolation_unavailable'].includes(error.code)) snapshot = undefined;
         status.textContent = error.safeMessage + ' Secret fields have been cleared.';
       } else if ([401, 403].includes(error.status)) {
@@ -364,6 +437,50 @@ export function createConnections({ element }) {
   });
   authorization.after(callbackForm);
 
+  const bankSetup = section('Plaid setup');
+  const bankClient = field(bankSetup, 'Plaid client ID', 'plaidClientId', { secret: true, maximum: 256 });
+  const bankSecret = field(bankSetup, 'Plaid Production secret', 'plaidSecret', { secret: true, maximum: 512 });
+  const bankSave = submit(bankSetup, 'Save Plaid setup', async () => {
+    const body = { clientId: bankClient.value.trim(), secret: bankSecret.value.trim() };
+    bankClient.value = bankSecret.value = '';
+    await call('POST', '/plaid/config', body);
+    return 'Plaid setup saved in Bitwarden.';
+  });
+  const bankConnect = section('Connect bank');
+  const bankNote = element('p', '', 'hint');
+  bankConnect.append(bankNote);
+  const bankStart = submit(bankConnect, 'Start bank sign-in', async () => beginBank());
+  const bankAuthorization = element('a', 'Open Plaid sign-in', 'connection-authorize');
+  bankAuthorization.target = '_blank';
+  bankAuthorization.rel = 'noopener noreferrer';
+  bankAuthorization.referrerPolicy = 'no-referrer';
+  bankAuthorization.hidden = true;
+  bankConnect.append(bankAuthorization);
+  const finishBank = element('button', 'Check bank connection');
+  finishBank.type = 'button';
+  finishBank.hidden = true;
+  bankConnect.append(finishBank);
+  finishBank.addEventListener('click', () => void perform(checkBank));
+  function clearBankFlow() {
+    bankFlow = undefined;
+    bankAuthorization.removeAttribute('href');
+  }
+  async function beginBank(connectionId) {
+    const result = await call('POST', '/plaid/start', { operationId: operation(), ...(connectionId ? { connectionId } : {}) });
+    const url = new URL(result.authorizationUrl);
+    if (url.origin !== 'https://secure.plaid.com' || url.username || url.password || !url.pathname.startsWith('/hl/'))
+      throw new Error('authorization_url');
+    bankFlow = result.flowId;
+    bankAuthorization.href = url.href;
+    bankConnect.parentElement.open = true;
+    return 'Open Plaid to sign in and choose which accounts to share.';
+  }
+  async function checkBank() {
+    const result = await call('POST', '/plaid/complete', { flowId: bankFlow });
+    if (result.status === 'waiting') return 'Waiting for Plaid. Finish in the browser, then check again.';
+    clearBankFlow();
+    return result.status === 'connected' ? 'Bank connected.' : 'Bank sign-in ended. Start again if you want to connect.';
+  }
   launcher.addEventListener('click', () => {
     if (!eligible) return;
     snapshot = undefined;
@@ -384,6 +501,7 @@ export function createConnections({ element }) {
   dialog.addEventListener('close', reset);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) clearSecrets();
+    else if (eligible && dialog.open && bankFlow && !pending) void perform(checkBank);
     else if (eligible && dialog.open && flow && !pending) {
       void load().catch(() => { status.textContent = 'Could not refresh connections.'; });
     }

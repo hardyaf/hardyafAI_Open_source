@@ -6,6 +6,22 @@ import kotlinx.coroutines.flow.StateFlow
 interface HouseholdRepository {
     val state: StateFlow<HouseholdUiState>
 
+    fun setContextMode(value: family.hardy.home.model.ContextMode)
+
+
+    fun setConversationQuery(value: String) {}
+    fun openTasks()
+    suspend fun createNamedConversation(title: String, audience: String, presetId: String?): String? = null
+    suspend fun createFolder(name: String, folderId: String): String? = null
+    suspend fun renameFolder(id: String, name: String): String? = null
+    suspend fun deleteFolder(id: String): String? = null
+    suspend fun moveConversation(id: String, folderId: String?): String? = null
+    suspend fun deleteConversation(id: String): String? = null
+    fun refreshFitbit() {}
+    fun controlFitbit(start: Boolean) {}
+    fun controlImage(id: String, action: String) {}
+    fun refreshImageChat() {}
+
     fun setDraft(value: String)
 
     fun selectConversation(conversationId: String)

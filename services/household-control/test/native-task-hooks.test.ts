@@ -7,7 +7,7 @@ function bridge(overrides: Record<string, unknown> = {}) {
   const registrations = new Map<string, Record<string, unknown>>();
   let policy: { evaluate: Function }, factory: { create: Function };
   const observations: string[] = [];
-  const api = { id: "hardy-household", config: { plugins: { entries: { "hardy-household": { hooks: { allowConversationAccess: true, allowPromptInjection: true } } } } },
+  const api = { id: "hardy-household", config: { plugins: { entries: { "hardy-household": { hooks: { allowConversationAccess: true, allowPromptModification: true } } } } },
     on(name: string, handler: Function, options: Record<string, unknown> = {}) { hooks.set(name, handler); registrations.set(name, options); }, registerHook(name: string, handler: Function) { internal.set(name, handler); },
     registerTrustedToolPolicy(value: { evaluate: Function }) { policy = value; }, registerTool(value: { create: Function }) { factory = value; }, logger: { error() {}, info(value: string) { observations.push(value); } } };
   const calls: string[] = [];
@@ -140,7 +140,7 @@ test("missing authority removes prompt tools and denies actual tools without res
     assert.equal(b.hooks.has(name), false, "Native 2026.9.8 restart-unsafe hook must remain absent: " + name);
 });
 test("bridge requires both configured native conversation and prompt permissions", () => {
-  const api = { id: "hardy-household", config: { plugins: { entries: { "hardy-household": { hooks: { allowConversationAccess: true, allowPromptInjection: false } } } } } };
+  const api = { id: "hardy-household", config: { plugins: { entries: { "hardy-household": { hooks: { allowConversationAccess: true, allowPromptModification: false } } } } } };
   assert.throws(() => registerNativeTaskBridge(api, {}), /household_native_hook_permissions_required/);
 });
 test("failed fresh admission cannot fall back to an older goal/source through later native hooks", async () => {

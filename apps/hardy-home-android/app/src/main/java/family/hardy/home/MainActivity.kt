@@ -18,7 +18,6 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import family.hardy.home.model.DictationPhase
 import family.hardy.home.ui.HouseholdExperience
-import family.hardy.home.ui.ReceiptCaptureDialog
 import family.hardy.home.ui.ConnectionsDialog
 import family.hardy.home.ui.theme.HardyHomeTheme
 import java.io.File
@@ -29,12 +28,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        homeViewModel.openReminderConversation(intent?.getStringExtra("reminder_conversation"))
         setContent { HardyHomeTheme { HardyHomeRoot(homeViewModel) } }
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        homeViewModel.openReminderConversation(intent.getStringExtra("reminder_conversation"))
+    }
     override fun onResume() {
         super.onResume()
         homeViewModel.connections.resume()
+        runCatching { ReminderService.start(this) }
     }
 
     override fun onStop() {
@@ -48,7 +54,6 @@ class MainActivity : ComponentActivity() {
 private fun HardyHomeRoot(viewModel: HardyHomeViewModel) {
     val state = viewModel.state.collectAsStateWithLifecycle().value
     val voice by viewModel.dictationState.collectAsStateWithLifecycle()
-    val receiptState by viewModel.receiptCapture.state.collectAsStateWithLifecycle()
     val connectionState by viewModel.connections.state.collectAsStateWithLifecycle()
     LaunchedEffect(state.currentProfile.id, state.capabilities) { viewModel.connections.ownerChanged() }
     val view = LocalView.current
@@ -58,6 +63,18 @@ private fun HardyHomeRoot(viewModel: HardyHomeViewModel) {
         onDispose { view.keepScreenOn = priorKeepScreenOn }
     }
     val context = LocalContext.current
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) runCatching { ReminderService.start(context) }
+    }
+    LaunchedEffect(state.connectionMode) {
+        if (state.connectionMode == family.hardy.home.model.ConnectionMode.Connected) {
+            val preferences = context.getSharedPreferences("hardy_home_reminders", android.content.Context.MODE_PRIVATE)
+            if (android.os.Build.VERSION.SDK_INT >= 33 && !ReminderService.allowed(context) && !preferences.getBoolean("permission_asked", false)) {
+                preferences.edit().putBoolean("permission_asked", true).apply()
+                notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else runCatching { ReminderService.start(context) }
+        }
+    }
     LaunchedEffect(state.currentProfile.id, state.selectedConversationId, state.workspaceTab, state.capabilities, state.sending) {
         viewModel.checkDictationDestination()
     }
@@ -70,22 +87,10 @@ private fun HardyHomeRoot(viewModel: HardyHomeViewModel) {
         cameraUri?.let { if(saved) viewModel.addAttachment(Uri.parse(it), "image/jpeg") }
         cameraUri = null
     }
-    val receiptCamera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
-        viewModel.receiptCapture.cameraResult(saved)
-    }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) viewModel.toggleDictation() else viewModel.setStatusNotice("Allow microphone access to record a draft.")
     }
     HouseholdExperience(state, viewModel,
-        onNewReceipt = {
-            runCatching { viewModel.receiptCapture.prepareCamera()?.let { receiptCamera.launch(it) } }
-                .onFailure {
-                    viewModel.receiptCapture.cameraResult(false)
-                    viewModel.setStatusNotice("The receipt camera could not open.")
-                }
-        },
-        onHouseholdFinances = viewModel.receiptCapture::open,
-        onConnections = viewModel.connections::open,
         onPick = { runCatching { picker.launch(arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf")) }.onFailure { viewModel.setStatusNotice("The file picker is unavailable on this phone") } },
         onCamera = {
             runCatching {
@@ -112,8 +117,5 @@ private fun HardyHomeRoot(viewModel: HardyHomeViewModel) {
         })
     if (connectionState.open && state.currentProfile.role == "admin" && family.hardy.home.model.HouseholdCapability.ManageAccess in state.capabilities) {
         ConnectionsDialog(connectionState, viewModel.connections)
-    }
-    if (receiptState.open && state.currentProfile.id in setOf("alex", "natasha") && state.capabilities.isNotEmpty()) {
-        ReceiptCaptureDialog(receiptState, viewModel.receiptCapture)
     }
 }

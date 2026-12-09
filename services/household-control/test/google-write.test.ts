@@ -38,7 +38,7 @@ test('invalid all-day intervals are rejected before provider access',()=>{
 });
 
 function fixture(preset='gmail_read'){
- const now='2026-11-27T00:00:00Z',records=new Map<string,ConnectionRecord>(),values=new Map<string,string>(),calls={read:0,write:0,vault:0,refresh:0,exchange:0};let authorization:GoogleAuthorization|undefined,exchangeFailure:Error|undefined;
+ const now='2026-11-27T00:00:00Z',records=new Map<string,ConnectionRecord>(),values=new Map<string,string>(),calls={read:0,write:0,vault:0,refresh:0,exchange:0};let authorization:GoogleAuthorization|undefined,exchangeFailure:Error|undefined;let replacements=0,replaceFailure:Error|undefined;
  const client:ConnectionRecord={id:'client-fixture',ownerProfileId:'alex',label:'Client',kind:'google_client',scopes:[],secretId:'client-secret',status:'connected',createdAt:now,updatedAt:now};
  const account:ConnectionRecord={id:'connection-fixture',ownerProfileId:'alex',label:'Fixture Google',kind:'google',account:'owner@example.invalid',accountId:'fixture-account',preset:preset as any,scopes:presets[preset as keyof typeof presets],secretId:'account-secret',status:'connected',createdAt:now,updatedAt:now};
  records.set(client.id,client);records.set(account.id,account);
@@ -46,29 +46,31 @@ function fixture(preset='gmail_read'){
  values.set('account-secret',JSON.stringify({type:'google_oauth_v1',email:account.account,accountId:account.accountId,clientId:'fixture.apps.googleusercontent.com',clientSecretId:'client-secret',refreshToken:'fixture-refresh'}));
  const store={list:(owner:string)=>[...records.values()].filter(x=>x.ownerProfileId===owner),get:(owner:string,id:string)=>{const r=records.get(id);return r?.ownerProfileId===owner?r:undefined;},save:(r:ConnectionRecord)=>{records.set(r.id,{...r});}};
  const provider:GoogleProvider={authorizationUrl:async value=>{authorization=value;return 'https://accounts.google.com/o/oauth2/auth?state='+value.state;},exchange:async()=>{calls.exchange++;if(exchangeFailure)throw exchangeFailure;return {email:account.account!,accountId:account.accountId!,refreshToken:'new-fixture-refresh',scopes:[...authorization!.scopes]};},refresh:async()=>{calls.refresh++;return {accessToken:'fixture-access'};},revoke:async()=>{},read:async()=>{calls.read++;return {id:'fixture-message'};},write:async(_token,_op,_input,context)=>{calls.write++;assert.equal(context.from,account.account);assert.match(context.operationKey,/^[a-f0-9]{64}$/);return {state:'committed',id:'written-fixture'};}};
- const service=new ConnectionsService({store,google:provider,securityReady:()=>true,vault:{configured:async()=>true,bootstrap:async()=>{},read:async id=>{calls.vault++;return values.get(id)!;},put:async(key,value)=>{const secretId=records.get(key)?.secretId||key+'-secret';values.set(secretId,value);return {secretId,revision:'fixture'};},replace:async(id,prior,value)=>{assert.equal(values.get(id),prior);values.set(id,value);return {secretId:id,revision:'fixture-rotate'};}}});
+ const service=new ConnectionsService({store,google:provider,securityReady:()=>true,vault:{configured:async()=>true,bootstrap:async()=>{},read:async id=>{calls.vault++;return values.get(id)!;},put:async(key,value)=>{const secretId=records.get(key)?.secretId||key+'-secret';if(values.has(secretId)&&values.get(secretId)!==value)throw new ConnectionsError('connection_operation_conflict',409);values.set(secretId,value);return {secretId,revision:'fixture'};},replace:async(id,prior,value)=>{replacements++;if(replaceFailure){const e=replaceFailure;replaceFailure=undefined;if((e as any).outcome==='unknown')values.set(id,value);throw e;}assert.ok(values.get(id)===prior||values.get(id)===value);values.set(id,value);return {secretId:id,revision:'fixture-rotate'};}}});
  const current=()=>{},send={operationId:'send-fixture-001',to:['target@example.invalid'],subject:'Fixture',text:'Synthetic only'};
- return {service,records,values,calls,current,send,account,getAuthorization:()=>authorization!,failExchange:(error:Error)=>exchangeFailure=error};
+ return {replacements:()=>replacements,failReplace:(error:Error)=>replaceFailure=error,service,records,values,calls,current,send,account,getAuthorization:()=>authorization!,failExchange:(error:Error)=>exchangeFailure=error};
 }
 test('write profiles describe Gmail and Calendar access while existing read grants reject mutations before token access',async()=>{
  assert.ok(presets.gmail_manage.includes('https://www.googleapis.com/auth/gmail.modify'));assert.ok(presets.calendar_manage.includes('https://www.googleapis.com/auth/calendar.events'));
- const f=fixture();await assert.rejects(()=>f.service.writeGoogle('alex',f.account.id,'gmail.send',f.send,f.current),{code:'connection_operation_not_allowed'});assert.deepEqual(f.calls,{read:0,write:0,vault:0,refresh:0,exchange:0});
+ const f=fixture();
+ await assert.rejects(()=>f.service.startGoogle('alex',{operationId:'blocked-gmail-upgrade',label:'Mailbox',expectedEmail:f.account.account,preset:'gmail_manage'},f.current),{code:'connection_operation_not_allowed'});
+ await assert.rejects(()=>f.service.writeGoogle('alex',f.account.id,'gmail.send',f.send,f.current),{code:'connection_operation_not_allowed'});assert.deepEqual(f.calls,{read:0,write:0,vault:0,refresh:0,exchange:0});
  await f.service.readGoogle('alex',f.account.id,'gmail.get',{messageId:'fixture-message'},f.current);assert.equal(f.calls.read,1);assert.equal(f.calls.write,0);
  await assert.rejects(()=>f.service.writeGoogle('other',f.account.id,'gmail.send',f.send,f.current));assert.equal(f.calls.write,0);
 });
-test('consent upgrades the same working connection and preserves default mailbox routing',async()=>{
- const f=fixture(),started=await f.service.startGoogle('alex',{operationId:'upgrade-fixture-001',connectionId:f.account.id,label:f.account.label,expectedEmail:f.account.account,preset:'gmail_manage'},f.current);
- assert.equal(f.records.get(f.account.id)!.preset,'gmail_read');assert.equal((await f.service.snapshot('alex')).connections[0].access,'read');
- await f.service.readDefaultGoogleEmail('alex',f.account.account!,'gmail.get',{messageId:'fixture-message'},f.current);assert.equal(f.calls.read,1);
+test('consent upgrades the same working connection and preserves Calendar reads',async()=>{
+ const f=fixture('calendar_read'),started=await f.service.startGoogle('alex',{operationId:'upgrade-fixture-001',connectionId:f.account.id,label:f.account.label,expectedEmail:f.account.account,preset:'calendar_manage'},f.current);
+ assert.equal(f.records.get(f.account.id)!.preset,'calendar_read');assert.equal((await f.service.snapshot('alex')).connections[0].access,'read');
+ await f.service.readGoogle('alex',f.account.id,'calendar.get',{eventId:'fixture-message'},f.current);assert.equal(f.calls.read,1);
  const result=await f.service.completeGoogle('alex',{flowId:started.flowId,callbackUrl:'http://localhost:8787/oauth2/callback?state='+f.getAuthorization().state+'&code=fixture-code'},f.current);
- assert.equal(result.connection.id,f.account.id);assert.equal(result.connection.access,'write');assert.equal([...f.records.values()].filter(x=>x.kind==='google').length,1);
- await f.service.writeDefaultGoogleEmail('alex',f.account.account!,'gmail.send',f.send,f.current);assert.equal(f.calls.write,1);
+ assert.equal(f.replacements(),1);assert.equal(result.connection.id,f.account.id);assert.equal(result.connection.access,'write');assert.equal([...f.records.values()].filter(x=>x.kind==='google').length,1);
+ await f.service.writeGoogle('alex',f.account.id,'calendar.create',{operationId:'calendar-write-001',summary:'Test',start:'2026-12-01T12:00:00Z',end:'2026-12-01T13:00:00Z'},f.current);assert.equal(f.calls.write,1);
  assert.doesNotMatch(JSON.stringify(result),/fixture-refresh|client-secret|account-secret|secretId/);
 });
 test('a failed consent leaves the prior read connection usable',async()=>{
- const f=fixture(),started=await f.service.startGoogle('alex',{operationId:'upgrade-fixture-002',connectionId:f.account.id,label:f.account.label,expectedEmail:f.account.account,preset:'gmail_manage'},f.current);
+ const f=fixture('calendar_read'),started=await f.service.startGoogle('alex',{operationId:'upgrade-fixture-002',connectionId:f.account.id,label:f.account.label,expectedEmail:f.account.account,preset:'calendar_manage'},f.current);
  f.failExchange(new ConnectionsError('google_consent_denied',403));await assert.rejects(()=>f.service.completeGoogle('alex',{flowId:started.flowId,callbackUrl:'http://localhost:8787/oauth2/callback?state='+f.getAuthorization().state+'&code=fixture-code'},f.current));
- assert.equal(f.records.get(f.account.id)!.preset,'gmail_read');await f.service.readDefaultGoogleEmail('alex',f.account.account!,'gmail.get',{messageId:'fixture-message'},f.current);assert.equal(f.calls.read,1);
+ assert.equal(f.records.get(f.account.id)!.preset,'calendar_read');await f.service.readGoogle('alex',f.account.id,'calendar.get',{eventId:'fixture-message'},f.current);assert.equal(f.calls.read,1);
 });
 for(const preset of ['gmail_manage','calendar_manage','household_calendar_manage'])test('read-only downgrade immediately disables writes for '+preset,async()=>{
  const f=fixture(preset);await f.service.setGoogleReadOnly('alex',{operationId:'downgrade-fixture-001',connectionId:f.account.id},f.current);
@@ -78,7 +80,7 @@ for(const preset of ['gmail_manage','calendar_manage','household_calendar_manage
  await f.service.readGoogle('alex',f.account.id,preset==='gmail_manage'?'gmail.get':'calendar.get',preset==='gmail_manage'?{messageId:'fixture-message'}:{eventId:'fixture-event'},f.current);assert.equal(f.calls.read,1);
 });
 test('a changed connection invalidates an older outstanding permission flow before code exchange',async()=>{
- const f=fixture('gmail_manage'),started=await f.service.startGoogle('alex',{operationId:'upgrade-fixture-003',connectionId:f.account.id,label:f.account.label,expectedEmail:f.account.account,preset:'gmail_manage'},f.current);
+ const f=fixture('calendar_manage'),started=await f.service.startGoogle('alex',{operationId:'upgrade-fixture-003',connectionId:f.account.id,label:f.account.label,expectedEmail:f.account.account,preset:'calendar_manage'},f.current);
  await f.service.setGoogleReadOnly('alex',{operationId:'downgrade-fixture-002',connectionId:f.account.id},f.current);
  await assert.rejects(()=>f.service.completeGoogle('alex',{flowId:started.flowId,callbackUrl:'http://localhost:8787/oauth2/callback?state='+f.getAuthorization().state+'&code=fixture-code'},f.current),{code:'google_connection_changed'});assert.equal(f.calls.exchange,0);
 });
@@ -120,4 +122,45 @@ test('calendar edits use the actual revision and reject concurrent changes befor
 test('batch mailbox changes encode exact IDs and label sets, with the provider’s 1000-message boundary',()=>{
  const input=googleWriteInput('gmail.modify',{operationId:'labels-fixture-001',messageIds:['a','b','a'],removeLabelIds:['UNREAD','INBOX']});assert.deepEqual(input.messageIds,['a','b']);assert.deepEqual(input.removeLabelIds,['UNREAD','INBOX']);
  assert.throws(()=>googleWriteInput('gmail.modify',{operationId:'labels-fixture-002',messageIds:Array.from({length:1001},(_,i)=>String(i)),addLabelIds:['STARRED']}));
+});
+
+
+test('OAuth upgrade retries a lost replacement receipt without another code exchange or token overwrite',async()=>{
+ const f=fixture('calendar_read'),started=await f.service.startGoogle('alex',{operationId:'upgrade-retry-001',connectionId:f.account.id,label:f.account.label,expectedEmail:f.account.account,preset:'calendar_manage'},f.current);
+ const body={flowId:started.flowId,callbackUrl:'http://localhost:8787/oauth2/callback?state='+f.getAuthorization().state+'&code=fixture-code'};
+ f.failReplace(new ConnectionsError('credential_vault_outcome_unknown',503,'unknown'));
+ await assert.rejects(()=>f.service.completeGoogle('alex',body,f.current),/outcome_unknown/);assert.equal(f.records.get(f.account.id)!.status,'unknown');
+ const result=await f.service.completeGoogle('alex',body,f.current);assert.equal(result.connection.access,'write');assert.equal(f.calls.exchange,1);assert.equal(f.replacements(),2);
+});
+
+test('a known replacement conflict keeps the working grant and a later downgrade invalidates its saved flow',async()=>{
+ const f=fixture('calendar_manage'),started=await f.service.startGoogle('alex',{operationId:'upgrade-conflict-001',connectionId:f.account.id,label:f.account.label,expectedEmail:f.account.account,preset:'calendar_manage'},f.current);
+ const body={flowId:started.flowId,callbackUrl:'http://localhost:8787/oauth2/callback?state='+f.getAuthorization().state+'&code=fixture-code'},original=f.values.get('account-secret');
+ f.failReplace(new ConnectionsError('connection_operation_conflict',409));await assert.rejects(()=>f.service.completeGoogle('alex',body,f.current),/operation_conflict/);
+ assert.equal(f.records.get(f.account.id)!.status,'connected');assert.equal(f.values.get('account-secret'),original);
+ await f.service.setGoogleReadOnly('alex',{connectionId:f.account.id,operationId:'local-readonly-001'},f.current);
+ await assert.rejects(()=>f.service.completeGoogle('alex',body,f.current),/google_connection_changed/);assert.equal(f.replacements(),1);assert.equal(f.records.get(f.account.id)!.preset,'calendar_read');
+});
+
+test('Household Calendar notifications check the resolved series guests before changing it',async()=>{
+ const provider=await createGoogleProvider(),prior=globalThis.fetch;
+ const calls:Array<{url:URL;method:string}>=[],recipient='allowed@example.invalid',other='other@example.invalid';
+ let allowedSeries=false;
+ globalThis.fetch=async(url,options)=>{
+  const u=new URL(String(url)),method=String(options?.method);calls.push({url:u,method});
+  assert.match(u.pathname,/\/calendars\/family%40example\.invalid\/events\//);
+  if(u.pathname.endsWith('/occurrence'))return new Response(JSON.stringify({id:'occurrence',recurringEventId:'series',attendees:[{email:recipient}]}));
+  if(method==='GET')return new Response(JSON.stringify({id:'series',etag:'"fixture-series"',attendees:[{email:allowedSeries?recipient:other}]}));
+  assert.equal(u.searchParams.get('sendUpdates'),'all');assert.equal((options?.headers as any)['if-match'],'"fixture-series"');
+  return new Response(JSON.stringify({id:'series'}));
+ };
+ const input={operationId:'fixture-shared-notify',eventId:'occurrence',calendarId:'family@example.invalid',scope:'all',summary:'Synthetic change',notifyAttendees:true};
+ const actor={from:'fixture@example.invalid',operationKey:'b'.repeat(64),calendarAttendeeAllowlist:[recipient]};
+ try{
+  await assert.rejects(provider.write!('synthetic-token','calendar.update',input,actor),{code:'attendee_not_authorized',outcome:'not_sent'});
+  assert.deepEqual(calls.map(c=>c.method),['GET','GET']);
+  allowedSeries=true;calls.length=0;
+  const result=await provider.write!('synthetic-token','calendar.update',input,actor) as any;
+  assert.equal(result.state,'committed');assert.deepEqual(calls.map(c=>c.method),['GET','GET','PATCH']);
+ }finally{globalThis.fetch=prior;}
 });

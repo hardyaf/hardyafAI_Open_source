@@ -10,7 +10,7 @@ export function assertPrincipal(principal: ContactPrincipal, write = false, audi
     !["private","household"].includes(principal.audience) ||
     [principal.canReadHousehold,principal.canWriteHousehold,principal.canEditContacts].some(value => typeof value !== "boolean")) throw new ContactsError("contacts_authority_invalid",403);
   if (write && !principal.canEditContacts || write && audience === "household" && !principal.canWriteHousehold) throw new ContactsError("contacts_write_not_authorized",403);
-  if (write && principal.audience === "household" && audience === "private") throw new ContactsError("contact_private_conversation_required",403);
+  if (write && !principal.requesterStores && principal.audience === "household" && audience === "private") throw new ContactsError("contact_private_conversation_required",403);
 }
 export function assertOperation(value: unknown): asserts value is string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(value)) throw new ContactsError("contacts_operation_invalid",400);
@@ -19,6 +19,7 @@ export function assertRevision(value: unknown): asserts value is number {
   if (!Number.isSafeInteger(value) || Number(value)<1) throw new ContactsError("contacts_revision_invalid",400);
 }
 export function assertPrompt(principal: ContactPrincipal, contactId: string, revision: number, action: ContactAction): void {
+  if(principal.ownerAutonomy){assertPrincipal(principal,true);return;}
   const binding=principal.userPromptBinding;
   if (!binding || typeof binding.promptId!=="string" || !scopePattern.test(binding.promptId) || binding.promptId!==principal.sourcePromptId || binding.conversationId!==principal.conversationId ||
     binding.taskId!==principal.taskId || binding.targetContactId!==contactId || binding.expectedRevision!==revision ||

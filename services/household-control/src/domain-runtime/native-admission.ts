@@ -1,3 +1,4 @@
+import {workshopTools} from "../platform/workshop-profile.ts";
 import {scheduleDeliveryIdentity,scheduleDeliverySessionKey} from "../domains/scheduling/delivery-session.ts";
 import type {QueuedNoticePolicy} from "../domains/scheduling/delivery-session.ts";
 import { importDiscordArtifacts, supportsDiscordArtifact } from "./discord-artifacts.ts";
@@ -17,9 +18,10 @@ import type {ProfileDomainGrant} from "./native-scope.ts";
 import {domainCatalog} from "./catalog.ts";
 import {taskNativeNames} from "../task-flow/catalog.ts";
 const scheduledSystemTools=new Set([...taskNativeNames.filter(name=>!["household_task_stop","household_task_bind_reply"].includes(name)),
-  "get_goal","create_goal","update_goal","progress_card","sessions_spawn","sessions_yield","session_status","subagents","sessions_send","tool_search","tool_describe","tool_call"]);
+  "get_goal","create_goal","update_goal","progress_card","sessions_spawn","sessions_yield","session_status","subagents","sessions_send","tool_search","tool_describe","dispatch_action","tool_call"]);
 
 type Json=Record<string,unknown>;
+import { canSpeak, isFamilyChat } from "../family-routing.ts";
 export type NativeEntryRule={profileId:string;externalUserId:string;channelId:string;agentId:string;audience:"private"|"household";brainDump:boolean};
 export type NativeAdmissionOptions={workshopOwnerProfileId?:string;schedulingEnabled:boolean;scheduledToolNames:readonly string[];profileGrants:Readonly<Record<string,ProfileDomainGrant>>;diagnosticCommand?:string|null;mediaRoot?:string;notificationTargets?:Readonly<Record<string,NativeDeliveryTarget>>;queuedNoticePolicy?:QueuedNoticePolicy};
 export type NativeObservation={runId?:string|null;sessionKey?:string|null;sessionId?:string|null;agentId?:string|null;channel?:string|null;channelId?:string|null;senderId?:string|null;jobId?:string|null;sourceMessageId?:string|null;sourceText?:string|null;exactCurrentMessage?:boolean;supportedMediaExpected?:boolean;inputProvenance?:unknown;assertCurrent?:()=>void};
@@ -44,7 +46,7 @@ export class NativeAdmission {
       !Array.isArray(packet.scheduledTools)||typeof packet.scheduledRevision!=="string"||!packet.scheduledRevision)return false;
     const grant=this.options.profileGrants[profileId];
     return Boolean(grant?.enabled&&grant.domains.includes("schedule")&&(!packet.origin.shared||grant.scopes.includes("household")&&grant.sharedDomains.includes("schedule"))&&
-      packet.scheduledTools.every(name=>this.scheduledToolAllowed(name,grant,packet.origin!.shared))&&
+      packet.scheduledTools.every(name=>this.scheduledToolAllowed(name,grant,packet.origin!.shared,profileId))&&
       Boolean(packet.scheduledScope&&this.scheduledDelivery(packet.scheduledDelivery,profileId,grant,packet.scheduledScope)));
   }
   private scheduledDelivery(value:unknown,profileId:string,grant:ProfileDomainGrant,selected:"personal"|"household",rules:NativeEntryRule[]=this.rules,notificationTargets=this.options.notificationTargets):{mode:"none"}|({mode:"announce"}&NativeDeliveryTarget)|null{
@@ -56,6 +58,13 @@ export class NativeAdmission {
       return key==="to"&&target.channel==="discord"&&expected.startsWith("channel:")?actual===expected||actual===expected.slice(8):actual===expected;
     });
     const eligible=(target:NativeDeliveryTarget)=>same(target)&&(selected!=="personal"||target.audience==="private")&&(target.audience!=="household"||grant.scopes.includes("household")&&grant.sharedDomains.includes("schedule"));
+    if(delivery.channel==="hardy-home"){
+      const conversation=this.database.getConversation(delivery.to);
+      if(conversation&&!conversation.deletedAt&&delivery.accountId===profileId&&(isFamilyChat(conversation)?Boolean(this.database.getProfile(profileId)&&canSpeak(this.database.getProfile(profileId)!,conversation)):conversation.agentId===this.database.getProfile(profileId)?.agentId)&&
+        (conversation.audience==="private"?conversation.ownerProfileId===profileId:grant.scopes.includes("household")&&grant.sharedDomains.includes("schedule"))&&
+        (selected!=="personal"||conversation.audience==="private"))return {mode:"announce",channel:"hardy-home",to:conversation.id,accountId:profileId,audience:conversation.audience};
+      return null;
+    }
     const protectedTarget=notificationTargets?.[profileId];
     if(protectedTarget&&eligible(protectedTarget))return {mode:"announce",...protectedTarget};
     const profile=this.database.getProfile(profileId);
@@ -74,8 +83,8 @@ export class NativeAdmission {
       scheduleDeliverySessionKey(identity.agentId,job.declarationKey)!==identity.sessionKey||owner?.agentId!==identity.agentId||typeof owner.sessionKey!=="string")return false;
     const payload=job.payload&&typeof job.payload==="object"?job.payload as Json:{};
     if(payload.kind!=="agentTurn")return false;
-    const origin=this.database.findConversationBySessionKey(owner.sessionKey);if(!origin)return false;
-    const profile=this.database.listProfiles().find(candidate=>candidate.role!=="child"&&candidate.agentId===identity.agentId&&
+    const origin=this.database.scheduledOrigin(owner.sessionKey);if(!origin)return false;
+    const profile=this.database.listProfiles().find(candidate=>candidate.role!=="child"&&(candidate.agentId===identity.agentId||origin.agentId===identity.agentId&&isFamilyChat(origin)&&canSpeak(candidate,origin))&&
       (job.declarationKey as string).startsWith("household:"+hash(candidate.id).slice(0,20)+":"+hash(origin.id).slice(0,20)+":"));
     if(!profile?.capabilities.includes("chat")||["paused","offline"].includes(profile.status)||origin.audience==="private"&&origin.ownerProfileId!==profile.id)return false;
     const grant=options.profileGrants[profile.id],selected=job.description==="Household task; audience=personal"?"personal":job.description==="Household task; audience=household"?"household":null;
@@ -92,9 +101,10 @@ export class NativeAdmission {
       return String(metadata.threadId??context.threadId??"")===String(target.threadId??"");
     });
   }
-  private scheduledToolAllowed(name:string,grant:ProfileDomainGrant,shared:boolean):boolean{
+  private scheduledToolAllowed(name:string,grant:ProfileDomainGrant,shared:boolean,profileId:string):boolean{
     if(!this.options.scheduledToolNames.includes(name))return false;
     if(scheduledSystemTools.has(name))return true;
+    if([...workshopTools,"web_search","web_fetch"].includes(name))return !shared&&profileId===this.options.workshopOwnerProfileId&&this.database.getProfile(profileId)?.role==="admin";
     const descriptor=domainCatalog.find(tool=>tool.nativeName===name);
     return Boolean(descriptor&&grant.domains.includes(descriptor.domain)&&(!shared||grant.sharedDomains.includes(descriptor.domain)));
   }
@@ -222,12 +232,12 @@ export class NativeAdmission {
       const profile=this.database.getProfile(source.receipt.profileId),grant=this.options.profileGrants[source.receipt.profileId];
       const device=this.database.getDevice(source.originDeviceId!),binding=this.database.getSubmissionDomainBinding(sourceId);
       const latestConversation=this.database.getConversation(conversation.id);
-      if(!profile||profile.agentId!==agentId||profile.role==="child"||!profile.capabilities.includes("chat")||["paused","offline"].includes(profile.status)||
+      if(!profile||(!isFamilyChat(conversation)&&profile.agentId!==agentId)||profile.role==="child"||!profile.capabilities.includes("chat")||["paused","offline"].includes(profile.status)||
         !grant?.enabled||!(child.agentId===root.agentId&&profile.role==="admin"&&profile.id===this.options.workshopOwnerProfileId&&conversation.audience==="private"&&grant.scopes.includes("personal")||grant.domains.includes("analysis"))||conversation.audience==="household"&&!grant.sharedDomains.includes("analysis")||
         device?.status!=="active"||device.deviceKind!=="personal"||device.profileId!==profile.id||!binding||binding.goalBound||
         binding.controlWatermark!==this.database.getGoalControlIssuedAt(conversation.id)||binding.audience!==conversation.audience||
         !latestConversation||latestConversation.sessionKey!==conversation.sessionKey||latestConversation.agentId!==agentId||latestConversation.audience!==conversation.audience||
-        latestConversation.ownerProfileId!==profile.id||fingerprint(this.authority.get(root.sessionKey))!==rootFingerprint||fingerprint(this.authority.get(childKey))!==childFingerprint)throw fail();
+        (!isFamilyChat(latestConversation)?latestConversation.ownerProfileId!==profile.id:!canSpeak(profile,latestConversation))||fingerprint(this.authority.get(root.sessionKey))!==rootFingerprint||fingerprint(this.authority.get(childKey))!==childFingerprint)throw fail();
     };
     current();
     const terminal=await this.adapter.observeAnalysisChild({childSessionKey:childKey,runId:child.runId,parentSessionKey:parentKey,
@@ -333,18 +343,18 @@ export class NativeAdmission {
       typeof job.declarationKey!=="string"||payload?.kind!=="agentTurn"||typeof job.configRevision!=="string"||!job.configRevision||job.configRevision.length>128||
       typeof payload.message!=="string"||!payload.message.trim()||payload.message.length>20_000||payload.toolsAllowIsDefault!==false||
       !Array.isArray(payload.toolsAllow)||payload.toolsAllow.length>200||new Set(payload.toolsAllow).size!==payload.toolsAllow.length||
-      payload.toolsAllow.some(name=>typeof name!=="string"||!this.options.scheduledToolNames.includes(name)||!scheduledSystemTools.has(name)&&!taskNativeNames.includes(name)&&!domainCatalog.some(tool=>tool.nativeName===name)))return;
-    const origin=this.database.findConversationBySessionKey(owner.sessionKey);if(!origin)return;
+      payload.toolsAllow.some(name=>typeof name!=="string"||!this.options.scheduledToolNames.includes(name)||!scheduledSystemTools.has(name)&&!taskNativeNames.includes(name)&&![...workshopTools,"web_search","web_fetch"].includes(name)&&!domainCatalog.some(tool=>tool.nativeName===name)))return;
+    const origin=this.database.scheduledOrigin(owner.sessionKey);if(!origin)return;
     // Shared contributions retain their actual actor. Declaration ownership is
     // the exact profile hash+source conversation hash, never a guessed owner.
     const declarationKey=job.declarationKey as string;
-    const profile=this.database.listProfiles().find(candidate=>candidate.role!=="child"&&candidate.agentId===observation.agentId&&
+    const profile=this.database.listProfiles().find(candidate=>candidate.role!=="child"&&(candidate.agentId===observation.agentId||origin.agentId===observation.agentId&&isFamilyChat(origin)&&canSpeak(candidate,origin))&&
       declarationKey.startsWith("household:"+hash(candidate.id).slice(0,20)+":"+hash(origin.id).slice(0,20)+":"));
     if(!profile||!profile.capabilities.includes("chat")||["paused","offline"].includes(profile.status)||
-      origin.audience==="private"&&(origin.ownerProfileId!==profile.id||origin.agentId!==profile.agentId))return;
+      origin.audience==="private"&&(origin.ownerProfileId!==profile.id||!isFamilyChat(origin)&&origin.agentId!==profile.agentId))return;
     const grant=this.options.profileGrants[profile.id],shared=origin.audience==="household";
     if(!grant?.enabled||!grant.domains.includes("schedule")||!grant.scopes.includes(shared?"household":"personal")||shared&&!grant.sharedDomains.includes("schedule"))return;
-    const scheduledTools=(payload.toolsAllow as string[]).filter(name=>this.scheduledToolAllowed(name,grant,shared));
+    const scheduledTools=(payload.toolsAllow as string[]).filter(name=>this.scheduledToolAllowed(name,grant,shared,profile.id));
     const selected=job.description==="Household task; audience=personal"?"personal":job.description==="Household task; audience=household"?"household":null;
     const delivery=selected?this.scheduledDelivery(job.delivery,profile.id,grant,selected):null;
     if(!selected||!delivery)throw new DomainError("scheduled_delivery_route_not_authorized",{httpStatus:403});
@@ -373,6 +383,7 @@ export class NativeAdmission {
   bootstrap(agentId:string,key:string):"private"|"household"|"unknown" {
     const grant=this.authority.get(normalizedSessionKey(agentId,key)),conversation=this.database.findConversationBySessionKey(grant?.rootSessionKey??key);
     if(!conversation||grant?.parentSessionKey)return "unknown";
+    if(isFamilyChat(conversation))return "household"; // Main’s legacy private bootstrap belongs to its former owner.
     return conversation.audience==="private"&&conversation.agentId===agentId?"private":"household";
   }
   settle(sessionKey:string,agentId:string,status:"complete"|"failed"|"cancelled",waiting:boolean,runId?:string){

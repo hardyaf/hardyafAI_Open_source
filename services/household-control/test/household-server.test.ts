@@ -52,7 +52,7 @@ test("a child cannot read diagnostics", async () => {
   assert.equal(adminResponse.status, 200);
 });
 
-test("conversation creation derives the agent from device identity", async () => {
+test("conversation creation binds the signed member to the family agent", async () => {
   const forged = await request("/v1/conversations", "fred-tablet", {
     method: "POST",
     body: JSON.stringify({title: "Science question", presetId: "homework", agentId: "alex", ownerProfileId: "alex"}),
@@ -64,7 +64,7 @@ test("conversation creation derives the agent from device identity", async () =>
   });
   assert.equal(response.status, 201);
   const body = await response.json();
-  assert.equal(body.conversation.agentId, "fred");
+  assert.equal(body.conversation.agentId, "main");
   assert.equal(body.conversation.ownerProfileId, "fred");
 });
 

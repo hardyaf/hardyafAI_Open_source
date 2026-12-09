@@ -18,6 +18,10 @@ import family.hardy.home.model.MessageRole
 import family.hardy.home.model.PersonStatus
 import family.hardy.home.model.PersonSummary
 import family.hardy.home.model.PromptPreset
+import family.hardy.home.model.TASKS_SETUP_TITLE
+import family.hardy.home.model.TASKS_TAG
+import family.hardy.home.model.TASKS_TITLE
+import family.hardy.home.model.findTasksConversation
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.time.OffsetDateTime
@@ -29,6 +33,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,10 +41,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
-private data class PendingSubmission(val id: String, val conversationId: String, val body: String, val path: String, val phase: String = "pending", val receipt: String? = null)
+private data class PendingSubmission(val id: String, val conversationId: String, val body: String, val path: String, val phase: String = "pending", val receipt: String? = null, val messageBaseline: List<String> = emptyList(), val displayTime: String = "")
 
 class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
     private val appContext = context.applicationContext
@@ -78,10 +84,53 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
 
     private val transport = SignedHouseholdTransport(identity)
     private val workspace = WorkspaceRepositorySupport(appContext, identity, _state, scope, ::sendText)
+    @Volatile private var organizationRevision = 0L
+    private val organizationMutex = kotlinx.coroutines.sync.Mutex()
+    private val fitbit = FitbitSession(scope, _state, pendingPreferences,
+        { if (identity.isEnrolled && _state.value.connectionMode == ConnectionMode.Connected) identity.deviceId else null },
+        { method, body -> transport.request(method, if (method == "GET") "/v1/fitbit" else "/v1/fitbit/sync", body?.toString()).requireSuccess().json() })
     private val pendingLock = Any()
     private val receiptStates = linkedMapOf<String,String>()
+    private val timeline = LocalChatProjection()
+    private val refreshLock = Any()
+    private var refreshJob: Job? = null
+    private var fullRefreshNeeded = false
+    private var chatRefreshNeeded = false
+    @Volatile private var identityGeneration = 0L
+
+    override fun setContextMode(value: family.hardy.home.model.ContextMode) {
+        pendingPreferences.edit().putString("context_mode", value.wire).apply()
+        _state.update { it.copy(contextMode = value) }
+    }
+    private fun showLocal(conversationId: String) {
+        val current = _state.value
+        if (current.selectedConversationId == conversationId) {
+            val messages = timeline.merge(conversationId, current.messages)
+            _state.update { if (it.selectedConversationId == conversationId) it.copy(messages = messages) else it }
+        }
+    }
+    private fun invalidate(full: Boolean = false) = synchronized(refreshLock) {
+        fullRefreshNeeded = fullRefreshNeeded || full
+        chatRefreshNeeded = true
+        if (refreshJob?.isActive == true) return@synchronized
+        refreshJob = scope.launch {
+            while (isActive) {
+                delay(150)
+                val everything = synchronized(refreshLock) { val all = fullRefreshNeeded; fullRefreshNeeded = false; chatRefreshNeeded = false; all }
+                if (everything) refreshNow() else {
+                    val id = _state.value.selectedConversationId
+                    if (id.isNotEmpty()) runCatching { loadMessagesNow(id); workspace.refreshWorkspace(id) }
+                }
+                val again = synchronized(refreshLock) {
+                    if (chatRefreshNeeded || fullRefreshNeeded) true else { refreshJob = null; false }
+                }
+                if (!again) break
+            }
+        }
+    }
 
     init {
+        _state.update { it.copy(contextMode = family.hardy.home.model.ContextMode.fromWire(pendingPreferences.getString("context_mode", null))) }
         if (identity.isEnrolled) refresh()
     }
 
@@ -130,15 +179,17 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
     }
 
     override fun refresh() {
-        scope.launch { refreshNow() }
+        invalidate(full = true)
     }
 
     private suspend fun refreshNow() {
+        val organizationRead = organizationRevision
+        val generation = identityGeneration
         if (!identity.isEnrolled) {
             _state.update { it.copy(connectionMode = ConnectionMode.NeedsEnrollment) }
             return
         }
-        _state.update { it.copy(connectionMode = ConnectionMode.Connecting) }
+        if (_state.value.capabilities.isEmpty()) _state.update { it.copy(connectionMode = ConnectionMode.Connecting) }
         runCatching {
             val api = client()
             val profileJson = JSONObject(api.getCurrentProfile().requireSuccess().body).getJSONObject("profile")
@@ -154,13 +205,16 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                 PromptPreset(it.getString("id"), it.getString("label"), it.getString("description"))
             }
             val conversations = conversationsJson.objects().map { it.toConversation(currentProfile.id) }
+            val folders = JSONObject(api.listConversationFolders().requireSuccess().body).getJSONArray("folders").objects().map { family.hardy.home.model.ConversationFolder(it.getString("id"), it.getString("name")) }
             val diagnostics = if (HouseholdCapability.ViewDiagnostics in capabilities) {
                 parseDiagnostics(api.getDiagnostics().requireSuccess().body)
             } else {
                 DiagnosticsSummary("Connected", "Restricted", "Restricted", "Restricted")
             }
+            if (generation != identityGeneration || !identity.isEnrolled) return
+            if (organizationRead != organizationRevision) { invalidate(full = true); return }
             workspace.updateConversation {
-                val selectedId = it.selectedConversationId.takeIf { selected ->
+                val selectedId = it.selectedConversationId.ifBlank { workspace.lastConversationId() }.takeIf { selected ->
                     conversations.any { conversation -> conversation.id == selected }
                 } ?: conversations.firstOrNull()?.id.orEmpty()
                 it.copy(
@@ -169,6 +223,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                     capabilities = capabilities,
                     people = people,
                     conversations = conversations,
+                    folders = folders,
                     presets = presets,
                     selectedConversationId = selectedId,
                     messages = if (selectedId == it.selectedConversationId) it.messages else emptyList(),
@@ -187,7 +242,10 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
             restoreDeliveryNotices()
             retryPending()
             startEvents()
+            fitbit.connect()
         }.onFailure { error ->
+            if (error is CancellationException) throw error
+            if (generation != identityGeneration || !identity.isEnrolled) return
             if (error is HouseholdRequestException && error.status == 401) {
                 // A rejected request does not establish that the phone key is gone.
                 workspace.updateConversation {
@@ -258,7 +316,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
     private fun dictationTarget(state: HouseholdUiState): DictationTarget? {
         if (!identity.isEnrolled || state.sending || state.workspaceTab != WorkspaceTab.Chat ||
             HouseholdCapability.VoiceInput !in state.capabilities || HouseholdCapability.Chat !in state.capabilities ||
-            state.conversations.firstOrNull { it.id == state.selectedConversationId }?.canWrite == false) return null
+            state.conversations.firstOrNull { it.id == state.selectedConversationId }?.canReply == false) return null
         return DictationTarget(state.currentProfile.id, state.selectedConversationId)
     }
 
@@ -272,13 +330,13 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
             val previous = _state.value
             if (dictationTarget(previous) != target) return false
             val draft = if (previous.draft.isBlank()) text else previous.draft.trimEnd() + "\n\n" + text
-            if (_state.compareAndSet(previous, previous.copy(draft = draft))) return true
+            if (_state.compareAndSet(previous, previous.copy(draft = draft))) { workspace.rememberDraft(previous.selectedConversationId, draft); return true }
         }
     }
 
     override fun setDraft(value: String) {
         if (_state.value.sending) return
-        _state.update { it.copy(draft = value, statusNotice = null) }
+        workspace.setDraft(value)
     }
 
     override fun selectConversation(conversationId: String) {
@@ -287,6 +345,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         workspace.updateConversation(reset = true) {
             it.copy(
                 selectedConversationId = conversationId,
+                imageRequests = emptyList(),
                 messages = emptyList(),
                 drawerOpen = false,
                 diagnosticsVisible = false,
@@ -300,8 +359,14 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
     }
 
     private suspend fun loadMessagesNow(conversationId: String) {
+        val ticket = timeline.beginRead(conversationId)
+        try {
         val response = client().listMessages(conversationId).requireSuccess()
-        val messages = JSONObject(response.body).getJSONArray("messages").objects().mapNotNull { item ->
+        val payload = JSONObject(response.body)
+        val jobs = payload.optJSONArray("imageRequests")?.objects().orEmpty().map {
+            family.hardy.home.model.ImageRequest(it.getString("id"),it.getString("state"),it.optInt("cancel") != 0)
+        }
+        val messages = payload.getJSONArray("messages").objects().mapNotNull { item ->
             when (item.getString("role")) {
                 "user" -> MessageRole.User
                 "assistant" -> MessageRole.Assistant
@@ -315,8 +380,18 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                 )
             }
         }
+        if (!timeline.current(conversationId, ticket)) return
+        val projected = timeline.merge(conversationId, messages)
         _state.update {
-            if (it.selectedConversationId == conversationId) it.copy(messages = messages, statusNotice = null) else it
+            if (it.selectedConversationId == conversationId && timeline.current(conversationId, ticket)) it.copy(messages = projected, imageRequests = jobs,
+                statusNotice = it.statusNotice?.takeUnless { notice -> notice == "Loading conversation…" || notice.startsWith("Could not load this conversation.") }) else it
+        }
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            if (error is HouseholdRequestException && error.status == 401) throw error
+            if (timeline.current(conversationId, ticket)) _state.update {
+                if (it.selectedConversationId == conversationId) it.copy(statusNotice = "Could not load this conversation. Your chats are saved; you can open another chat or refresh.") else it
+            }
         }
     }
 
@@ -342,7 +417,8 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
     }
 
     override fun createSharedConversation() {
-        if (_state.value.sending || _state.value.currentProfile.role == "child") return
+        val current = _state.value
+        if (current.sending || !HouseholdRules.canCreateHouseholdConversation(current.currentProfile.role, current.capabilities)) return
         scope.launch {
             runCatching { createConversationNow("household") }
                 .onFailure { error -> _state.update { it.copy(statusNotice = friendlyClientError(error, "Could not create a shared conversation")) } }
@@ -367,29 +443,153 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         }
     }
 
-    private suspend fun createConversationNow(audience: String = "private"): String {
-        val preset = _state.value.selectedPresetId
-        val title = _state.value.presets.firstOrNull { it.id == preset }?.label ?: "New conversation"
+    private suspend fun createConversationRecord(
+        api: GeneratedHouseholdApiClient,
+        profileId: String,
+        title: String,
+        audience: String,
+        preset: String?,
+    ): ConversationSummary {
         val request = JSONObject().put("title", title).put("presetId", preset).put("audience", audience).toString()
-        val response = client().createConversation(request).requireSuccess(201)
-        val conversation = JSONObject(response.body).getJSONObject("conversation").toConversation()
+        val response = api.createConversation(request).requireSuccess(201)
+        return JSONObject(response.body).getJSONObject("conversation").toConversation(profileId)
+    }
+
+    private suspend fun createConversationNow(audience: String? = null, requestedTitle: String? = null, preset: String? = _state.value.selectedPresetId): String {
+        val current = _state.value
+        val selectedAudience = audience ?: HouseholdRules.newConversationAudience(current.currentProfile.role, current.capabilities)
+        val title = requestedTitle ?: current.presets.firstOrNull { it.id == preset }?.label ?: "New conversation"
+        val conversation = createConversationRecord(client(), current.currentProfile.id, title, selectedAudience, preset)
+        workspace.adoptNewConversation(conversation.id)
         workspace.updateConversation(reset = true) {
             it.copy(
                 conversations = listOf(conversation) + it.conversations.filterNot { item -> item.id == conversation.id },
+                    conversationQuery = "", workspaceTab = WorkspaceTab.Chat,
                 selectedConversationId = conversation.id,
                 messages = emptyList(),
                 drawerOpen = false,
-                statusNotice = if (audience == "household") "New shared household conversation" else "New private conversation",
+                statusNotice = if (conversation.isShared) "New shared household conversation" else "New private conversation",
             )
         }
         workspace.refreshWorkspace(conversation.id)
         return conversation.id
     }
 
+    override fun setConversationQuery(value: String) { _state.update { it.copy(conversationQuery = value) } }
+
+    override fun openTasks() {
+        val current = _state.value
+        if (current.sending || current.organizationBusy || current.connectionMode != ConnectionMode.Connected ||
+            HouseholdCapability.Chat !in current.capabilities) return
+        val generation = identityGeneration
+        val deviceId = identity.deviceId ?: return
+        val profileId = current.currentProfile.id
+        fun assertCurrent() {
+            if (generation != identityGeneration || identity.deviceId != deviceId ||
+                _state.value.currentProfile.id != profileId) {
+                throw CancellationException("Phone enrollment changed")
+            }
+        }
+        val fallback = "Could not open Tasks. Try again to check your saved conversations."
+        scope.launch {
+            val error = organizationChange(fallback) {
+                assertCurrent()
+                _state.update { it.copy(statusNotice = "Opening Tasks…") }
+                val api = GeneratedHouseholdApiClient(identity.serverUrl) { method, path, body ->
+                    assertCurrent()
+                    identity.headers(method, path, body)
+                }
+                val response = api.listConversations().requireSuccess()
+                val conversations = JSONObject(response.body).getJSONArray("conversations").objects()
+                    .map { it.toConversation(profileId) }
+                assertCurrent()
+                // Reuse an existing bucket, including an unfinished setup, before creating a new one.
+                val candidate = conversations.findTasksConversation()
+                    ?: createConversationRecord(api, profileId, TASKS_SETUP_TITLE,
+                        HouseholdRules.newConversationAudience(current.currentProfile.role, current.capabilities), null)
+                check(candidate.canWrite)
+                val tasks = if (TASKS_TAG in candidate.tags) candidate else {
+                    val metadata = JSONObject().put("title", TASKS_TITLE).put("tags", JSONArray(listOf(TASKS_TAG)))
+                    val saved = api.updateConversationMetadata(candidate.id, metadata.toString()).requireSuccess()
+                    JSONObject(saved.body).getJSONObject("conversation").toConversation(profileId)
+                }
+                assertCurrent()
+                check(tasks.id == candidate.id && tasks.canWrite && tasks.isShared == candidate.isShared && TASKS_TAG in tasks.tags)
+                _state.update { state ->
+                    state.copy(conversations = listOf(tasks) + conversations.filterNot { it.id == tasks.id })
+                }
+                setWorkspaceTab(WorkspaceTab.Chat)
+                selectConversation(tasks.id)
+            }
+            if (error != null) {
+                assertCurrent()
+                _state.update {
+                    it.copy(statusNotice = if (error.startsWith("Could not open Tasks")) error else "Could not open Tasks. $error")
+                }
+            }
+        }
+    }
+
+    override suspend fun createNamedConversation(title: String, audience: String, presetId: String?): String? = organizationChange("Could not create this conversation") {
+        createConversationNow(audience, title, presetId)
+    }
+    override suspend fun createFolder(name: String, folderId: String): String? = organizationChange("Could not save this folder. Refresh before retrying.") {
+        client().createConversationFolder(JSONObject().put("name", name).put("folderId", folderId).toString()).requireSuccess()
+        refreshOrganization()
+    }
+    override suspend fun renameFolder(id: String, name: String): String? = organizationChange("Could not rename this folder") {
+        client().renameConversationFolder(id, JSONObject().put("name", name).toString()).requireSuccess(); refreshOrganization()
+    }
+    override suspend fun deleteFolder(id: String): String? = organizationChange("Could not delete this folder") {
+        client().deleteConversationFolder(id).requireSuccess(); refreshOrganization()
+    }
+    override suspend fun moveConversation(id: String, folderId: String?): String? = organizationChange("Could not move this conversation") {
+        client().moveConversationToFolder(id, JSONObject().put("folderId", folderId ?: JSONObject.NULL).toString()).requireSuccess(); refreshOrganization()
+    }
+    override suspend fun deleteConversation(id: String): String? = organizationChange("Could not remove this conversation. Stop active work and refresh before retrying.") {
+        client().deleteConversation(id).requireSuccess(); refreshOrganization(); workspace.forgetConversation(id)
+    }
+    private suspend fun refreshOrganization() {
+        val generation = identityGeneration
+        val conversations = JSONObject(client().listConversations().requireSuccess().body).getJSONArray("conversations").objects().map { it.toConversation() }
+        val folders = JSONObject(client().listConversationFolders().requireSuccess().body).getJSONArray("folders").objects().map { family.hardy.home.model.ConversationFolder(it.getString("id"), it.getString("name")) }
+        if (generation != identityGeneration || !identity.isEnrolled) return
+        workspace.updateConversation { current -> current.copy(conversations = conversations, folders = folders,
+            selectedConversationId = current.selectedConversationId.takeIf { id -> conversations.any { it.id == id } } ?: conversations.firstOrNull()?.id.orEmpty()) }
+        val id = _state.value.selectedConversationId
+        if (id.isNotEmpty()) { loadMessagesNow(id); workspace.refreshWorkspace(id) }
+    }
+    private suspend fun organizationChange(fallback: String, action: suspend () -> Unit): String? = organizationMutex.withLock {
+        val generation = identityGeneration
+        if (!identity.isEnrolled || _state.value.sending) return@withLock "Wait for the current send to finish."
+        organizationRevision++
+        _state.update { it.copy(organizationBusy = true) }
+        try { action(); null }
+        catch (error: CancellationException) { throw error }
+        catch (error: Exception) { friendlyClientError(error, fallback) }
+        finally { if (generation == identityGeneration) { organizationRevision++; _state.update { it.copy(organizationBusy = false) } } }
+    }
+    override fun refreshFitbit() = fitbit.refresh()
+    override fun controlFitbit(start: Boolean) = fitbit.control(start)
+    override fun refreshImageChat() {
+        val chat = _state.value.selectedConversationId
+        if (chat.isNotEmpty()) scope.launch { runCatching { loadMessagesNow(chat); workspace.refreshWorkspace(chat) } }
+    }
+    override fun controlImage(id: String, action: String) {
+        val chat = _state.value.selectedConversationId
+        if (!id.matches(Regex("[a-f0-9]{64}")) || action !in setOf("start","stop") || chat.isEmpty()) return
+        scope.launch {
+            runCatching {
+                client().controlImageRequest(chat, id, action).requireSuccess()
+                loadMessagesNow(chat)
+            }.onFailure { error -> if (_state.value.selectedConversationId == chat) setStatusNotice(error.userMessage("Could not update image request")) }
+        }
+    }
+
     override fun sendDraft() {
         val current = _state.value
         if (current.sending || HouseholdCapability.Chat !in current.capabilities) return
-        if(current.conversations.firstOrNull { it.id == current.selectedConversationId }?.canWrite == false){
+        if(current.conversations.firstOrNull { it.id == current.selectedConversationId }?.canReply == false){
             _state.update { it.copy(statusNotice = "This shared conversation is read-only. Start your own conversation to ask Jarvis") };return
         }
         val text = current.draft.trim().ifEmpty { if (current.attachments.isNotEmpty()) "Please review these attachments." else "" }
@@ -401,21 +601,36 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         if (_state.value.sending) return
         val current = _state.value
         val approvalOnly = metadata?.has("approval") == true
+        val selectedConversation = current.selectedConversationId
+        val shared = current.conversations.firstOrNull { it.id == selectedConversation }?.isShared == true
+        if (!approvalOnly && !HouseholdRules.canUseInteractionMode(
+                current.interactionMode, current.currentProfile.role, current.capabilities, shared,
+            )
+        ) {
+            _state.update { it.copy(statusNotice = "Choose an Only me conversation for this message mode.") }
+            return
+        }
         val attachmentIds = if (approvalOnly) emptySet() else workspace.acceptedAttachmentIds()
-        val selectedConversation = _state.value.selectedConversationId
         _state.update { it.copy(sending = true, statusNotice = "Preparing message…") }
         scope.launch {
             var saved = false
             runCatching {
-                val conversationId = selectedConversation.ifEmpty { createConversationNow() }
+                val conversationId = selectedConversation.ifEmpty {
+                    createConversationNow(HouseholdRules.implicitConversationAudience(current))
+                }
                 val id = UUID.randomUUID().toString()
                 val request = if (approvalOnly) JSONObject(metadata.toString()).put("mode", "task") else workspace.messageMetadata(conversationId, attachmentIds, metadata, current)
+                if ((current.conversations.find { it.id == conversationId }?.agentId ?: current.currentProfile.agentId) == "main") request.put("contextMode", current.contextMode.wire)
                 val body = request.put("text", text).put("submissionId", id).toString()
-                val pending = PendingSubmission(id, conversationId, body, "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/messages")
+                val pending = PendingSubmission(id, conversationId, body, "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/messages",
+                    messageBaseline = current.messages.filterNot { it.id.startsWith("pending:") }.map { it.id }, displayTime = displayTime(java.time.Instant.now().toString()))
                 addPending(pending)
                 saved = true
+                timeline.add(id, conversationId, text, pending.displayTime, current.messages, pending.messageBaseline.toSet())
+                showLocal(conversationId)
                 if (!approvalOnly) workspace.clearAcceptedAttachments(attachmentIds)
-                _state.update { it.copy(draft = if (metadata == null) "" else it.draft, replyingToQuestionId = null, statusNotice = "Sending…") }
+                if (metadata == null) workspace.consumeDraft(conversationId, text)
+                _state.update { it.copy(replyingToQuestionId = null, interactionMode = family.hardy.home.model.InteractionMode.Conversation, statusNotice = "Sending…") }
                 submitPending(pending)
                 loadMessagesNow(conversationId)
                 workspace.refreshWorkspace(conversationId)
@@ -424,6 +639,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                 _state.update { it.copy(draft = if (rejected && metadata == null && it.draft.isBlank()) text else it.draft,
                     statusNotice = friendlyClientError(error, if (rejected) "The request was not accepted. Review your draft and try again" else if (saved) "Message saved on this phone; refresh to retry" else "Could not prepare this message; your draft is still here")) }
             }
+            workspace.rememberDraft(_state.value.selectedConversationId, _state.value.draft)
             _state.update { it.copy(sending = false) }
         }
     }
@@ -465,7 +681,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                 val body = it.optString("body").ifBlank { JSONObject().put("text", it.getString("text")).put("submissionId", id).put("mode", "task").toString() }
                 val path = it.optString("path").ifBlank { "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/messages" }
                 require(path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/messages" || path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/goal" || path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/cancel")
-                PendingSubmission(id, conversationId, body, path, it.optString("phase", "pending"), it.optJSONObject("receipt")?.toString())
+                PendingSubmission(id, conversationId, body, path, it.optString("phase", "pending"), it.optJSONObject("receipt")?.toString(), it.optJSONArray("messageBaseline").stringsSafe(), it.optString("displayTime"))
             }
         }.getOrDefault(emptyList())
     }
@@ -478,12 +694,16 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         // Accepted bodies are a bounded delivery cache, never a second task/work queue.
         val retained=values.filter { it.phase !in setOf("accepted","attention") } + values.filter { it.phase=="accepted" }.takeLast(32) + values.filter { it.phase=="attention" }.takeLast(16)
         retained.forEach { json.put(JSONObject().put("id", it.id).put("conversationId", it.conversationId).put("body", it.body).put("path", it.path)
-            .put("phase", it.phase).apply { it.receipt?.let { value -> put("receipt",JSONObject(value)) } }) }
+            .put("phase", it.phase).put("messageBaseline", JSONArray(it.messageBaseline)).put("displayTime", it.displayTime).apply { it.receipt?.let { value -> put("receipt",JSONObject(value)) } }) }
         check(pendingPreferences.edit().putString("submissions", json.toString()).commit()) { "request_draft_not_saved" }
     }
 
     private fun restoreDeliveryNotices() {
         loadPending().forEach { pending ->
+            if(pending.body != "{}" && pending.path.endsWith("/messages"))runCatching {
+                val text = JSONObject(pending.body).optString("text")
+                if(text.isNotBlank()) timeline.add(pending.id, pending.conversationId, text, pending.displayTime, _state.value.messages, pending.messageBaseline.toSet())
+            }
             if(pending.phase=="attention"&&pending.receipt==null)recordUnconfirmed(pending)
             else pending.receipt?.let { runCatching { recordReceipt(JSONObject(it),pending) } }
         }
@@ -510,6 +730,8 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
             receiptStates.remove(id);receiptStates[id]=status
             while(receiptStates.size>64)receiptStates.remove(receiptStates.keys.first())
         }
+        timeline.status(id, when(status) { "queued" -> "Queued"; "dispatching" -> "Starting"; "running" -> "Sent"; "failed" -> "Failed"; "cancelled" -> "Cancelled"; else -> "Sent" })
+        showLocal(conversationId)
         val saved=original?:loadPending().firstOrNull { it.id==id }
         val recovery=receipt.optBoolean("recoveryRequired");val code=receipt.optString("failureCode").takeUnless { it=="null" }.orEmpty()
         val canRetry=saved!=null&&saved.body!="{}"&&saved.path.endsWith("/messages")&&DeliveryRules.canRetry(status,recovery,code)
@@ -536,7 +758,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         val saved=loadPending().firstOrNull { it.id==id&&it.phase=="retryable" }?:return
         val receipt=runCatching { JSONObject(saved.receipt?:"{}") }.getOrNull()?:return
         if(!saved.path.endsWith("/messages") || !DeliveryRules.canRetry(receipt.optString("status"),receipt.optBoolean("recoveryRequired"),receipt.optString("failureCode")) ||
-            current.selectedConversationId!=saved.conversationId || current.conversations.none { it.id==saved.conversationId&&it.canWrite })return
+            current.selectedConversationId!=saved.conversationId || current.conversations.none { it.id==saved.conversationId&&it.canReply })return
         val nextId=UUID.randomUUID().toString()
         val next=saved.copy(id=nextId,body=JSONObject(saved.body).put("submissionId",nextId).toString(),phase="pending",receipt=null)
         synchronized(pendingLock){savePending(loadPending().filterNot { it.id==id }+next)}
@@ -604,14 +826,18 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
     override fun openArtifact(artifact: family.hardy.home.model.ArtifactCard) = workspace.openArtifact(artifact)
     override fun closePreview() = workspace.closePreview()
     override fun forgetDevice() {
+        identityGeneration++
+        synchronized(refreshLock) { refreshJob?.cancel(); refreshJob = null; fullRefreshNeeded = false; chatRefreshNeeded = false }
         eventsJob?.cancel(); eventsJob = null
         eventsConnection?.disconnect(); eventsConnection = null
         scope.coroutineContext[Job]?.children?.forEach { it.cancel() }
+        timeline.clear()
+        fitbit.disconnect()
         identity.clearEnrollment()
         pendingPreferences.edit().clear().commit()
         synchronized(pendingLock){receiptStates.clear()}
         workspace.clearPrivateState()
-        workspace.updateConversation(reset = true) { it.copy(currentProfile = placeholder, capabilities = emptySet(), conversations = emptyList(), messages = emptyList(), draft = "", people = emptyList(), selectedConversationId = "", sending = false, deliveryNotices = emptyList(), connectionMode = ConnectionMode.NeedsEnrollment, statusNotice = "Connect this device using a new invitation") }
+        workspace.updateConversation(reset = true) { it.copy(currentProfile = placeholder, capabilities = emptySet(), conversations = emptyList(), folders = emptyList(), conversationQuery = "", contextMode = family.hardy.home.model.ContextMode.Fast, messages = emptyList(), draft = "", people = emptyList(), selectedConversationId = "", sending = false, deliveryNotices = emptyList(), connectionMode = ConnectionMode.NeedsEnrollment, statusNotice = "Connect this device using a new invitation") }
     }
 
     private fun startEvents() {
@@ -630,8 +856,11 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                                 if (line.startsWith("event:")) eventName = line.substringAfter(':').trim()
                                 if (line.startsWith("data:") && data.length < 256*1024) data.append(line.substringAfter(':').trim()).append('\n')
                                 if (line.isEmpty() && eventName.isNotEmpty()) {
-                                    if(eventName=="submission.changed")runCatching { JSONObject(data.toString()).optJSONObject("receipt")?.let { recordReceipt(it) } }
-                                    eventName = ""; data.setLength(0); refresh()
+                                    val kind = eventName
+                                    val payload = runCatching { JSONObject(data.toString()) }.getOrNull()
+                                    if(kind=="submission.changed")payload?.optJSONObject("receipt")?.let { recordReceipt(it) }
+                                    eventName = ""; data.setLength(0)
+                                    invalidate(full = kind !in setOf("submission.changed", "agent.changed", "conversation.changed", "task.changed"))
                                 }
                             }
                         }
@@ -677,6 +906,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         status = personStatus(getString("status")),
         statusDetail = getString("statusDetail"),
         role = optString("role", "adult"),
+        agentId = optString("agentId"),
     )
 
     private fun JSONObject.toConversation(profileId: String = _state.value.currentProfile.id): ConversationSummary = ConversationSummary(
@@ -684,8 +914,12 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         title = getString("title"),
         subtitle = "${displayTime(optString("updatedAt"))} · ${if (getString("audience") == "household") "Shared" else "Private"}",
         isShared = getString("audience") == "household",
-        canWrite = optString("ownerProfileId", profileId) == profileId,
+        ownerProfileId = optString("ownerProfileId").takeIf { it.isNotBlank() },
+        canWrite = optString("ownerProfileId") == profileId,
+        canReply = optBoolean("canReply", optString("ownerProfileId") == profileId),
+        agentId = optString("agentId").takeIf { it.isNotBlank() },
         tags = optJSONArray("tags")?.strings().orEmpty(),
+        folderId = optString("folderId").takeIf { it.isNotBlank() && it != "null" },
     )
 
     private fun parseDiagnostics(raw: String): DiagnosticsSummary {

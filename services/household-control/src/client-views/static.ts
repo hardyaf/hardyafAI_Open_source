@@ -17,11 +17,17 @@ const contentTypes = {
   "fitbit.mjs": "text/javascript; charset=utf-8",
   "connections.mjs": "text/javascript; charset=utf-8",
   "connections.css": "text/css; charset=utf-8",
+  "chat.mjs": "text/javascript; charset=utf-8",
+  "markdown.mjs": "text/javascript; charset=utf-8",
+  "dictation.mjs": "text/javascript; charset=utf-8",
+  "receipts.mjs": "text/javascript; charset=utf-8",
+  "notifications.mjs": "text/javascript; charset=utf-8",
+  "diagnostics.mjs": "text/javascript; charset=utf-8",
   "household-ca.cer": "application/pkix-cert",
 };
 type Asset = keyof typeof contentTypes;
 
-const csp="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob: data:; frame-src blob: 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+const csp="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; frame-src blob: 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
 
 /** Public static assets only, with an exact asset allowlist and no arbitrary filesystem routing. */
 function createAssetRoutes(options:{root:string}, prefix:string, files:Asset[], kind:"display"|"home") {
@@ -58,5 +64,5 @@ export function createDisplayAssetRoutes(options:{root:string}) {
 }
 
 export function createHomeAssetRoutes(options:{root:string}) {
-  return createAssetRoutes(options, "/home", ["index.html","styles.css","app.mjs","signing.mjs","api.mjs","library.mjs","media.mjs","workspace.mjs","sidebar.mjs","fitbit.mjs","connections.mjs","connections.css","household-ca.cer"], "home");
+  return createAssetRoutes(options, "/home", ["index.html","styles.css","app.mjs","signing.mjs","api.mjs","library.mjs","media.mjs","workspace.mjs","sidebar.mjs","fitbit.mjs","connections.mjs","connections.css","chat.mjs","markdown.mjs","dictation.mjs","receipts.mjs","diagnostics.mjs","notifications.mjs","household-ca.cer"], "home");
 }

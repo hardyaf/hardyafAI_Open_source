@@ -4,6 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeliveryRulesTest {
+    @Test fun contextFailureIsExplainedWithoutOfferingAnAutomaticReplay() {
+        assertTrue(DeliveryRules.detail("native_context_overflow", false).contains("working context"))
+        assertFalse(DeliveryRules.canRetry("failed", false, "native_context_overflow"))
+    }
     @Test fun unknownOrPartiallyDeliveredRequestsNeverOfferResubmission() {
         assertFalse(DeliveryRules.canRetry("failed", true, "gateway_unavailable"))
         assertFalse(DeliveryRules.canRetry("failed", false, "gateway_send_outcome_unknown"))

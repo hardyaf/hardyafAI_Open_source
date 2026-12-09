@@ -3,6 +3,8 @@ import type { ArtifactInput, ArtifactMetadata, ArtifactPrincipal, ArtifactScope 
 
 /** These values come from verified admission/native observations, never tool arguments. */
 export type TaskFlowContext = {
+  timeZone?: string;
+  focus?: import("../request-context.ts").MessageTaskContext["focus"];
   principal: ArtifactPrincipal;
   scope: ArtifactScope;
   native: { sessionId: string; sessionKey: string; goalId: string | null; goalStatus: string | null; objective: string | null; runId: string };

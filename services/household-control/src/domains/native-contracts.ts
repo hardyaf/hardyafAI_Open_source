@@ -9,6 +9,7 @@ export type NativeDeliveryTarget = { channel: string; to: string; accountId?: st
 
 /** Constructed by the authenticated application/native composition boundary. */
 export type NativeDomainContext = {
+  requesterStores?:boolean;
   profileId: string; agentId: string; sessionKey: string; conversationId: string;
   credentialAuthority?: { agentId?:string;sessionKey?:string;sessionId?:string;runId?:string;nativeRunId?:string|null;nativeGoalId?:string|null;nativeGoalStatus?:string|null;nativeSessionId?:string|null };
   audience: "private" | "household";
@@ -19,6 +20,11 @@ export type NativeDomainContext = {
   destructiveApproved?: boolean;
   /** Trusted private owner execution; never populated from tool arguments. */
   ownerAutonomy?: boolean;
+  familyLocal?: boolean;
+  memberMemoryAgentId?: string;
+  familyMemberSpaces?: Record<string,string>;
+  familyCalendar?: boolean;
+  personalConnections?: boolean;
   /** Trusted transport/config routes only; tool arguments cannot select raw recipients. */
   deliveryTarget?: NativeDeliveryTarget;
   notificationTarget?: NativeDeliveryTarget;
@@ -34,6 +40,7 @@ export interface NativeJsonRunner {
     cwd?: string; timeoutMs: number; maxBytes: number; signal?: AbortSignal;
     assertCurrent?: () => void;
     effect?: boolean;
+    errorEnvelopeExitCode?: 1;
   }): Promise<unknown>;
 }
 

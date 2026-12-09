@@ -49,13 +49,13 @@ export async function spawnNativeAnalysis(context, request, options) {
   if(typeof requestArtifactId!=="string"||!/^artifact-[a-f0-9]{64}$/.test(requestArtifactId))throw Error("analysis_request_invalid");
   let runtimeConfig;
   try {
-    const { getRuntimeConfig } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
-    runtimeConfig = getRuntimeConfig();
+    const { captureRuntimeConfigAsyncReader } = await import("openclaw/plugin-sdk/runtime-config-snapshot");
+    runtimeConfig = await captureRuntimeConfigAsyncReader()();
   } catch { return unavailable("analysis_native_configuration_unavailable"); }
   context.assertCurrent();
   const rejectionCode = analysisAttachmentReadiness(runtimeConfig, request.attachments);
   if (rejectionCode) return unavailable(rejectionCode);
-  const { createOpenClawCodingTools } = await import("openclaw/plugin-sdk/agent-harness");
+  const { createOpenClawCodingToolsAsync } = await import("openclaw/plugin-sdk/agent-harness");
   const execution = context.execution;
   // Construct primitives for child inheritance, but execute ONLY native spawn.
   // This clone supplies no runtime attachment, target, identity or sandbox authority.
@@ -66,7 +66,7 @@ export async function spawnNativeAnalysis(context, request, options) {
   requester.tools = { ...requester.tools, profile: "full", allow: launcherTools };
   delete requester.tools.alsoAllow;
   if (Array.isArray(requester.tools.deny)) requester.tools.deny = requester.tools.deny.filter(name => !launcherTools.includes(name));
-  const tools = createOpenClawCodingTools({
+  const tools = await createOpenClawCodingToolsAsync({
     config, sessionConfigSource: "pinned", agentId: execution.agentId, sessionKey: execution.sessionKey, runSessionKey: execution.sessionKey,
     sessionId: execution.sessionId, runId: execution.runId, workspaceDir: options.workspaceDir,
     modelProvider: options.modelProvider, modelId: options.modelId,

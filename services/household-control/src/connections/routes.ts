@@ -3,10 +3,13 @@ import type { RequestContext } from "../server.ts";
 import { parseJson, sendJson } from "../http-codec.ts";
 import { ConnectionsError } from "./contracts.ts";
 import type { ConnectionsService } from "./service.ts";
+import type { PlaidService } from "./plaid-service.ts";
 
 /** This route is mounted only in the isolated HTTPS daemon, outside chat admission. */
 export function createConnectionsRoutes(options: {
   service: ConnectionsService; assertCurrent(context: RequestContext): void;
+  catalog?: import("./destination-catalog.ts").DestinationCatalog;
+  plaid?: PlaidService;
   isSecureTransport?: (request: IncomingMessage) => boolean;
 }) {
   return {
@@ -21,9 +24,32 @@ export function createConnectionsRoutes(options: {
       const owner = context.profile.id;
       if (request.method === "GET" && url.pathname === "/v1/connections") {
         if (bytes.length) throw new ConnectionsError("invalid_connection_request", 400);
-        const snapshot = await options.service.snapshot(owner); options.assertCurrent(context); sendJson(response, 200, snapshot); return true;
+        const snapshot = await options.service.snapshot(owner);
+        options.assertCurrent(context);
+        sendJson(response, 200, { ...snapshot, ...(options.catalog && snapshot.security.ready ? {destinations:options.catalog.manage(owner)} : {}), ...(options.plaid && snapshot.security.ready ? { plaid: options.plaid.snapshot(owner, context.device.deviceId) } : {}) });
+        return true;
       }
       options.service.assertSecure();
+      if (request.method === "POST" && url.pathname === "/v1/connections/destination" && options.catalog) {
+        sendJson(response,200,options.catalog.save(owner,parseJson(bytes))); return true;
+      }
+      const plaid = options.plaid;
+      if (plaid && request.method === "POST" && url.pathname.startsWith("/v1/connections/plaid/")) {
+        const input = parseJson(bytes);
+        const current = () => { options.assertCurrent(context); options.service.assertSecure(); };
+        const deviceId = context.device.deviceId;
+        let result: unknown;
+        switch (url.pathname) {
+          case "/v1/connections/plaid/config": result = await plaid.configure(owner, input, current); break;
+          case "/v1/connections/plaid/start": result = await plaid.start(owner, deviceId, input, current); break;
+          case "/v1/connections/plaid/complete": result = await plaid.complete(owner, deviceId, input, current); break;
+          case "/v1/connections/plaid/disconnect": result = await plaid.disconnect(owner, input, current); break;
+          default: sendJson(response, 404, { error: "connection_route_not_found" }); return true;
+        }
+        current();
+        sendJson(response, 200, result);
+        return true;
+      }
       const handlers: Record<string, (owner: string, input: unknown, current: () => void) => Promise<unknown>> = {
         "/v1/connections/bitwarden": options.service.bootstrap.bind(options.service),
         "/v1/connections/password": options.service.savePassword.bind(options.service),
@@ -49,6 +75,6 @@ export function createConnectionsRoutes(options: {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'", "x-content-type-options": "nosniff" });
       response.end(body); return true;
     },
-    close: () => options.service.close(),
+    close: () => { options.service.close(); options.plaid?.close(); },
   };
 }

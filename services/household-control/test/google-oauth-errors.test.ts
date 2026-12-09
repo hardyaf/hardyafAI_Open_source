@@ -86,3 +86,22 @@ test("official Google signing-certificate fetch also obeys the final no-retry tr
  await assert.rejects(provider.exchange(authorization,"fixture-private-code"),error=>verifyFailure(error,"google_identity_verification_unavailable","identity_verification","transport_unavailable"));
  assert.equal(attempts,1);
 });
+
+test("token refresh reports grant, client, policy and temporary failures without exposing provider payloads",async t=>{
+  const provider=await createGoogleProvider();
+  let error=sdkError("invalid_grant",400);
+  t.mock.method(OAuth2Client.prototype,"refreshAccessToken",async()=>{throw error;});
+  for (const [status,reason,code] of [
+    [400,"invalid_grant","google_refresh_grant_rejected"],[401,"invalid_client","google_refresh_client_rejected"],
+    [403,"admin_policy_enforced","google_refresh_access_denied"],[503,"invalid_grant","google_refresh_unavailable"],
+    [429,"rate_limited","google_refresh_unavailable"],[400,"unknown","google_refresh_failed"],
+  ] as const){
+    error=sdkError(reason,status);
+    await assert.rejects(provider.refresh(authorization,"fixture-private-token"),(failure:unknown)=>{
+      assert.ok(failure instanceof ConnectionsError);
+      assert.equal(failure.code,code);
+      assert.doesNotMatch(String(failure)+JSON.stringify(failure),/fixture-private/);
+      return true;
+    });
+  }
+});

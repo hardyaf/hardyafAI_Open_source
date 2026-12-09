@@ -1,0 +1,15 @@
+[Unit]
+Description=Household Git proposal receiver
+After=local-fs.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/hardy-home/family-review.env
+ExecStart=/usr/bin/python3 ${REVIEW_TOOL} serve ${REVIEW_REPOSITORY} ${REVIEW_SOCKET}
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=default.target

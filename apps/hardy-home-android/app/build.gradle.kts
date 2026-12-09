@@ -11,8 +11,8 @@ android {
         applicationId = "family.hardy.home"
         minSdk = 31
         targetSdk = 37
-        versionCode = 13
-        versionName = "0.6.3-alpha"
+        versionCode = 25
+        versionName = "0.13.0-alpha"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

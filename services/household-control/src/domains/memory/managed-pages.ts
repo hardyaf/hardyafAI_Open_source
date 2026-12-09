@@ -38,7 +38,7 @@ export class LocalManagedWikiPages implements ManagedWikiPages {
   }
   async readManaged(agentId:string,lookup:string,context:NativeDomainContext):Promise<ManagedWikiSnapshot|null>{
     context.assertCurrent();
-    if(!/^syntheses\/household-topic-[\p{L}\p{N}\p{M}-]+\.md$/u.test(lookup))throw new NativeDomainError("managed_topic_required",403);
+    if(!/^syntheses\/household-(?:topic|recipe)-[\p{L}\p{N}\p{M}-]+\.md$/u.test(lookup))throw new NativeDomainError("managed_topic_required",403);
     let raw:string;
     try{const directory=await safeDirectory(this.vaults[agentId],["syntheses"]);raw=await safeRead(path.join(directory,path.posix.basename(lookup)));}
     catch(error){if((error as {code?:string}).code==="ENOENT")return null;throw error;}

@@ -3,15 +3,17 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { DomainError } from "./common.ts";
 import type { ProfileDomainGrant } from "./native-scope.ts";
+import { calendarId } from "../domains/google/write-input.ts";
 
 export type DomainConfiguration = {
   version: 1;
+  requesterStorePolicy?:boolean;
   fitbit?: import("../fitbit/contracts.ts").FitbitConfiguration;
   profiles: Record<string,ProfileDomainGrant>;
   capture: { python:string; script:string; workspaces:Record<string,string> };
-  google: { gogBinary:string; account:string; client:string; calendarId:string; timezone:string };
+  google: { gogBinary:string; account:string; client:string; calendarId:string; timezone:string; householdCalendarOwnerProfileId?:string; sharedAgendaConnections?: Record<string,string> };
   memory: { workspaces:Record<string,string>; sharedAgentId:string; wikiVaults:Record<string,string> };
-  execution: { skillsRoot:string; nativeConfigPath:string; openclawBinary:string; sandboxImage:string; sandboxRoots:string[]; workshop?: {ownerProfileId:string; image:string; sandboxRoot:string; dataRoot:string}; nativeEntries:import("./native-admission.ts").NativeEntryRule[]; notificationTargets?:Record<string,import("../domains/native-contracts.ts").NativeDeliveryTarget>; queuedNoticePolicy?:"finish_accepted"|"recheck_each_attempt"; schedulingEnabled:boolean };
+  execution: { skillsRoot:string; nativeConfigPath:string; openclawBinary:string; sandboxImage:string; sandboxRoots:string[]; workshop?: {ownerProfileId:string; image:string; sandboxRoot:string; dataRoot:string; skillsRoot?:string}; nativeEntries:import("./native-admission.ts").NativeEntryRule[]; notificationTargets?:Record<string,import("../domains/native-contracts.ts").NativeDeliveryTarget>; queuedNoticePolicy?:"finish_accepted"|"recheck_each_attempt"; schedulingEnabled:boolean };
   documents: { python:string; script:string; cacheRoot:string };
   uplift: { python:string; moduleRoot:string; database:string; vaultRoot:string };
 };
@@ -75,8 +77,8 @@ function parseExecution(value:unknown):DomainConfiguration["execution"]{
   if(!["finish_accepted","recheck_each_attempt"].includes(String(queuedNoticePolicy)))throw new DomainError("domain_delivery_policy_invalid");
   let workshop: DomainConfiguration["execution"]["workshop"];
   if (data.workshop !== undefined) { const value = record(data.workshop);
-    if (Object.keys(value).some(key => !["ownerProfileId", "image", "sandboxRoot", "dataRoot"].includes(key)) || !/^[a-z][a-z0-9-]{0,63}$/.test(String(value.ownerProfileId))) throw new DomainError("workshop_configuration_invalid");
-    workshop = { ownerProfileId: text(value.ownerProfileId), image: text(value.image), sandboxRoot: absolute(value.sandboxRoot), dataRoot:absolute(value.dataRoot) };
+    if (Object.keys(value).some(key => !["ownerProfileId", "image", "sandboxRoot", "dataRoot", "skillsRoot"].includes(key)) || !/^[a-z][a-z0-9-]{0,63}$/.test(String(value.ownerProfileId))) throw new DomainError("workshop_configuration_invalid");
+    workshop = { ownerProfileId: text(value.ownerProfileId), image: text(value.image), sandboxRoot: absolute(value.sandboxRoot), dataRoot:absolute(value.dataRoot), ...(value.skillsRoot!==undefined?{skillsRoot:absolute(value.skillsRoot)}:{}) };
   }
   return {...(workshop ? {workshop} : {}),notificationTargets,queuedNoticePolicy:queuedNoticePolicy as "finish_accepted"|"recheck_each_attempt",skillsRoot:absolute(data.skillsRoot),nativeConfigPath:absolute(data.nativeConfigPath),openclawBinary:absolute(data.openclawBinary),sandboxImage:text(data.sandboxImage),sandboxRoots:strings(data.sandboxRoots).map(absolute),nativeEntries,schedulingEnabled:data.schedulingEnabled===true};
 }
@@ -94,12 +96,28 @@ export async function loadDomainConfiguration(filename:string):Promise<DomainCon
       canReviewReceipts:grant.canReviewReceipts===true,allowedAttendees:strings(grant.allowedAttendees),sharedDomains:strings(grant.sharedDomains??[])};
   }
   const capture=record(data.capture),google=record(data.google),memory=record(data.memory),documents=record(data.documents),uplift=record(data.uplift);
-  const configuration:DomainConfiguration={version:1,profiles,capture:{python:absolute(capture.python),script:absolute(capture.script),workspaces:workspaces(capture.workspaces)},
+  if(data.requesterStorePolicy!==undefined && typeof data.requesterStorePolicy!=="boolean")throw new DomainError("domain_configuration_invalid");
+  const configuration:DomainConfiguration={version:1,requesterStorePolicy:data.requesterStorePolicy!==false,profiles,capture:{python:absolute(capture.python),script:absolute(capture.script),workspaces:workspaces(capture.workspaces)},
     google:{gogBinary:absolute(google.gogBinary),account:text(google.account),client:text(google.client),calendarId:text(google.calendarId),timezone:text(google.timezone)},
     memory:{workspaces:workspaces(memory.workspaces),sharedAgentId:text(memory.sharedAgentId),wikiVaults:workspaces(memory.wikiVaults??{})},
     execution:parseExecution(data.execution),
     documents:{python:absolute(documents.python),script:absolute(documents.script),cacheRoot:absolute(documents.cacheRoot)},
     uplift:{python:absolute(uplift.python),moduleRoot:absolute(uplift.moduleRoot),database:absolute(uplift.database),vaultRoot:absolute(uplift.vaultRoot)}};
+  if(google.householdCalendarOwnerProfileId!==undefined){
+    const owner=text(google.householdCalendarOwnerProfileId);
+    if(!Object.hasOwn(profiles,owner)||configuration.google.calendarId.toLowerCase()==="primary")
+      throw new DomainError("household_calendar_binding_invalid",{httpStatus:503});
+    try{calendarId(configuration.google.calendarId);}catch{throw new DomainError("household_calendar_binding_invalid",{httpStatus:503});}
+    configuration.google.householdCalendarOwnerProfileId=owner;
+  }
+  if (google.sharedAgendaConnections !== undefined) {
+    const entries = Object.entries(record(google.sharedAgendaConnections));
+    for (const [member, id] of entries) {
+      if (!Object.hasOwn(profiles, member) || typeof id !== "string" || !/^connection-[a-f0-9]{32}$/.test(id))
+        throw new DomainError("member_calendar_binding_invalid", {httpStatus:503});
+    }
+    configuration.google.sharedAgendaConnections = Object.fromEntries(entries) as Record<string,string>;
+  }
   if (data.fitbit !== undefined) {
     const fitbit = record(data.fitbit), bindings: NonNullable<DomainConfiguration["fitbit"]>["profiles"] = {};
     const used = new Set<string>();

@@ -1,7 +1,7 @@
 import { googleMessageReadInput } from "../domains/google/message-read.ts";
 import { request } from "node:http";
 import path from "node:path";
-import type { ConnectedGooglePort } from "../domains/google/connections-port.ts";
+import { householdCalendarConnectionId, memberAgendaConnectionId, type ConnectedGooglePort } from "../domains/google/connections-port.ts";
 import { NativeDomainError } from "../domains/native-contracts.ts";
 import type { NativeDomainContext } from "../domains/native-contracts.ts";
 
@@ -12,23 +12,52 @@ export class ConnectedGoogleClient implements ConnectedGooglePort {
     if (!path.isAbsolute(socketPath)) throw new Error("credential_consumer_socket_invalid");
     this.socketPath = socketPath;
   }
-  write(connectionId:string,tool:string,args:unknown,context:NativeDomainContext){return this.call({action:'write',connectionId,tool,args},context);}
+  write(connectionId: string, tool: string, args: unknown, context: NativeDomainContext) {
+    return this.call({ action: this.connectionAction("write", connectionId, tool, context), connectionId, tool, args }, context);
+  }
   writeDefaultEmail(tool:string,args:unknown,context:NativeDomainContext){return this.call({action:'write_default_email',tool,args},context);}
-  list(context: NativeDomainContext) { return this.call({ action: "list" }, context); }
+  async list(context: NativeDomainContext, service?: "calendar"|"gmail") {
+    if (context.requesterStores) return this.call({action:"catalog_list",service:service??"calendar"},context);
+    if (service === "calendar" && context.audience === "private" && context.familyCalendar) {
+      const family = await this.call({action:"list_household_calendar"},context) as {connections:unknown[]};
+      if (!context.personalConnections) return family;
+      const own = await this.call({action:"list"},context) as {connections:unknown[]};
+      return {connections:[...own.connections,...family.connections]};
+    }
+    return this.call({ action: context.audience === "household" ? "list_household_calendar" : "list" }, context);
+  }
   readDefaultEmail(tool: string, args: unknown, context: NativeDomainContext) {
     return this.call({ action: "read_default_email", tool, args: tool === "household_email_read" ? googleMessageReadInput(args) : args }, context);
   }
   read(connectionId: string, tool: string, args: unknown, context: NativeDomainContext) {
-    return this.call({ action: "read", connectionId, tool, args: tool === "household_email_read" ? googleMessageReadInput(args) : args }, context);
+    return this.call({ action: this.connectionAction("read", connectionId, tool, context), connectionId,
+      tool, args: tool === "household_email_read" ? googleMessageReadInput(args) : args }, context);
   }
-  private call(input: Record<string, unknown>, context: NativeDomainContext): Promise<unknown> {
+  bank(args: unknown, context: NativeDomainContext) {
+    return this.call({ args }, context, "/plaid");
+  }
+  private connectionAction(action: "read" | "write", connectionId: string, tool: string, context: NativeDomainContext) {
+    if (context.requesterStores) return "catalog_"+action;
+    if (connectionId === memberAgendaConnectionId) {
+      if (action === "read" && tool === "household_calendar_list") return "read_household_calendar";
+      throw new NativeDomainError("member_agenda_read_only", 403);
+    }
+    if (context.audience === "private" && !(context.familyCalendar && connectionId === householdCalendarConnectionId)) return action;
+    if (connectionId !== householdCalendarConnectionId || !tool.startsWith("household_calendar_"))
+      throw new NativeDomainError("household_calendar_scope_required", 403);
+    return `${action}_household_calendar`;
+  }
+  private call(input: Record<string, unknown>, context: NativeDomainContext, consumerPath = "/google"): Promise<unknown> {
     context.assertCurrent();
-    if (context.audience !== "private" || !context.credentialAuthority)
+    const sharedCalendar = context.audience === "household" && context.allowedScopes.includes("household") &&
+      consumerPath === "/google" && ["list_household_calendar", "read_household_calendar", "write_household_calendar"].includes(String(input.action));
+    if (!context.credentialAuthority || (context.audience !== "private" && !context.requesterStores && !sharedCalendar))
       throw new NativeDomainError("private_connection_context_required", 403);
+    const unavailable = consumerPath === "/plaid" ? "plaid_provider_unavailable" : "connected_google_unavailable";
     const body = JSON.stringify({ ...input, context: context.credentialAuthority });
     return new Promise((resolve, reject) => {
-      const writing=String(input.action).startsWith('write'),transportError=()=>new NativeDomainError(writing?'connected_google_write_outcome_unknown':'connected_google_unavailable',503,writing?'unknown':'not_sent');
-      const outbound = request({ socketPath: this.socketPath, method: "POST", path: "/google",
+      const writing=(String(input.action).startsWith('write') || input.action==='catalog_write'),transportError=()=>new NativeDomainError(writing?'connected_google_write_outcome_unknown':unavailable,503,writing?'unknown':'not_sent');
+      const outbound = request({ socketPath: this.socketPath, method: "POST", path: consumerPath,
         signal: context.signal,
         headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
       }, response => {
@@ -44,7 +73,7 @@ export class ConnectedGoogleClient implements ConnectedGooglePort {
             const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
             if (response.statusCode !== 200) {
               const code = typeof value.error === "string" && /^[a-z][a-z0-9_]{0,79}$/.test(value.error)
-                ? value.error : "connected_google_unavailable";
+                ? value.error : unavailable;
               throw new NativeDomainError(code, [400,403,404,409,503].includes(response.statusCode ?? 0) ? response.statusCode : 503, value.outcome==="unknown"?"unknown":"not_sent");
             }
             resolve(value);

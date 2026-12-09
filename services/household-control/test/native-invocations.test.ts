@@ -116,7 +116,7 @@ test("opening an existing schema-4 database adds only the bounded projection wit
   const directory = await mkdtemp(path.join(tmpdir(), "hardy-invocation-migration-")), filename = path.join(directory, "household.sqlite");
   let database = new HouseholdDatabase(filename); database.domainConnection().exec("ALTER TABLE native_execution_grants DROP COLUMN invocations_json"); database.close();
   try { database = new HouseholdDatabase(filename); const column = database.domainConnection().prepare("PRAGMA table_info(native_execution_grants)").all().find(row => row.name === "invocations_json");
-    assert.equal(column?.dflt_value, "'[]'"); assert.equal(database.schemaVersion, 8);
+    assert.equal(column?.dflt_value, "'[]'"); assert.equal(database.schemaVersion, 9);
   } finally { database.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -139,7 +139,7 @@ test("installed native deferred wrapper runs trusted policy and exact proof acro
     }, execute: async (_name: string, _args: unknown, context: { assertInvocationCurrent: () => void }) => { context.assertInvocationCurrent(); executed++; return { recorded: true }; } });
     function registration(authority: ExecutionAuthorityRepository) {
       let factory: { create: Function }, policy: { evaluate: Function };
-      const api = { id: "hardy-household", config: { plugins: { entries: { "hardy-household": { hooks: { allowConversationAccess: true, allowPromptInjection: true } } } } },
+      const api = { id: "hardy-household", config: { plugins: { entries: { "hardy-household": { hooks: { allowConversationAccess: true, allowPromptModification: true } } } } },
         on() {}, registerHook() {}, registerTool(value: typeof factory) { factory = value; }, registerTrustedToolPolicy(value: typeof policy) { policy = value; } };
       registerNativeTaskBridge(api, { isManagedAgent: () => true, catalog: () => [descriptor], getTaskContext: async () => ({ task: { assertCurrent: current } }), guard: async () => { policyEvaluations++; return { allow: true }; },
         bindInvocation: async (_binding: unknown, event: { toolCallId: string; toolName: string; params: unknown }, context: typeof nativeContext) => authority.invocations.bind({ ...f.identity, toolCallId: event.toolCallId, toolName: event.toolName, argumentHash: fingerprint(event.params) }, context.runId, current),

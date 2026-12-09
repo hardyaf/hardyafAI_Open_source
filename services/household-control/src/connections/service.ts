@@ -1,11 +1,24 @@
-import {googleWriteInput} from "../domains/google/write-input.ts";
+import {calendarId,googleWriteInput,providerId} from "../domains/google/write-input.ts";
+import {householdCalendarConnectionId} from "../domains/google/connections-port.ts";
 import { googleMessageReadInput } from "../domains/google/message-read.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { ConnectionsError, fields, object, operation, origin, presets, redirect, string, googleService, googleAccess, readScopes, writeScopes } from "./contracts.ts";
+import { ConnectionsError, fields, object, operation, origin, presets, redirect, string, googleService, householdCalendarPreset, googleAccess, readScopes, writeScopes } from "./contracts.ts";
 import type { ConnectionRecord, ConnectionsStore, ConnectionVault, GoogleAuthorization, GoogleGrant, GooglePreset, GoogleProvider, GoogleReadOperation, GoogleWriteOperation } from "./contracts.ts";
 
+export type HouseholdCalendarBinding={ownerProfileId:string;account:string;calendarId:string};
+type HouseholdCalendarRead=Extract<GoogleReadOperation,"calendar.list"|"calendar.get"|"calendar.find_operation"|"calendar.calendars">;
+type HouseholdCalendarWrite=Extract<GoogleWriteOperation,"calendar.create"|"calendar.update">;
+
+const sharedCalendarReads={
+  "calendar.list":["calendarId","from","to","query","limit","pageToken"],
+  "calendar.get":["calendarId","eventId"],
+  "calendar.find_operation":["calendarId","operationId","from","to"],
+  "calendar.calendars":["limit"],
+} satisfies Record<HouseholdCalendarRead,string[]>;
+const sharedCalendarWrites=new Set<HouseholdCalendarWrite>(["calendar.create","calendar.update"]);
+
 type Flow = {
-  operationId:string; targetFingerprint?:string; id: string; owner: string; connectionId: string; label: string; preset: GooglePreset; createdAt: string;
+  operationId:string; targetFingerprint?:string; previousCredential?:string; priorSecretId?:string; id: string; owner: string; connectionId: string; label: string; preset: GooglePreset; createdAt: string;
   authorization: GoogleAuthorization; authorizationUrl: string; expiresAt: number; clientSecretId: string; assertCurrent: () => void;
   state: "ready" | "exchanging" | "saving" | "failed" | "complete"; grant?: GoogleGrant;
 };
@@ -86,11 +99,13 @@ export class ConnectionsService {
     const requestOperation=operation(body.operationId), label = string(body.label, 120), expectedEmail = string(body.expectedEmail, 320).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(expectedEmail) || typeof body.preset !== "string" || !Object.hasOwn(presets, body.preset))
       throw new ConnectionsError("invalid_google_request", 400);
-    const preset = body.preset as GooglePreset;
+    let preset = body.preset as GooglePreset;
+    if (preset === "gmail_manage") throw new ConnectionsError("connection_operation_not_allowed",403);
     const matches=this.#store.list(owner).filter(row=>row.kind==='google'&&row.status!=='disconnected'&&row.account?.toLowerCase()===expectedEmail&&googleService(row.preset)===googleService(preset));
     const target=body.connectionId!==undefined?this.#store.get(owner,string(body.connectionId,128)):matches.length===1?matches[0]:undefined;
     if(body.connectionId!==undefined&&(!target||target.kind!=='google'||target.account?.toLowerCase()!==expectedEmail||googleService(target.preset)!==googleService(preset)))throw new ConnectionsError('connection_identity_mismatch',403);
     if(body.connectionId===undefined&&matches.length>1)throw new ConnectionsError('google_connection_ambiguous',409);
+    if(householdCalendarPreset(target?.preset))preset=preset.endsWith("_read")?"household_calendar_read":"household_calendar_manage";
     const id=target?.id??connectionId(owner,requestOperation);
     return this.#owned(owner, id, current, async () => {
       for (const [key, flow] of this.#flows) if (flow.expiresAt < this.#now() && flow.state !== "saving") this.#flows.delete(key);
@@ -126,6 +141,11 @@ export class ConnectionsService {
       if (flow.state === "ready") {
         const prior=this.#store.get(owner,flow.connectionId);
         if(flow.targetFingerprint&&(!prior||authorityFingerprint(prior)!==flow.targetFingerprint))throw new ConnectionsError('google_connection_changed',409);
+        if(prior?.secretId){
+          current();const previous=await this.#vault.read(prior.secretId);current();const saved=object(JSON.parse(previous));
+          if(saved.type!=='google_oauth_v1'||saved.email!==prior.account||saved.accountId!==prior.accountId)throw new ConnectionsError('connection_identity_mismatch',403);
+          flow.previousCredential=previous;flow.priorSecretId=prior.secretId;
+        }
         let url: URL;
         try { url = new URL(callback); } catch { throw new ConnectionsError("invalid_google_callback", 400); }
         const expected = new URL(flow.authorization.redirectUri);
@@ -139,36 +159,41 @@ export class ConnectionsService {
           if (!equal(flow.grant.email.toLowerCase(), flow.authorization.expectedEmail)) throw new ConnectionsError("google_account_mismatch", 403);
           if (flow.authorization.scopes.some(scope => !flow.grant!.scopes.includes(scope))) throw new ConnectionsError("google_scope_not_granted", 403);
           flow.state = "saving";
-        } catch (error) { flow.state = "failed"; flow.grant = undefined; throw error; }
+        } catch (error) { flow.state = "failed"; flow.grant = undefined; flow.previousCredential=undefined; throw error; }
       }
       const grant = flow.grant!;
       const credential = JSON.stringify({ type: "google_oauth_v1", refreshToken: grant.refreshToken, clientId: flow.authorization.clientId,
         email: grant.email, accountId: grant.accountId, scopes: grant.scopes, clientSecretId: flow.clientSecretId });
       current(); flow.assertCurrent(); const record: ConnectionRecord = { id: flow.connectionId, ownerProfileId: owner, label: flow.label, kind: "google", account: grant.email, accountId: grant.accountId,
         preset: flow.preset, scopes: flow.authorization.scopes, secretId: this.#store.get(owner, flow.connectionId)?.secretId ?? "", status: "connected", createdAt: flow.createdAt, updatedAt: new Date(this.#now()).toISOString() };
-      const saved = await this.#commit(record, credential, current);
-      flow.grant = undefined; flow.authorization.clientSecret = ""; flow.authorization.verifier = ""; flow.state = "complete";
+      const latest=this.#store.get(owner,flow.connectionId);
+      if(flow.targetFingerprint&&(!latest||![flow.targetFingerprint,authorityFingerprint({...record,status:'unknown'})].includes(authorityFingerprint(latest))))throw new ConnectionsError('google_connection_changed',409);
+      const replacement=flow.priorSecretId&&flow.previousCredential?{secretId:flow.priorSecretId,previous:flow.previousCredential}:undefined;
+      const saved = await this.#commit(record, credential, current,replacement);
+      flow.grant = undefined; flow.previousCredential=undefined; flow.authorization.clientSecret = ""; flow.authorization.verifier = ""; flow.state = "complete";
       return { connection: publicRecord(saved) };
       });
     });
   }
-  async #commit(record: ConnectionRecord, value: string, current: () => void): Promise<ConnectionRecord> {
+  async #commit(record: ConnectionRecord, value: string, current: () => void, replacement?:{secretId:string;previous:string}): Promise<ConnectionRecord> {
     const prior = this.#store.get(record.ownerProfileId, record.id);
     const sameResource = (item: ConnectionRecord) => item.kind === record.kind &&
       (record.kind === "password" ? item.account === record.account && item.origin === record.origin :
         record.kind === "google" ? item.account === record.account && item.preset === record.preset : item.clientId === record.clientId);
     if (this.#store.list(record.ownerProfileId).some(item => item.id !== record.id && item.status === "unknown" && !item.secretId && sameResource(item)))
       throw new ConnectionsError("connection_reconciliation_required", 409);
+    if(replacement&&(!prior||prior.kind!=='google'||prior.secretId!==replacement.secretId))throw new ConnectionsError('google_connection_changed',409);
     const allowCreate = !prior || !prior.secretId && prior.status === "disconnected";
     const pending = { ...record, status: "unknown" as const };
     current(); this.#store.save(pending);
+    let committedToVault=false;
     try {
-      const receipt = await this.#vault.put(record.id, value, allowCreate); current();
+      const receipt = replacement?await this.#vault.replace(replacement.secretId,replacement.previous,value):await this.#vault.put(record.id, value, allowCreate); committedToVault=true; current();
       const committed = { ...record, secretId: receipt.secretId };
       this.#store.save(committed); return committed;
     } catch (error) {
-      if(prior&&!allowCreate&&(error as {outcome?:string}).outcome==="not_sent"){current();this.#store.save(prior);}
-      if (allowCreate && (error as {outcome?: string}).outcome === "not_sent") {
+      if(!committedToVault&&prior&&!allowCreate&&(error as {outcome?:string}).outcome==="not_sent"){current();this.#store.save(prior);}
+      if (!committedToVault && allowCreate && (error as {outcome?: string}).outcome === "not_sent") {
         current(); this.#store.save({ ...pending, status: "disconnected" });
       }
       throw error;
@@ -191,7 +216,7 @@ export class ConnectionsService {
     const body=object(input);fields(body,['connectionId','operationId']);operation(body.operationId);const id=string(body.connectionId,128);
     return this.#owned(owner,id,current,async()=>{
       const prior=this.#store.get(owner,id);if(!prior||prior.kind!=='google'||prior.status!=='connected')throw new ConnectionsError('connection_not_available',409);
-      const preset:GooglePreset=googleService(prior.preset)==='gmail'?'gmail_read':'calendar_read';
+      const preset:GooglePreset=googleService(prior.preset)==='gmail'?'gmail_read':householdCalendarPreset(prior.preset)?'household_calendar_read':'calendar_read';
       const next={...prior,preset,updatedAt:new Date(this.#now()).toISOString()};current();this.#store.save(next);return {connection:publicRecord(next)};
     });
   }
@@ -200,8 +225,7 @@ export class ConnectionsService {
     return this.readGoogle(owner,this.#defaultGoogleEmail(owner,account,current),operation,input,current,signal);
   }
   async writeDefaultGoogleEmail(owner:string,account:string,operation:GoogleWriteOperation,input:unknown,current:()=>void,signal?:AbortSignal){
-    if(!writeScopes(operation).length||!operation.startsWith('gmail.'))throw new ConnectionsError('connection_operation_not_allowed',403);
-    return this.writeGoogle(owner,this.#defaultGoogleEmail(owner,account,current),operation,input,current,signal);
+    throw new ConnectionsError('connection_operation_not_allowed',403);
   }
   #defaultGoogleEmail(owner:string,configuredAccount:string,current:()=>void):string{
     this.assertSecure(); current();
@@ -223,12 +247,76 @@ export class ConnectionsService {
     current();
     return selected.id;
   }
+  #householdCalendarConnection(binding:HouseholdCalendarBinding,current:()=>void):ConnectionRecord {
+    this.assertSecure();current();
+    const account=binding.account.trim().toLowerCase();
+    if(!account||calendarId(binding.calendarId).toLowerCase()==="primary")throw new ConnectionsError("household_calendar_binding_invalid",503);
+    const matches=this.#store.list(binding.ownerProfileId).filter(row=>row.ownerProfileId===binding.ownerProfileId&&
+      row.kind==="google"&&householdCalendarPreset(row.preset)&&row.account?.trim().toLowerCase()===account&&row.status!=="disconnected");
+    if(matches.length>1)throw new ConnectionsError("household_calendar_binding_ambiguous",409);
+    const [selected]=matches;
+    if (selected?.status === "needs_reauthorization") throw new ConnectionsError("google_refresh_grant_rejected",409);
+    if(!selected||!selected.accountId||!selected.secretId)
+      throw new ConnectionsError("household_calendar_not_connected",409);
+    if(!(selected.preset==="household_calendar_read"?readScopes["calendar.list"]:writeScopes("calendar.create")).some(scope=>selected.scopes.includes(scope)))
+      throw new ConnectionsError("connection_operation_not_allowed",403);
+    current();return selected;
+  }
+  async householdCalendarConnection(binding:HouseholdCalendarBinding,current:()=>void){
+    const record = this.#householdCalendarConnection(binding,current);
+    if (record.status === "unknown") {
+      await this.#owned(binding.ownerProfileId,record.id,current,async()=>{
+        const latest = this.#householdCalendarConnection(binding,current);
+        if (latest.id !== record.id) throw new ConnectionsError("household_calendar_binding_changed",409);
+        if (latest.status === "unknown") await this.#refreshGoogle(latest,current);
+      });
+    }
+    return {id:householdCalendarConnectionId,connectionId:householdCalendarConnectionId,label:"Household Calendar",kind:"google",service:"calendar",access:googleAccess(record),status:"connected"};
+  }
+  #householdCalendarArgs(binding:HouseholdCalendarBinding,input:unknown){
+    const body=object(input);
+    if(body.calendarId!==undefined&&body.calendarId!==householdCalendarConnectionId)
+      throw new ConnectionsError("household_calendar_target_mismatch",403);
+    return {...body,calendarId:binding.calendarId};
+  }
+  async readHouseholdCalendar(binding:HouseholdCalendarBinding,operation:HouseholdCalendarRead,input:unknown,current:()=>void,signal?:AbortSignal){
+    if(!Object.hasOwn(sharedCalendarReads,operation))throw new ConnectionsError("connection_operation_not_allowed",403);
+    fields(object(input),sharedCalendarReads[operation]);
+    if(operation==="calendar.calendars"){
+      await this.householdCalendarConnection(binding,current);
+      return {items:[{id:householdCalendarConnectionId,summary:"Household Calendar",accessRole:"writer"}]};
+    }
+    const body=this.#householdCalendarArgs(binding,input);
+    const record=this.#householdCalendarConnection(binding,current);
+    const result=await this.#executeGoogle(binding.ownerProfileId,record.id,operation,body,current,signal,false,{binding});
+    return result.result;
+  }
+  async writeHouseholdCalendar(binding:HouseholdCalendarBinding,operation:HouseholdCalendarWrite,input:unknown,current:()=>void,
+    allowedAttendees:readonly string[],signal?:AbortSignal){
+    if(!sharedCalendarWrites.has(operation))throw new ConnectionsError("connection_operation_not_allowed",403);
+    const body=googleWriteInput(operation,this.#householdCalendarArgs(binding,input));
+    const attendees=allowedAttendees.map(email=>email.toLowerCase());
+    if(body.attendees?.some((email:string)=>!attendees.includes(email.toLowerCase())))
+      throw new ConnectionsError("attendee_not_authorized",403);
+    const record=this.#householdCalendarConnection(binding,current);
+    const response=await this.#executeGoogle(binding.ownerProfileId,record.id,operation,body,current,signal,true,{binding,attendees});
+    try{
+      const envelope=object(response.result),effect=object(envelope.result),event=object(effect.event);
+      if(envelope.state!=="committed"||typeof event.id!=="string"||!event.id)throw Error("missing provider receipt");
+      return {...envelope,state:"committed" as const,eventId:providerId(event.id),result:{...effect,calendarId:householdCalendarConnectionId}};
+    }catch{throw new ConnectionsError("google_write_outcome_unknown",503,"unknown");}
+  }
   async readGoogle(owner:string,id:string,operation:GoogleReadOperation,input:unknown,current:()=>void,signal?:AbortSignal){return this.#executeGoogle(owner,id,operation,input,current,signal,false);}
-  async writeGoogle(owner:string,id:string,operation:GoogleWriteOperation,input:unknown,current:()=>void,signal?:AbortSignal){return this.#executeGoogle(owner,id,operation,input,current,signal,true);}
-  async #executeGoogle(owner:string,id:string,operation:GoogleReadOperation|GoogleWriteOperation,input:unknown,current:()=>void,signal:AbortSignal|undefined,write:boolean){
+  async writeGoogle(owner:string,id:string,operation:GoogleWriteOperation,input:unknown,current:()=>void,signal?:AbortSignal,attendees?:readonly string[]){return this.#executeGoogle(owner,id,operation,input,current,signal,true,undefined,attendees);}
+  async #executeGoogle(owner:string,id:string,operation:GoogleReadOperation|GoogleWriteOperation,input:unknown,current:()=>void,signal:AbortSignal|undefined,write:boolean,
+    household?:{binding:HouseholdCalendarBinding;attendees?:readonly string[]},attendees?:readonly string[]){
+    if(write && operation.startsWith("gmail."))throw new ConnectionsError("connection_operation_not_allowed",403);
     return this.#owned(owner, id, current, async () => {
       const record = this.#store.get(owner, id);
-      if (!record || record.kind !== "google" || record.status !== "connected") throw new ConnectionsError("connection_not_available", 409);
+      if (!record || record.kind !== "google" || (record.status !== "connected" && !(household && record.status === "unknown")))
+        throw new ConnectionsError("connection_not_available",409);
+      if(household&&this.#householdCalendarConnection(household.binding,current).id!==id)
+        throw new ConnectionsError("household_calendar_binding_changed",409);
       const required=write?writeScopes(operation as GoogleWriteOperation):readScopes[operation as GoogleReadOperation];
       if(!required?.length||!required.some(scope=>record.scopes.includes(scope)))throw new ConnectionsError('connection_operation_not_allowed',403);
       if(write&&googleAccess(record)!=='write')throw new ConnectionsError('connection_operation_not_allowed',403);
@@ -236,27 +324,46 @@ export class ConnectionsService {
       if(write&&!this.#google.write)throw new ConnectionsError('connection_operation_unavailable',503);
       const readInput=write?googleWriteInput(operation as GoogleWriteOperation,input):operation==='gmail.get'?googleMessageReadInput(input):input;
       if (operation === "gmail.get" && (!record.account || !record.accountId)) throw new ConnectionsError("connection_identity_mismatch", 403);
-      current(); const previous = await this.#vault.read(record.secretId); current();
-      const grant = object(JSON.parse(previous));
-      if (grant.email !== record.account || grant.accountId !== record.accountId || grant.type !== "google_oauth_v1")
-        throw new ConnectionsError("connection_identity_mismatch", 403);
-      const clientSecretId = string(grant.clientSecretId);
-      if (!this.#store.list(owner).some(row => row.kind === "google_client" && row.secretId === clientSecretId))
-        throw new ConnectionsError("google_client_not_configured", 409);
-      const config = object(JSON.parse(await this.#vault.read(clientSecretId))); current();
-      const client = {clientId: string(config.clientId, 512), clientSecret: string(config.clientSecret, 4096), redirectUri: redirect(config.redirectUri)};
-      if (client.clientId !== grant.clientId) throw new ConnectionsError("connection_identity_mismatch", 403);
-      // Refresh can rotate a token. Persist uncertainty before crossing that provider boundary.
-      current(); this.#store.save({...record, status: "unknown", updatedAt: new Date(this.#now()).toISOString()});
-      const refreshed = await this.#google.refresh(client, string(grant.refreshToken, 16384)); current();
-      if (refreshed.refreshToken && refreshed.refreshToken !== grant.refreshToken) {
-        await this.#vault.replace(record.secretId, previous, JSON.stringify({...grant, refreshToken: refreshed.refreshToken})); current();
-      }
-      this.#store.save({...record, status: "connected", updatedAt: new Date(this.#now()).toISOString()}); current();
+      const accessToken = await this.#refreshGoogle(record,current);
       const context = {...(signal?{signal}:{}),messageScope: createHash("sha256").update(JSON.stringify({owner, connectionId: id, account: record.account!.trim().toLowerCase(), accountId: record.accountId})).digest("hex"),...(operation==="calendar.find_operation"?{operationKey:createHash("sha256").update(JSON.stringify([owner,id,object(readInput).operationId])).digest("hex")}: {})};
-      const result = write?await this.#google.write!(refreshed.accessToken,operation as GoogleWriteOperation,readInput,{from:record.account!,operationKey:createHash("sha256").update(JSON.stringify([owner,id,object(readInput).operationId])).digest("hex"),...(signal?{signal}:{})}):await this.#google.read(refreshed.accessToken, operation as GoogleReadOperation, readInput, context); current();
+      const result = write?await this.#google.write!(accessToken,operation as GoogleWriteOperation,readInput,{from:record.account!,operationKey:createHash("sha256").update(JSON.stringify([owner,id,object(readInput).operationId])).digest("hex"),...(signal?{signal}:{}),...((household?.attendees??attendees)?{calendarAttendeeAllowlist:household?.attendees??attendees}:{})}):await this.#google.read(accessToken, operation as GoogleReadOperation, readInput, context); current();
       return {connectionId: id, account: record.account, operation, untrusted: true, result};
     });
+  }
+  async #refreshGoogle(record:ConnectionRecord,current:()=>void) {
+    current(); const previous = await this.#vault.read(record.secretId); current();
+    const grant = object(JSON.parse(previous));
+    if (grant.email !== record.account || grant.accountId !== record.accountId || grant.type !== "google_oauth_v1")
+      throw new ConnectionsError("connection_identity_mismatch", 403);
+    // An older unknown row can also mean an interrupted credentials update.
+    // Recover only a complete vault grant for the pinned account and its granted calendar scope.
+    const storedScopes = grant.scopes;
+    if (record.status === "unknown" && (!householdCalendarPreset(record.preset) || !Array.isArray(storedScopes) ||
+        !(record.preset==="household_calendar_read"?readScopes["calendar.list"].some(scope=>storedScopes.includes(scope)):presets.household_calendar_manage.every(scope => storedScopes.includes(scope)))))
+      throw new ConnectionsError("connection_reconciliation_required",409);
+    const clientSecretId = string(grant.clientSecretId);
+    if (!this.#store.list(record.ownerProfileId).some(row => row.kind === "google_client" && row.secretId === clientSecretId))
+      throw new ConnectionsError("google_client_not_configured", 409);
+    const config = object(JSON.parse(await this.#vault.read(clientSecretId))); current();
+    const client = {clientId: string(config.clientId, 512), clientSecret: string(config.clientSecret, 4096), redirectUri: redirect(config.redirectUri)};
+    if (client.clientId !== grant.clientId) throw new ConnectionsError("connection_identity_mismatch", 403);
+    // Refresh can rotate a token. Persist uncertainty before crossing that provider boundary.
+    current(); this.#store.save({...record, status: "unknown", updatedAt: new Date(this.#now()).toISOString()});
+    let refreshed: Awaited<ReturnType<GoogleProvider["refresh"]>>;
+    try {
+      refreshed = await this.#google.refresh(client,string(grant.refreshToken,16384));
+    } catch (error) {
+      current();
+      if (householdCalendarPreset(record.preset) && error instanceof ConnectionsError && error.code === "google_refresh_grant_rejected")
+        this.#store.save({...record,status:"needs_reauthorization",updatedAt:new Date(this.#now()).toISOString()});
+      throw error;
+    }
+    current();
+    if (refreshed.refreshToken && refreshed.refreshToken !== grant.refreshToken) {
+      await this.#vault.replace(record.secretId, previous, JSON.stringify({...grant, refreshToken: refreshed.refreshToken})); current();
+    }
+    this.#store.save({...record, status: "connected", updatedAt: new Date(this.#now()).toISOString()}); current();
+    return refreshed.accessToken;
   }
   async acceptGoogleCallback(callbackUrl: string) {
     this.assertSecure();

@@ -1,7 +1,8 @@
 import { projectNativeDiagnosticObservation } from "./platform/diagnostic-native.ts";
 import type { NativeDiagnosticObservation } from "./platform/diagnostic-native.ts";
+import { mainExtraHighReasoningModel, mainReasoningLevels, mainReasoningModel } from "./context-profiles.ts";
 import { HOUSEHOLD_VERSION } from "./version.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { GatewayClient, GatewayClientRequestError } from "@openclaw/gateway-client";
 import { PROTOCOL_VERSION } from "@openclaw/gateway-protocol/version";
 import type {
@@ -17,6 +18,8 @@ import { restrictedPermission, validateRestrictedAttachments, validateRestricted
 import type { RestrictedAttachment, RestrictedSession } from "./restricted-native-session.ts";
 import { nativeProgressFromResult } from "./native-progress.ts";
 import type { NativeProgress } from "./native-progress.ts";
+import { displayAssistantMedia, NativeChatImages } from "./native-chat-images.ts";
+import type { ArtifactStore } from "./platform/artifacts.ts";
 import type { MessageTaskContext } from "./request-context.ts";
 import type { NativeAnalysisChild, NativeAnalysisObservation } from "./analysis-flow/types.ts";
 import { cancelNativeLineage } from "./native-cancel-lineage.ts";
@@ -25,6 +28,14 @@ import type { NativeCancellationLineage } from "./native-cancel-lineage.ts";
 type NativeContext = { page: string; title?: string; selection?: string };
 type ConnectionWaiter = { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
 type ProbeResult = { status: "connected"; gatewayVersion?: string };
+type ProgressSubscription = {
+  conversationId: string;
+  params: { key: string; agentId: string; subscriptionId: string };
+  runId: string;
+  subscribedGeneration?: number;
+  sawToolTurn?: boolean;
+};
+type HistoryMessage = ChatMessage & { naturalProgress: boolean };
 
 function textFromContent(content: unknown, role: ChatMessage["role"]): string {
   if (typeof content === "string") return content;
@@ -37,19 +48,43 @@ function textFromContent(content: unknown, role: ChatMessage["role"]): string {
   }).filter(Boolean).join("\n");
 }
 
-function normalizeHistory(conversationId: string, result: unknown): ChatMessage[] {
+function textBeforeTool(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  const firstTool = content.findIndex((part) => record(part)?.type === "toolCall");
+  const preamble = firstTool === -1 ? content : content.slice(0, firstTool);
+  const textBlocks = preamble.filter((part) => record(part)?.type === "text");
+  return textFromContent(textBlocks, "assistant").trim();
+}
+
+function markedProgress(text: string): string | undefined {
+  const marker = /^(?:\*\*progress update:\*\*|\*\*progress update\*\*:|progress update:)/i.exec(text);
+  return marker ? text.slice(marker[0].length).trim() : undefined;
+}
+
+function isNaturalProgress(text: string): boolean {
+  return /^(?:I['’]ll|I will)\s+\S/.test(text);
+}
+
+function isAssistantToolTurn(item: JsonRecord): boolean {
+  return item.role === "assistant" && (item.stopReason === "toolUse" ||
+    Array.isArray(item.content) && item.content.some(part => record(part)?.type === "toolCall"));
+}
+
+function projectHistoryPage(conversationId: string, result: unknown): HistoryMessage[] {
   const root = record(result);
   const values = Array.isArray(root?.messages) ? root.messages : [];
   return values.flatMap((value, index) => {
     const item = record(value);
     if (!item || !["user", "assistant", "system"].includes(String(item.role))) return [];
     const role = item.role as ChatMessage["role"];
-    // A tool turn can carry preamble text alongside a call. The chat history
-    // also contains the actual reply that follows the tool results.
-    if (role === "assistant" && (item.stopReason === "toolUse" ||
-      Array.isArray(item.content) && item.content.some(part => record(part)?.type === "toolCall"))) return [];
-    const text = textFromContent(item.content ?? item.text ?? item.message, role).trim();
-    if (!text) return [];
+    const toolTurn = isAssistantToolTurn(item);
+    const preamble = toolTurn ? textBeforeTool(item.content) : "";
+    const marked = markedProgress(preamble);
+    const naturalProgress = marked === undefined && isNaturalProgress(preamble);
+    const raw = toolTurn ? marked ?? (naturalProgress ? preamble : "") : textFromContent(item.content ?? item.text ?? item.message, role).trim();
+    const text = role === "assistant" && !toolTurn ? displayAssistantMedia(raw) : raw;
+    // Empty user and tool rows still mark the start of, or consume, the chance to show an opening plan.
+    if (!text && !toolTurn && role !== "user") return [];
     const metadata = record(item.__openclaw);
     const rawTimestamp = item.createdAt ?? item.timestamp ?? item.ts;
     const createdAt = typeof rawTimestamp === "number" && Number.isFinite(rawTimestamp)
@@ -57,7 +92,7 @@ function normalizeHistory(conversationId: string, result: unknown): ChatMessage[
     return [{
       id: typeof metadata?.id === "string" ? metadata.id :
         createHash("sha256").update(`${conversationId}\n${role}\n${createdAt}\n${text}\n${index}`).digest("hex").slice(0, 24),
-      conversationId, role, text, createdAt,
+      conversationId, role, text, createdAt, naturalProgress,
     }];
   });
 }
@@ -112,8 +147,10 @@ function goalMutationResult(value: unknown, conversation: Conversation, operatio
 export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
   readonly mode = "openclaw" as const;
   private readonly client: GatewayClient;
+  private readonly chatImages?: NativeChatImages;
   private readonly listeners = new Set<(event: HouseholdAgentEvent) => void>();
   private readonly conversations = new Map<string, Conversation>();
+  private readonly progressSubscriptions = new Map<string, ProgressSubscription>();
   private readonly waiters = new Set<ConnectionWaiter>();
   private readonly connectTimeoutMs: number;
   private readonly requestTimeoutMs: number;
@@ -134,6 +171,7 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
 
   constructor(options: {
     url: string; token: string; connectTimeoutMs?: number; requestTimeoutMs?: number;
+    artifacts?: ArtifactStore;
     restrictedRuntimeCheck?: (agentId: string) => Promise<void>;
     requireHouseholdBoundary?: boolean;
     restrictedSessionCheck?: (sessionKey:string,agentId:string) => Promise<void>;
@@ -143,10 +181,12 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
     this.restrictedRuntimeCheck = options.restrictedRuntimeCheck;
     this.requireHouseholdBoundary = options.requireHouseholdBoundary === true;
     this.restrictedSessionCheck = options.restrictedSessionCheck;
+    if (options.artifacts) this.chatImages = new NativeChatImages(options.artifacts, options.url,
+      params => this.client.request("artifacts.download", params, {timeoutMs:this.requestTimeoutMs}));
     this.client = new GatewayClient({
       url: options.url, token: options.token, minProtocol: PROTOCOL_VERSION, maxProtocol: PROTOCOL_VERSION,
       clientName: "gateway-client", clientDisplayName: "Hardy Home control service", clientVersion: "0.3.0",
-      platform: process.platform, mode: "backend", role: "operator", scopes: ["operator.read", "operator.write"],
+      platform: process.platform, mode: "backend", role: "operator", scopes: ["operator.read", "operator.write", "operator.admin"],
       onHelloOk: () => {
         this.ready = true;
         this.connectionGeneration += 1;
@@ -154,6 +194,7 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
         this.lastError = "gateway_probe_pending";
         this.settleWaiters();
         this.scheduleProbe(0);
+        for (const progress of this.progressSubscriptions.values()) void this.subscribeProgress(progress);
       },
       onConnectError: () => {
         this.lastError = "gateway_unavailable";
@@ -256,14 +297,58 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
     }
   }
 
+  private async subscribeProgress(progress: ProgressSubscription): Promise<void> {
+    const generation = this.connectionGeneration;
+    try {
+      const response = record(await this.client.request("sessions.messages.subscribe", progress.params, { timeoutMs: 1_000 }));
+      if (generation !== this.connectionGeneration || response?.subscribed !== true) return;
+      if (this.progressSubscriptions.get(progress.conversationId) !== progress) {
+        this.unsubscribeProgress(progress, generation);
+        return;
+      }
+      progress.subscribedGeneration = generation;
+    } catch { /* A best-effort history notification must not prevent chat admission. */ }
+  }
+
+  private unsubscribeProgress(progress: ProgressSubscription, generation: number | undefined): void {
+    if (!this.ready || generation !== this.connectionGeneration) return;
+    void this.client.request("sessions.messages.unsubscribe", progress.params, { timeoutMs: 1_000 })
+      .catch(() => { /* Closing the connection also releases subscriptions. */ });
+  }
+
+  private releaseProgress(progress: ProgressSubscription): void {
+    if (this.progressSubscriptions.get(progress.conversationId) !== progress) return;
+    this.progressSubscriptions.delete(progress.conversationId);
+    this.unsubscribeProgress(progress, progress.subscribedGeneration);
+  }
+
   private handleEvent(name: string, payload: unknown): void {
-    if (name !== "chat") return;
+    if(name==="hardy_household.app_notice"){
+      const data=record(payload);
+      if(data&&typeof data.sessionKey==="string")this.emit({sessionKey:data.sessionKey,runId:null,phase:"changed"});
+      return;
+    }
+    if (name !== "chat" && name !== "session.message") return;
     const data = record(payload);
     if (!data || typeof data.sessionKey !== "string") return;
     const conversation = this.conversations.get(data.sessionKey);
     if (!conversation || data.agentId !== undefined && data.agentId !== conversation.agentId) return;
     const runId = typeof data.runId === "string" ? data.runId : null;
-    this.emit({ sessionKey: data.sessionKey, runId, phase: "changed" });
+    if (name === "session.message") {
+      const progress = this.progressSubscriptions.get(conversation.id);
+      const message = record(data.message);
+      if (!progress || progress.subscribedGeneration !== this.connectionGeneration ||
+          runId && runId !== progress.runId || !message || !isAssistantToolTurn(message)) return;
+      const preamble = textBeforeTool(message.content);
+      const shouldRefresh = markedProgress(preamble) || (!progress.sawToolTurn && isNaturalProgress(preamble));
+      progress.sawToolTurn = true;
+      if (shouldRefresh) {
+        this.emit({ sessionKey: conversation.sessionKey, runId: progress.runId, phase: "changed" });
+      }
+      return;
+    }
+    const terminalHint=["final","error","aborted"].includes(String(data.state));
+    this.emit({ sessionKey: data.sessionKey, runId, phase: "changed",...(terminalHint?{terminalHint:true}:{}) });
     if (!["final", "error", "aborted"].includes(String(data.state))) return;
     // A chat final is a turn hint, not evidence that a yielded parent task ended.
     void this.getRunState(conversation, runId ?? undefined).then((state) => {
@@ -302,22 +387,38 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
     this.track(conversation);
   }
 
-  async listMessages(conversation: Conversation): Promise<ChatMessage[]> {
+  async listMessages(conversation: Conversation, options?: { recentOnly?: boolean }): Promise<ChatMessage[]> {
     this.track(conversation);
     await this.connected();
-    const pages:ChatMessage[][]=[],seen=new Set<number>();let offset:number|undefined,sessionId:string|undefined;
+    const pages:HistoryMessage[][]=[],seen=new Set<number>();let offset:number|undefined,sessionId:string|undefined;
     while(true){
       const result=await this.client.request("chat.history",{
-        sessionKey:conversation.sessionKey,agentId:conversation.agentId,limit:200,maxChars:500_000,
-        ...(offset!==undefined?{offset}:{}),...(sessionId?{sessionId}:{})
+        sessionKey: conversation.sessionKey, agentId: conversation.agentId,
+        limit: options?.recentOnly ? 60 : 200,
+        maxChars: options?.recentOnly ? 40_000 : 500_000,
+        ...(offset!==undefined?{offset}:{})
       },{timeoutMs:this.requestTimeoutMs});
-      const page=record(result);pages.unshift(normalizeHistory(conversation.id,result));
-      if(!page?.hasMore)break;
+      const page=record(result);
+      if(sessionId && page?.sessionId!==sessionId)throw new HouseholdDispatchError("history_session_changed","not_sent",true);
+      if(typeof page?.sessionId==='string')sessionId=page.sessionId;
+      pages.unshift(projectHistoryPage(conversation.id,this.chatImages ? await this.chatImages.project(conversation,result) : result));
+      if(options?.recentOnly || !page?.hasMore)break;
       const next=page.nextOffset;
       if(!Number.isSafeInteger(next)||Number(next)<0||seen.has(Number(next)))throw new HouseholdDispatchError("history_pagination_invalid","not_sent");
-      seen.add(Number(next));offset=Number(next);if(typeof page.sessionId==='string')sessionId=page.sessionId;
+      seen.add(Number(next));offset=Number(next);
     }
-    return pages.flat();
+    const messageIds = new Set<string>();
+    const messages: ChatMessage[] = [];
+    let openingPlan = false;
+    for (const { naturalProgress, ...message } of pages.flat()) {
+      // Pages can overlap, and a user row can precede the first tool turn across a page boundary.
+      if (messageIds.has(message.id)) continue;
+      messageIds.add(message.id);
+      if (message.role === "user") openingPlan = conversation.agentId === "main";
+      if (message.text && (!naturalProgress || openingPlan)) messages.push(message);
+      if (message.role === "assistant") openingPlan = false;
+    }
+    return messages;
   }
 
   async submitMessage(args: {
@@ -368,6 +469,34 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
       }
       wireGoalStartAt=dispatchAt+1;
     }
+    const reasoningMode = args.taskContext?.contextMode;
+    if (args.conversation.agentId === "main") {
+      assertAdmission(args.assertAdmission);
+      try {
+        await this.client.request("sessions.patch", {
+          key: args.conversation.sessionKey,
+          agentId: args.conversation.agentId,
+          model: reasoningMode === "high" ? mainExtraHighReasoningModel : mainReasoningModel,
+          thinkingLevel: mainReasoningLevels[reasoningMode ?? "high"],
+        }, { timeoutMs: this.requestTimeoutMs });
+      } catch {
+        throw new HouseholdDispatchError("context_selection_unavailable", "not_sent", true);
+      }
+      assertAdmission(args.assertAdmission);
+    }
+    let progress: ProgressSubscription | undefined;
+    if (this.requireHouseholdBoundary && args.conversation.agentId === "main") {
+      const previous = this.progressSubscriptions.get(args.conversation.id);
+      if (previous) this.releaseProgress(previous);
+      progress = {
+        conversationId: args.conversation.id, runId: args.submissionId,
+        params: { key: args.conversation.sessionKey, agentId: args.conversation.agentId, subscriptionId: randomUUID() },
+      };
+      this.progressSubscriptions.set(progress.conversationId, progress);
+      await this.subscribeProgress(progress);
+      try { assertAdmission(args.assertAdmission); }
+      catch (error) { this.releaseProgress(progress); throw error; }
+    }
     let result: JsonRecord;
     try {
       result = await this.client.request<JsonRecord>("chat.send", {
@@ -378,6 +507,7 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
         ...(wireGoalStartAt!==undefined ? { intent: { kind: "session-goal-start", version: 1, issuedAtMs: wireGoalStartAt } } : {}),
       }, { timeoutMs: 45_000 });
     } catch (error) {
+      if (progress) this.releaseProgress(progress);
       // The pinned gateway returns these exact guards before admitting work.
       // Other INVALID_REQUEST branches and transport failures remain uncertain.
       if (error instanceof GatewayClientRequestError && error.gatewayCode === "INVALID_REQUEST") {
@@ -391,7 +521,9 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
       }
       throw new HouseholdDispatchError("gateway_send_unknown", "unknown");
     }
-    return { ...base, status: "running", runId: typeof result.runId === "string" ? result.runId : args.submissionId,
+    const runId = typeof result.runId === "string" ? result.runId : args.submissionId;
+    if (progress) progress.runId = runId;
+    return { ...base, status: "running", runId,
       ...(typeof result.goalId === "string" ? { goalId: result.goalId } : {}) };
   }
 
@@ -434,6 +566,9 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
     catch { throw new HouseholdDispatchError("native_domain_outcome_unknown",["wiki.status","wiki.search","wiki.get","cron.list","cron.get"].includes(method) ? "not_sent" : "unknown"); }
   }
 
+  async deliverAppNotice(params:Record<string,unknown>):Promise<unknown>{
+    await this.connected();return this.client.request("hardy_household.app_deliver",params,{timeoutMs:this.requestTimeoutMs});
+  }
   async putProgress(conversation:Conversation,plan:readonly {step:string;status:"pending"|"in_progress"|"completed"}[],admission:()=>void):Promise<NativeProgress|null>{
     this.track(conversation);await this.connected();admission();
     const result=await this.client.request("progressCard.put",{sessionKey:conversation.sessionKey,agentId:conversation.agentId,plan},{timeoutMs:this.requestTimeoutMs});
@@ -459,16 +594,21 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
   async getRunState(conversation: Conversation, expectedRunId?: string, expectedGoalId?: string): Promise<HouseholdAgentRunState> {
     this.track(conversation);
     const row = await this.describe(conversation);
-    const projected = stateFromRow(row, expectedRunId, expectedGoalId);
-    if (projected.status !== "unknown" || !expectedRunId) return projected;
-    // Exact-run observation can settle an older submission; session recency cannot.
-    try {
-      const observation = await this.client.request("agent.wait", { runId: expectedRunId, timeoutMs: 0 }, { timeoutMs: this.requestTimeoutMs });
-      const status = stateFromExactObservation(observation);
-      if (status !== "unknown") return { ...projected,
-        status: status === "complete" && projected.continuationPending ? "running" : status, runId: expectedRunId,
-        ...(record(observation)?.yielded === true ? { continuationPending: true } : {}) };
-    } catch { /* An absent/expired observation must remain unknown. */ }
+    let projected = stateFromRow(row, expectedRunId, expectedGoalId);
+    if (projected.status === "unknown" && expectedRunId) {
+      // Exact-run observation can settle an older submission; session recency cannot.
+      try {
+        const observation = await this.client.request("agent.wait", { runId: expectedRunId, timeoutMs: 0 }, { timeoutMs: this.requestTimeoutMs });
+        const status = stateFromExactObservation(observation);
+        if (status !== "unknown") projected = { ...projected,
+          status: status === "complete" && projected.continuationPending ? "running" : status, runId: expectedRunId,
+          ...(record(observation)?.yielded === true ? { continuationPending: true } : {}) };
+      } catch { /* An absent/expired observation must remain unknown. */ }
+    }
+    const progress = this.progressSubscriptions.get(conversation.id);
+    if (progress && progress.runId === projected.runId && ["complete", "failed", "cancelled"].includes(projected.status)) {
+      this.releaseProgress(progress);
+    }
     return projected;
   }
 
@@ -660,5 +800,6 @@ export class OpenClawAgentAdapter implements HouseholdAgentAdapter {
     if (this.started) await this.client.stopAndWait();
     this.listeners.clear();
     this.conversations.clear();
+    this.progressSubscriptions.clear();
   }
 }

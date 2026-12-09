@@ -81,3 +81,16 @@ test("status read reconciles a terminal run whose event was missed", async () =>
     await fixture.store.close();
   }
 });
+
+
+test('an exact terminal hint invalidates stale observation backoff without replacing native proof',async()=>{
+ const f=await createRunningTurn('terminal-hint-backoff');try{
+  f.adapter.setRunState(f.conversation,{status:'unknown',runId:f.receipt.runId,updatedAt:new Date().toISOString()});
+  await f.store.reconcileRuns();assert.ok((f.store as any).probeBackoff.has(f.receipt.submissionId));
+  f.adapter.emitEvent({sessionKey:f.conversation.sessionKey,runId:'unrelated-run',phase:'changed',terminalHint:true});
+  assert.ok((f.store as any).probeBackoff.has(f.receipt.submissionId));
+  f.adapter.setRunState(f.conversation,{status:'complete',runId:f.receipt.runId,updatedAt:new Date(Date.now()+1000).toISOString()});
+  f.adapter.emitEvent({sessionKey:f.conversation.sessionKey,runId:f.receipt.runId,phase:'changed',terminalHint:true});
+  await f.store.reconcileRuns();assert.equal((f.store as any).database.getSubmission(f.receipt.submissionId).receipt.status,'complete');
+ }finally{f.unsubscribe();await f.store.close();}
+});

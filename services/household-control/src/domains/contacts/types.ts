@@ -1,11 +1,14 @@
 export type ContactAudience = "private" | "household";
 export type ContactAction = "revise" | "ocr_redo" | "change_audience";
 export type ContactPrincipal = {
+  requesterStores?:boolean;
   profileId: string; agentId: string; conversationId: string; taskId: string;
   audience: ContactAudience; canReadHousehold: boolean; canWriteHousehold: boolean; canEditContacts: boolean;
   sourcePromptId?: string; sourcePromptCreatedAt?: string;
   assertCurrent?: () => void;
   allowedArtifactIds?: readonly string[];
+  /** Trusted owner admission, never model arguments. */
+  ownerAutonomy?:boolean;
   userPromptBinding?: {
     promptId: string; conversationId: string; taskId: string;
     targetContactId: string; expectedRevision: number; allowedActions: readonly ContactAction[];
@@ -38,7 +41,7 @@ export interface ContactsExtractionAccess {
 export type ContactExtractionSummary={sourceArtifactId:string;state:"extracted"|"failed"|"unavailable";extractionArtifactId?:string};
 export type ContactRevision = {
   revision: number; fields: ContactFields; observations: ContactObservation[]; uncertainties: string[];
-  reason: "initial_scan" | "correction" | "ocr_redo" | "enrichment" | "scope_change";
+  reason: "manual" | "initial_scan" | "correction" | "ocr_redo" | "enrichment" | "scope_change";
   actorProfileId: string; promptId: string | null; createdAt: string;
 };
 export type ContactRecord = {

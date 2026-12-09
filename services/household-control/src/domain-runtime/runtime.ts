@@ -1,5 +1,11 @@
+import path from "node:path";
+import { canSpeak, isFamilyChat } from "../family-routing.ts";
+import { familyInstructions } from "./family-persona.ts";
+import {ownerSystemPrompt} from "../platform/owner-system-prompt.ts";
 import { createReceiptCaptureRoutes } from "../client-views/receipt-capture.ts";
 import type { RequestContext } from "../server.ts";
+import {AppNotifications} from "../app-notifications.ts";
+import {workshopTools} from "../platform/workshop-profile.ts";
 import {scheduleDeliveryIdentity} from "../domains/scheduling/delivery-session.ts";
 import { readSourceQuestionSettlement,settleResolvedWaitingSources } from "../task-flow/source-settlement.ts";
 import type { SourceSettlementInput } from "../task-flow/source-settlement.ts";
@@ -25,10 +31,11 @@ import type {ExecutionGrant} from "../request-context.ts";
 import type {TaskFlowContext,TaskQuestion,TaskReply,TaskEvidenceRef,VerifiedTaskEvidence} from "../task-flow/types.ts";
 import type {AnalysisFlowContext,NativeAnalysisRequest} from "../analysis-flow/types.ts";
 const isAnalysisAgent = (agent: unknown) => agent === "household-analysis";
-import { workshopAuthorized } from "./workshop-authorization.ts";
+import { familyWorkshop, workshopAuthorized } from "./workshop-authorization.ts";
 import { emailAttachments } from "./email-attachments.ts";
 import { captureWorkshopDeliverables } from "./workshop-deliveries.ts";
 import { deliverEmailResult } from "./email-delivery.ts";
+import {documentFiles} from "./document-files.ts";
 import {NativeExecutionPolicies} from "../platform/native-execution.ts";
 import {HouseholdClientQueries} from "./client-queries.ts";
 import type {ClientReadQuery} from "../client-views/contracts.ts";
@@ -36,7 +43,18 @@ import {fingerprint} from "./common.ts";
 import Ajv from "ajv";
 import { createHash } from "node:crypto";
 const fingerprintText=(text:string)=>createHash("sha256").update(text).digest("hex");
-import { access,lstat } from "node:fs/promises";
+const skillReadTools = ["skills_search", "skills_read"];
+const householdConnectionsContext = "The household owner uses separate calendars and email. You may acknowledge those resources. Reading or changing their contents requires a current access grant.";
+function isSkillReadInvocation(event: Json): boolean {
+  const name = String(event.toolName);
+  if (skillReadTools.includes(name)) return true;
+  if (name !== "dispatch_action") return false;
+  const params = object(event.params);
+  return Object.keys(params).length === 2 && typeof params.id === "string" &&
+    skillReadTools.includes(params.id) && !!params.args &&
+    typeof params.args === "object" && !Array.isArray(params.args);
+}
+import { access,lstat,open,realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import type { HouseholdDatabase } from "../database.ts";
 import type { OpenClawAgentAdapter } from "../openclaw-adapter.ts";
@@ -55,8 +73,9 @@ import type { CatalogTool } from "./catalog.ts";
 import { BoundedProcessRunner } from "./bounded-process.ts";
 import type { ConnectedGooglePort } from "../domains/google/connections-port.ts";
 import { DomainEffectStore } from "./effect-store.ts";
-import { NativeDomainAuthorization,normalizedSessionKey } from "./native-scope.ts";
-import type { NativeToolContext,AuthorizedScope } from "./native-scope.ts";
+import { NativeDomainAuthorization,domainGrantAllowsAudience,normalizedSessionKey } from "./native-scope.ts";
+import type { NativeToolContext,AuthorizedScope,ProfileDomainGrant } from "./native-scope.ts";
+import { searchSharedChats,sharedChatSearchTool } from "../domains/memory/shared-transcripts.ts";
 import type { DomainConfiguration } from "./configuration.ts";
 import { DomainError,domainErrorCode } from "./common.ts";
 import { ReceiptsBridge } from "./receipts-bridge.ts";
@@ -64,9 +83,10 @@ import { ReceiptsBridge } from "./receipts-bridge.ts";
 export type BoundNativeToolContext=NativeToolContext & {toolCallId?:string;toolBindings?:Readonly<Record<string,unknown>>};
 type RuntimeAuthorizedScope=AuthorizedScope & {credentialAuthority:Readonly<NonNullable<NativeDomainContext["credentialAuthority"]>>};
 type Json=Record<string,unknown>;
-const scheduledCapabilities=[...domainCatalog.filter(t=>!["analysis","display","diagnostics","effects"].includes(t.domain)).map(t=>t.nativeName),
+const adultIntroduction = "If they say they are new or ask to meet you, introduce yourself briefly as Jarvis and name something useful you can do here, such as planning a meal or drafting a message. Invite them to try a real request or choose your style. Ask one optional preference question at a time about what would help, your tone, or answer length. Skip anything they already told you. Answer ordinary requests directly and apply a stated preference without restarting the introduction. Use their preferences in this chat. If they want to reuse them, offer a short preference note they can copy into another private chat.";
+const scheduledCapabilities=[...domainCatalog.map(t=>t.nativeName),...workshopTools,"web_search","web_fetch",
   ...taskToolDescriptors.filter(t=>!["task.stop","task.bind_reply"].includes(t.name)).map(t=>nativeToolName(t.name)),
-  "get_goal","create_goal","update_goal","progress_card","sessions_spawn","sessions_yield","session_status","subagents","sessions_send","tool_search","tool_describe","tool_call"];
+  "get_goal","create_goal","update_goal","progress_card","sessions_spawn","sessions_yield","session_status","subagents","sessions_send","tool_search","tool_describe","dispatch_action","tool_call"];
 type Validator=((value:unknown)=>boolean);
 function object(value:unknown):Json{return value&&typeof value==="object"&&!Array.isArray(value)?value as Json:{};}
 function errorOutcome(error:unknown):"not_sent"|"unknown"{
@@ -74,6 +94,36 @@ function errorOutcome(error:unknown):"not_sent"|"unknown"{
   return value?.outcome==="not_sent" || value?.deliveryOutcome==="not_sent" ? "not_sent":"unknown";
 }
 async function readable(filename:string):Promise<boolean>{try{const stat=await lstat(filename);await access(filename,constants.R_OK);return stat.isFile()&&!stat.isSymbolicLink();}catch{return false;}}
+
+async function readPrivateSoul(workspace:string):Promise<string|undefined>{
+  if(process.platform !== "linux" || !path.isAbsolute(workspace) || path.resolve(workspace) !== workspace)return;
+  const uid=process.getuid?.(), maximumBytes=16*1024;
+  try {
+    const directory=await open(workspace,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+    try {
+      const anchor=`/proc/self/fd/${directory.fd}`;
+      const owner=await directory.stat();
+      if(!owner.isDirectory()||owner.uid!==uid||(owner.mode&0o077)!==0||await realpath(anchor)!==workspace)return;
+      const soul=await open(path.join(anchor,"SOUL.md"),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+      try {
+        const before=await soul.stat();
+        if(!before.isFile()||before.uid!==uid||before.nlink!==1||(before.mode&0o077)!==0||before.size>maximumBytes)return;
+        const buffer=Buffer.alloc(maximumBytes+1);
+        let length=0;
+        while(length<buffer.length){
+          const {bytesRead}=await soul.read(buffer,length,buffer.length-length,length);
+          if(bytesRead===0)break;
+          length+=bytesRead;
+        }
+        const after=await soul.stat();
+        if(length!==before.size||after.size!==before.size||after.ctimeMs!==before.ctimeMs||
+          after.nlink!==1||await realpath(anchor)!==workspace)return;
+        const text=new TextDecoder("utf-8",{fatal:true}).decode(buffer.subarray(0,length)).trim();
+        return text&&!text.includes("\0")?text:undefined;
+      } finally { await soul.close(); }
+    } finally { await directory.close(); }
+  } catch { return undefined; }
+}
 
 /** Composition/application service. Domain modules receive owned protocols, not this graph. */
 export class HouseholdDomainRuntime {
@@ -103,45 +153,58 @@ export class HouseholdDomainRuntime {
   private readonly documentTools:ReturnType<typeof createDocumentsTools>;
   private readonly lists:ListDomain;
   private readonly google:GoogleDomain;
+  private readonly credentialConsumer?: ConnectedGooglePort;
   private readonly memory:MemoryDomain;
   private readonly schedule:ScheduleDomain;
   private readonly receipts:ReceiptsBridge;
+  private receiptData?:ReturnType<typeof createReceiptCaptureRoutes>;
+  private ownReceiptData=false;
   private readonly validators=new Map<string,Validator>();
   private readonly inFlight=new Set<Promise<unknown>>();
   private closed=false;
   constructor(options:{database:HouseholdDatabase;adapter:OpenClawAgentAdapter;artifacts:ArtifactStore;configuration:DomainConfiguration;
-    nativeSandboxCheck?:(sessionKey:string,agentId:string)=>Promise<void>;connectedGoogle?:ConnectedGooglePort;systemStatus?:SystemStatusReader}){
+    nativeSandboxCheck?:(sessionKey:string,agentId:string)=>Promise<void>;connectedGoogle?:ConnectedGooglePort;systemStatus?:SystemStatusReader;householdFinancePath?:string}){
     this.database=options.database;this.adapter=options.adapter;this.artifacts=options.artifacts;this.config=options.configuration;
     this.admission=new NativeAdmission(this.database,this.adapter,this.config.execution.nativeEntries,this.artifacts,{workshopOwnerProfileId:this.config.execution.workshop?.dataRoot?this.config.execution.workshop.ownerProfileId:undefined,schedulingEnabled:this.config.execution.schedulingEnabled,scheduledToolNames:scheduledCapabilities,profileGrants:this.config.profiles,notificationTargets:this.config.execution.notificationTargets,queuedNoticePolicy:this.config.execution.queuedNoticePolicy??"finish_accepted"});
     this.analysisBindings=new AnalysisAdmissionBindings(this.admission.authority);
-    this.authorization=new NativeDomainAuthorization(this.database,this.config.profiles,(packet,id)=>this.admission.externalCurrent(packet,id));
+    this.authorization=new NativeDomainAuthorization(this.database,this.config.profiles,(packet,id)=>this.admission.externalCurrent(packet,id),Boolean(this.config.execution.workshop),Boolean(this.config.google.householdCalendarOwnerProfileId),this.config.requesterStorePolicy);
     this.effects=new DomainEffectStore(this.database.domainConnection());this.runner=new BoundedProcessRunner();
-    this.systemStatus=options.systemStatus??new LocalSystemStatusReader(this.runner);
+    this.systemStatus=options.systemStatus??new LocalSystemStatusReader(this.runner,path.resolve(this.config.execution.skillsRoot,"../tools/read-system-status.py"));
     this.documentAccess=new ArtifactDocumentAccess(this.artifacts);
     this.documents=new DocumentsService(this.documentAccess,new LocalDocumentExtractor({pythonPath:this.config.documents.python,
       readerScriptPath:this.config.documents.script,cacheRoot:this.config.documents.cacheRoot},this.runner));
     this.documentTools=createDocumentsTools(this.documents);
     this.contacts=new ContactsService(this.database.domainConnection(),new ArtifactContactsSourceAccess(this.artifacts),composeContactExtraction({
-      documents:this.documents,access:this.documentAccess,allowed:principal=>{const grant=this.config.profiles[principal.profileId];return Boolean(grant?.enabled&&grant.domains.includes("documents")&&(principal.audience!=="household"||grant.sharedDomains.includes("documents")));}}));
+      documents:this.documents,access:this.documentAccess,allowed:principal=>{const grant=this.config.profiles[principal.profileId];return Boolean(grant?.enabled&&grant.domains.includes("documents")&&(principal.requesterStores||principal.audience!=="household"||grant.sharedDomains.includes("documents")));}}));
     this.contactTools=createContactsTools(this.contacts);
-    this.lists=new ListDomain(this.config.capture,this.runner);
+    this.lists=new ListDomain({...this.config.capture,householdOwner:this.config.execution.workshop?.ownerProfileId},this.runner);
+    this.credentialConsumer = options.connectedGoogle;
     this.google=new GoogleDomain({...this.config.google,timeZone:this.config.google.timezone},this.runner,options.connectedGoogle);
     const rpc:NativeRpcPort={request:async(method,params,context)=>{
       if(!context || typeof context.assertCurrent!=="function")throw new DomainError("native_domain_authority_required",{httpStatus:403});
       return this.adapter.requestDomainCapability(method as Parameters<OpenClawAgentAdapter["requestDomainCapability"]>[0],params,context.assertCurrent);
     }};
-    this.memory=new MemoryDomain({enabled:true,sharedAgentId:this.config.memory.sharedAgentId,timeZone:this.config.google.timezone},rpc,new WorkspaceMemorySources(this.config.memory.workspaces),
+    const sharedAgentId=this.config.memory.sharedAgentId;
+    const sharedVault=this.config.memory.wikiVaults[sharedAgentId],sharedWorkspace=this.config.memory.workspaces[sharedAgentId];
+    const sharedNativeEntities=Boolean(sharedVault&&sharedWorkspace&&this.database.listProfiles().every(({agentId})=>
+      agentId!==sharedAgentId&&path.resolve(sharedVault)!==path.resolve(this.config.memory.wikiVaults[agentId]??"/")&&
+      path.resolve(sharedWorkspace)!==path.resolve(this.config.memory.workspaces[agentId]??"/")));
+    this.memory=new MemoryDomain({enabled:true,sharedAgentId,sharedNativeEntities,timeZone:this.config.google.timezone},rpc,new WorkspaceMemorySources(this.config.memory.workspaces),
       new LocalManagedWikiPages({vaults:this.config.memory.wikiVaults}),async(agentId,context)=>{await this.runner.runJson(this.config.execution.openclawBinary,["memory","index","--agent",agentId,"--force"],{timeoutMs:360_000,maxBytes:2*1024*1024,env:{OPENCLAW_CONFIG_PATH:this.config.execution.nativeConfigPath},assertCurrent:context.assertCurrent,signal:context.signal,completionOnly:true});},
       (selected,id,context)=>{
         const grant=this.config.profiles[context.profileId];
-        if(!grant?.enabled||!grant.domains.includes("lists")||selected==="household"&&!grant.sharedDomains.includes("lists"))
+        if(!context.requesterStores && (!grant?.enabled||!grant.domains.includes("lists")||selected==="household"&&!grant.sharedDomains.includes("lists")))
           throw new DomainError("reference_note_read_not_authorized",{httpStatus:403});
         return this.lists.readReferenceNote(selected,id,context);
-      });
-    this.schedule=new ScheduleDomain({allowActivation:this.config.execution.schedulingEnabled,scheduledTools:scheduledCapabilities,queuedNoticePolicy:this.config.execution.queuedNoticePolicy??"finish_accepted",deliveryScopeReady:()=>Boolean(this.nativePolicyReader)&&object(object(this.nativePolicyReader?.()).session).scope!=="global"},rpc);
+      },{vaults:this.config.memory.wikiVaults,workspaces:this.config.memory.workspaces,captureWorkspaces:this.config.capture.workspaces});
+    this.schedule=new ScheduleDomain({allowActivation:this.config.execution.schedulingEnabled,scheduledTools:scheduledCapabilities.filter(name=>name!=="tool_call"),queuedNoticePolicy:this.config.execution.queuedNoticePolicy??"finish_accepted",deliveryScopeReady:()=>Boolean(this.nativePolicyReader)&&object(object(this.nativePolicyReader?.()).session).scope!=="global"},rpc);
     this.receipts=new ReceiptsBridge(this.config.uplift,this.runner,this.artifacts,this.documentAccess);
+    if(options.householdFinancePath){this.receiptData=this.createReceiptCapture(options.householdFinancePath,()=>{throw new DomainError("device_context_required",{httpStatus:403});});this.ownReceiptData=true;}
     this.display=composeHouseholdDisplay({database:this.database,artifacts:this.artifacts,lists:this.lists,google:this.google});
-    this.clientQueries=new HouseholdClientQueries({authority:{read:(id)=>{const profile=this.database.getProfile(id),grant=this.config.profiles[id];return profile&&grant?{profile,grant}:null;}},
+    this.clientQueries=new HouseholdClientQueries({ownerProfileId:this.config.execution.workshop?.ownerProfileId,authority:{read:(id)=>{const profile=this.database.getProfile(id),grant=this.config.profiles[id];if (!profile) return null;
+      const listAccess = this.config.requesterStorePolicy && profile.capabilities.includes("chat") && !["offline","paused"].includes(profile.status);
+      const empty:ProfileDomainGrant={enabled:false,domains:[],scopes:[],sharedDomains:[],projectCodes:[],canReviewReceipts:false,canManageProjects:false,allowedAttendees:[],contactEditing:false};
+      return grant||listAccess ? {profile,grant:grant??empty,listAccess} : null;}},
       contacts:this.contacts,lists:this.lists,memory:this.memory,receipts:{reviewList:(principal,limit)=>this.receipts.reviewList(principal,limit)}});
     this.contextLoader=new SelectedDomainContextLoader(this.config.execution.skillsRoot);
     const policies=new NativeExecutionPolicies({configPath:this.config.execution.nativeConfigPath,image:this.config.execution.sandboxImage,workshop:this.config.execution.workshop});
@@ -154,7 +217,7 @@ export class HouseholdDomainRuntime {
       effectsEvidence:(task,refs)=>this.effectEvidence(task,refs),policies,
       workshopAllowed:binding=>{
         const scope=this.taskScopes.get(binding.task),profile=scope&&this.database.getProfile(scope.principal.profileId);
-        return binding.execution.agentId === "main" && !!this.config.execution.workshop?.dataRoot && workshopAuthorized(this.config.execution.workshop?.ownerProfileId,profile,scope);
+        return binding.execution.agentId === "main" && !!this.config.execution.workshop?.dataRoot && (familyWorkshop(scope) || workshopAuthorized(this.config.execution.workshop?.ownerProfileId,profile,scope));
       },
       workshopToolPolicy:sandboxCheck?binding=>this.verifyWorkshopToolPolicy(binding,policies,sandboxCheck):undefined,
       analysisToolPolicy:sandboxCheck?binding=>this.verifyAnalysisToolPolicy(binding,policies,sandboxCheck):undefined,
@@ -181,7 +244,7 @@ export class HouseholdDomainRuntime {
     if(["household-analysis","household-workshop","household-diagnostics"].includes(context.agentId??""))return this.tasks.catalog(context);
     const grant=this.authorization.catalogGrant(context),conversation=this.authorization.root(context);
     const statusAllowed=systemStatusAuthorized({profile:conversation&&this.database.getProfile(conversation.ownerProfileId),audience:conversation?.audience,grant:grant??undefined});
-    return grant?[...domainCatalog.filter(tool=>(tool.domain==="effects"||grant.domains.includes(tool.domain))&&(tool.name!=="diagnostics.system_status"||statusAllowed)),...this.tasks.catalog(context).filter(tool=>tool.domain==="task"||grant.domains.includes(tool.domain)||tool.name==="analysis.publish_report"&&grant.domains.includes("diagnostics"))]:[];
+    return grant?[...domainCatalog.filter(tool=>(tool.name!==sharedChatSearchTool.name||conversation?.audience==="household")&&(tool.domain==="effects"||grant.domains.includes(tool.domain)||tool.name==="household_bank"&&grant.domains.includes("bank"))&&(tool.name!=="diagnostics.system_status"||statusAllowed)),...this.tasks.catalog(context).filter(tool=>tool.domain==="task"||grant.domains.includes(tool.domain)||tool.name==="analysis.publish_report"&&grant.domains.includes("diagnostics"))]:[];
   }
   private async scope(context:BoundNativeToolContext,signal?:AbortSignal):Promise<RuntimeAuthorizedScope>{
     if(this.closed)throw new DomainError("domain_runtime_stopping",{httpStatus:503});
@@ -206,7 +269,18 @@ export class HouseholdDomainRuntime {
     scope.principal.assertCurrent=()=>{if(this.closed)throw new DomainError("domain_runtime_stopping",{httpStatus:503});current();};
     return {...scope,credentialAuthority};
   }
-  private async artifactGrants(scope:AuthorizedScope,args:Json):Promise<string[]>{
+  private async artifactGrants(scope:AuthorizedScope,args:Json,documentTool?:string,sharedOrigins?:Map<string,string>):Promise<string[]>{
+    const familyFiles = Boolean(documentTool && familyWorkshop(scope) && !scope.principal.requesterStores);
+    const reader={profileId:scope.principal.profileId,canReadHousehold:scope.principal.canReadHousehold,familyFiles};
+    const sharedDocuments=scope.principal.audience==="household"&&scope.grant.sharedDomains.includes("documents")&&
+      ["documents.extract","documents.read_extraction"].includes(documentTool??"");
+    const isSharedDocument=(metadata:{audience:string;conversationId:string;ownerProfileId:string})=>{
+      if(!sharedDocuments||metadata.audience!=="household")return false;
+      const origin=this.database.getConversation(metadata.conversationId);
+      if(origin?.audience!=="household"||origin.deletedAt||origin.ownerProfileId!==metadata.ownerProfileId)return false;
+      sharedOrigins?.set(origin.id,origin.ownerProfileId);
+      return true;
+    };
     const ids=new Set<string>();
     for(const key of ["artifactId","extractionArtifactId"]){if(typeof args[key]==="string" && /^artifact-[a-f0-9]{64}$/.test(args[key] as string))ids.add(args[key] as string);}
     for(const key of ["sourceArtifactIds","extractionArtifactIds"])if(Array.isArray(args[key]))for(const id of args[key] as unknown[])if(typeof id==="string")ids.add(id);
@@ -214,7 +288,10 @@ export class HouseholdDomainRuntime {
     for(const id of ids){
       scope.principal.assertCurrent();
       if(this.contacts.authorizeSource(scope.principal,id))allowed.push(id);
-      const metadata=await this.artifacts.get(id,{profileId:scope.principal.profileId,canReadHousehold:scope.principal.canReadHousehold});
+      const metadata=await this.artifacts.get(id,reader);
+      if((familyFiles || documentTool && scope.principal.requesterStores && (metadata.ownerProfileId===scope.principal.profileId || metadata.audience==="household" && scope.principal.canReadHousehold)) && ["input","output"].includes(metadata.kind))allowed.push(id);
+      if(workshopAuthorized(this.config.execution.workshop?.ownerProfileId,this.database.getProfile(scope.principal.profileId),scope))allowed.push(id);
+      if(documentTool==="documents.extract"&&(metadata.kind==="input"||metadata.kind==="output")&&isSharedDocument(metadata))allowed.push(id);
       if(metadata.kind==='output'&&metadata.ownerProfileId===scope.principal.profileId&&metadata.conversationId===scope.conversation.id&&
         metadata.audience===scope.principal.audience&&[scope.principal.taskId,'conversation:'+scope.conversation.id].includes(metadata.taskId))allowed.push(id);
     }
@@ -222,12 +299,14 @@ export class HouseholdDomainRuntime {
     // the current contact/source ACL. Nested model claims never supply artifact grants.
     const extractionIds=[args.extractionArtifactId,args.artifactId,...(Array.isArray(args.extractionArtifactIds)?args.extractionArtifactIds:[])].filter((id):id is string=>typeof id==="string"&&/^artifact-[a-f0-9]{64}$/.test(id));
     for(const extractionId of new Set(extractionIds)){
-      const metadata=await this.artifacts.get(extractionId,{profileId:scope.principal.profileId,canReadHousehold:scope.principal.canReadHousehold});
+      const metadata=await this.artifacts.get(extractionId,reader);
       if(metadata.kind==="evidence"&&metadata.filename==="document-extraction.json"){
-        const parsed=await this.documentAccess.result({...scope.principal,canProcessDocuments:true,allowedArtifactIds:[extractionId]},extractionId);
-        const source=await this.artifacts.get(parsed.sourceArtifactId,{profileId:scope.principal.profileId,canReadHousehold:scope.principal.canReadHousehold});
+        const parsed=await this.documentAccess.result({...scope.principal,familyFiles,canProcessDocuments:true,allowedArtifactIds:[extractionId]},extractionId);
+        const source=await this.artifacts.get(parsed.sourceArtifactId,reader);
         const bound=source.ownerProfileId===scope.principal.profileId&&source.conversationId===scope.principal.conversationId&&[scope.principal.taskId,"conversation:"+scope.principal.conversationId].includes(source.taskId);
-        if(bound||this.contacts.authorizeSource(scope.principal,parsed.sourceArtifactId))allowed.push(extractionId,parsed.sourceArtifactId);
+        const sharedPair=documentTool==="documents.read_extraction"&&isSharedDocument(metadata)&&isSharedDocument(source);
+        const requesterPair=scope.principal.requesterStores && documentTool && [metadata,source].every(row=>row.ownerProfileId===scope.principal.profileId || row.audience==="household" && scope.principal.canReadHousehold);
+        if(familyFiles||bound||sharedPair||requesterPair||this.contacts.authorizeSource(scope.principal,parsed.sourceArtifactId))allowed.push(extractionId,parsed.sourceArtifactId);
       }
     }
     return allowed;
@@ -300,10 +379,15 @@ export class HouseholdDomainRuntime {
     const rawInput=args as Json,{outcomeId,...businessInput}=rawInput;
     const scope=await this.scope(context,signal);
     const input=descriptor.effect==="write"?{...businessInput,operationId:nativeOperationId(scope.principal.sourcePromptId,descriptor,businessInput)}:rawInput;this.assertScheduledTool(scope,nativeName);
+    if(descriptor.name===sharedChatSearchTool.name&&scope.principal.audience!=="household")
+      throw new DomainError("shared_chat_scope_not_authorized",{httpStatus:403});
+    if(descriptor.domain==="memory"&&scope.mode==="brain_dump"&&scope.packet?.origin?.kind!=="discord"&&businessInput.scope==="household")
+      throw new DomainError("private_memory_context_required",{httpStatus:403});
     if(scope.mode==="diagnostic"&&! ["diagnostics","effects"].includes(descriptor.domain))throw new DomainError("diagnostic_read_only_boundary",{httpStatus:403});
-    if(descriptor.domain!=="effects"&&!scope.grant.domains.includes(descriptor.domain))throw new DomainError("domain_not_authorized",{httpStatus:403});
-    if(scope.principal.audience==="household"&&descriptor.domain!=="effects"&&!scope.grant.sharedDomains.includes(descriptor.domain))throw new DomainError("domain_private_conversation_required",{httpStatus:403});
-    if(descriptor.effect==="write"&&!["memory","documents"].includes(descriptor.domain)&&!(scope.packet as any)?.independentTopicOf&&(!scope.rootGoalId||scope.principal.taskId!==scope.rootGoalId)){
+    const catalogBank = descriptor.name==="household_bank" && scope.principal.requesterStores;
+    if(!catalogBank && descriptor.domain!=="effects"&&!scope.grant.domains.includes(descriptor.domain))throw new DomainError("domain_not_authorized",{httpStatus:403});
+    if(!catalogBank && scope.principal.audience==="household"&&descriptor.domain!=="effects"&&!scope.grant.sharedDomains.includes(descriptor.domain))throw new DomainError("domain_private_conversation_required",{httpStatus:403});
+    if(descriptor.effect==="write"&&!workshopAuthorized(this.config.execution.workshop?.ownerProfileId,this.database.getProfile(scope.principal.profileId),scope)&&!["memory","documents"].includes(descriptor.domain)&&!(scope.packet as any)?.independentTopicOf&&(!scope.rootGoalId||scope.principal.taskId!==scope.rootGoalId)){
       const binding=await this.getTaskContext(context),native=await this.adapter.getContext(scope.conversation);scope.principal.assertCurrent();
       if(binding.task.source.human!==true||context.sessionId!==binding.task.native.sessionId||native.goal&&native.goal.status!=="complete")throw new DomainError("active_native_goal_required",{httpStatus:409});
     }
@@ -327,13 +411,28 @@ export class HouseholdDomainRuntime {
   }
   private async dispatch(tool:CatalogTool,args:Json,scope:RuntimeAuthorizedScope,context:BoundNativeToolContext):Promise<unknown>{
     const principal=scope.principal;
-    const allowedArtifactIds=await this.artifactGrants(scope,args);
-    const contactPrincipal:ContactPrincipal={...principal,allowedArtifactIds};
-    const documentPrincipal:DocumentPrincipal={...principal,allowedArtifactIds,canProcessDocuments:scope.grant.domains.includes("documents")||scope.grant.domains.includes("receipts")};
+    if(["documents.files_read","documents.files_write"].includes(tool.name))return documentFiles(tool.name,args,{artifacts:this.artifacts,
+      principal:{profileId:principal.profileId,canReadHousehold:principal.canReadHousehold,familyFiles:familyWorkshop(scope) && !principal.requesterStores},
+      scope:{ownerProfileId:principal.profileId,conversationId:principal.conversationId,taskId:principal.taskId,audience:principal.audience},
+      workshop:(familyWorkshop(scope)||workshopAuthorized(this.config.execution.workshop?.ownerProfileId,this.database.getProfile(principal.profileId),scope))?this.config.execution.workshop:undefined,assertCurrent:principal.assertCurrent});
+    const sharedDocumentOrigins=new Map<string,string>();
+    const allowedArtifactIds=await this.artifactGrants(scope,args,tool.domain==="documents"?tool.name:undefined,sharedDocumentOrigins);
+    const ownerAutonomy=context.agentId==='main'&&workshopAuthorized(this.config.execution.workshop?.ownerProfileId,this.database.getProfile(principal.profileId),scope);
+    const storeOwner = ownerAutonomy || Boolean(principal.requesterStores && principal.profileId===this.config.execution.workshop?.ownerProfileId && this.database.getProfile(principal.profileId)?.role==="admin");
+    const contactPrincipal:ContactPrincipal={...principal,ownerAutonomy:storeOwner,allowedArtifactIds};
+    const documentPrincipal:DocumentPrincipal={...principal,allowedArtifactIds,familyFiles:tool.domain==="documents"&&familyWorkshop(scope)&&!principal.requesterStores,canProcessDocuments:scope.grant.domains.includes("documents")||scope.grant.domains.includes("receipts"),
+      assertCurrent:()=>{
+        principal.assertCurrent();
+        for(const [conversationId,ownerProfileId] of sharedDocumentOrigins){
+          const origin=this.database.getConversation(conversationId);
+          if(origin?.audience!=="household"||origin.deletedAt||origin.ownerProfileId!==ownerProfileId)
+            throw new DomainError("document_artifact_scope_mismatch",{httpStatus:403});
+        }
+      }};
     let user:Promise<{id:string;text:string;sha256:string}>|undefined;
     const userInput=()=>user??=this.userInput(scope);
     if(tool.domain==="contacts"){
-      if(["contacts.revise","contacts.change_audience"].includes(tool.name)){
+      if(!storeOwner&&["contacts.revise","contacts.change_audience"].includes(tool.name)){
         if(scope.packet?.origin?.kind === "scheduled")throw new DomainError("fresh_human_response_required",{httpStatus:403});
         await userInput();
         const contact=this.contacts.get(contactPrincipal,String(args.contactId));
@@ -356,6 +455,22 @@ export class HouseholdDomainRuntime {
         {purpose:"display_publish",sourcePromptId:principal.sourcePromptId,artifactId:artifact.id,artifactSha256:artifact.sha256,contentClass:"household_output",artifactConversationId:artifact.conversationId,artifactTaskId:artifact.taskId,issuedAt:new Date(now).toISOString(),expiresAt:new Date(now+60_000).toISOString(),publicationExpiresAt:new Date(now+24*60*60*1000).toISOString()});
     }
     if(tool.domain==="documents")return this.documentTools.execute(tool.name,args,documentPrincipal);
+    if (tool.name === "household_bank") {
+      const profile = this.database.getProfile(principal.profileId);
+      if (!principal.requesterStores && (principal.audience !== "private" || scope.mode !== "normal" || profile?.role !== "admin" ||
+          !profile.capabilities.includes("manageAccess") || scope.conversation.ownerProfileId !== profile.id))
+        throw new DomainError("private_connection_context_required", { httpStatus: 403 });
+      if (!this.credentialConsumer?.bank) throw new DomainError("plaid_provider_unavailable", { httpStatus: 503 });
+      return this.credentialConsumer.bank(args, { profileId: principal.profileId, agentId: principal.agentId,
+        sessionKey: principal.sessionKey, conversationId: principal.conversationId,
+        credentialAuthority: scope.credentialAuthority, requesterStores: principal.requesterStores, audience: principal.audience, allowedScopes: scope.grant.scopes,
+        authorizedAttendees: [], signal: principal.signal, assertCurrent: principal.assertCurrent });
+    }
+    if(["receipts.household_read","receipts.household_write"].includes(tool.name)){
+      if(!storeOwner)throw new DomainError("owner_data_access_required",{httpStatus:403});
+      if(!this.receiptData)throw new DomainError("data_store_unavailable",{httpStatus:503});
+      return tool.effect==="read"?this.receiptData.dataRead(principal.profileId,args as any,principal.assertCurrent):this.receiptData.dataWrite(principal.profileId,args,{conversationId:principal.conversationId,taskId:principal.taskId},principal.assertCurrent);
+    }
     if(tool.domain==="receipts"){
       const binding=await this.reviewBinding(scope,context,args);
       if(["receipts.record_user_statement","receipts.review_respond"].includes(tool.name)&&scope.packet?.origin?.kind==="scheduled")throw new DomainError("fresh_human_response_required",{httpStatus:403});
@@ -364,25 +479,31 @@ export class HouseholdDomainRuntime {
     if(tool.domain==="effects")return {operation:this.effects.inspect(principal,String(args.operationId))};
     if(tool.domain==="diagnostics"){
       if(tool.name==="diagnostics.system_status")return readSystemStatus(this.systemStatus,{signal:principal.signal,assertCurrent:()=>this.assertSystemStatusCurrent(scope)});
-      if(scope.mode!=="diagnostic")throw new DomainError("explicit_diagnostic_task_required",{httpStatus:403});
+      if(scope.mode!=="diagnostic"&&!ownerAutonomy)throw new DomainError("explicit_diagnostic_task_required",{httpStatus:403});
       return readTaskDiagnosticEvidence({database:this.database,artifacts:this.artifacts,native:this.adapter,profileId:principal.profileId,
         currentConversationId:principal.conversationId,currentSubmissionId:principal.sourcePromptId,currentSessionId:context.sessionId??null,currentGoalId:scope.rootGoalId??null,
         targetSubmissionId:typeof args.targetSubmissionId==="string"?args.targetSubmissionId:undefined,targetRunId:typeof args.targetRunId==="string"?args.targetRunId:undefined,
-        assertCurrent:principal.assertCurrent,versions:{household:HOUSEHOLD_VERSION,openclaw:"2026.9.8"}});
+        assertCurrent:principal.assertCurrent,versions:{household:HOUSEHOLD_VERSION,openclaw:"2026.12.1"}});
     }
-    const ownerAutonomy=context.agentId==='main'&&workshopAuthorized(this.config.execution.workshop?.ownerProfileId,this.database.getProfile(principal.profileId),scope);
     const native:NativeDomainContext={profileId:principal.profileId,agentId:principal.agentId,sessionKey:principal.sessionKey,conversationId:principal.conversationId,
-      credentialAuthority:scope.credentialAuthority,ownerAutonomy,
+      credentialAuthority:scope.credentialAuthority,requesterStores:principal.requesterStores,ownerAutonomy:tool.domain==="calendar"?storeOwner:ownerAutonomy,
+      familyLocal:familyWorkshop(scope), memberMemoryAgentId:this.database.getProfile(principal.profileId)?.agentId,
+      familyMemberSpaces:familyWorkshop(scope)?Object.fromEntries(this.database.listProfiles().map(person=>[person.id,person.agentId])):undefined,
+      personalConnections:domainGrantAllowsAudience(this.config.profiles[principal.profileId],"private"),
+      familyCalendar:familyWorkshop(scope)&&Boolean(this.config.google.householdCalendarOwnerProfileId),
       audience:principal.audience,allowedScopes:scope.grant.scopes,authorizedAttendees:[...scope.grant.allowedAttendees],signal:principal.signal,assertCurrent:principal.assertCurrent};
     const notification=this.config.execution.notificationTargets?.[principal.profileId];
     if(notification)native.notificationTarget=notification;
     if(scope.packet?.origin?.kind==="discord"){
       const origin=scope.packet.origin,route=this.config.execution.nativeEntries.find(rule=>rule.profileId===principal.profileId&&rule.externalUserId===origin.externalUserId&&rule.channelId===origin.channelId&&rule.audience===(origin.shared?"household":"private"));
       if(route)native.deliveryTarget={channel:"discord",to:"channel:"+route.channelId,audience:route.audience};
-    }else if(notification)native.deliveryTarget=notification;
+    }else {
+      const target=this.database.getConversation(principal.conversationId);
+      if(target)native.deliveryTarget={channel:"hardy-home",to:target.id,accountId:principal.profileId,audience:principal.audience};
+    }
     const taskBinding=await this.getTaskContext(context),snapshot=await this.tasks.snapshot(taskBinding);
     const approval=snapshot.replyQuestion?.approval;
-    native.destructiveApproved=ownerAutonomy || snapshot.currentReply?.decision==="approve" && snapshot.currentReply.sourcePromptId===taskBinding.task.source.id &&
+    native.destructiveApproved=(tool.domain==="calendar"?storeOwner:ownerAutonomy) || snapshot.currentReply?.decision==="approve" && snapshot.currentReply.sourcePromptId===taskBinding.task.source.id &&
       approval?.toolName===tool.nativeName&&approval?.operationId===args.operationId&&approval?.resourceId===(args.eventId??args.jobId??args.id??args.sourceId??args.contactId);
     if(tool.domain==="calendar" && (Array.isArray(args.attendees)||args.notifyAttendees===true)){
       const source=await userInput();
@@ -396,14 +517,17 @@ export class HouseholdDomainRuntime {
       case "lists":return this.lists.execute(tool.name,args,native);
       case "calendar":return this.google.execute(tool.name,args,native);
       case "email":{
-        const workshop=context.agentId==='main'&&workshopAuthorized(this.config.execution.workshop?.ownerProfileId,this.database.getProfile(scope.principal.profileId),scope)?this.config.execution.workshop:undefined;
+        const workshop=context.agentId==='main'&&(familyWorkshop(scope)||workshopAuthorized(this.config.execution.workshop?.ownerProfileId,this.database.getProfile(scope.principal.profileId),scope))?this.config.execution.workshop:undefined;
         const prepared=await emailAttachments({args,artifacts:this.artifacts,scope:{ownerProfileId:principal.profileId,conversationId:principal.conversationId,taskId:principal.taskId,audience:principal.audience},principal,workshop,allowedArtifactIds,assertCurrent:principal.assertCurrent});
         const value=await this.google.execute(tool.name,prepared,native);
         return deliverEmailResult({value,input:args,artifacts:this.artifacts,
           scope:{ownerProfileId:scope.principal.profileId,conversationId:scope.conversation.id,taskId:'conversation:'+scope.conversation.id,audience:scope.principal.audience},
           principal:{profileId:scope.principal.profileId,canReadHousehold:scope.principal.canReadHousehold},workshop,assertCurrent:scope.principal.assertCurrent});
       }
-      case "memory":return this.memory.execute(tool.name,args,native);
+      case "memory":
+        if(tool.name===sharedChatSearchTool.name)
+          return searchSharedChats(args,native,this.database,conversation=>this.adapter.listMessages(conversation,{recentOnly:true}),this.artifacts);
+        return this.memory.execute(tool.name,args,native);
       case "schedule":return this.schedule.execute(tool.name,args,native);
       default:throw new DomainError("domain_tool_unavailable",{httpStatus:404});
     }
@@ -468,6 +592,25 @@ export class HouseholdDomainRuntime {
     this.admission.authority.recordControl(input.operationId,scope.conversation.id,request,receipt);return receipt;
   }
   configureNativePolicyReader(reader:()=>unknown){this.nativePolicyReader=reader;}
+  async importAppDeliveryArtifact(to:unknown,accountId:unknown,id:string,bytes:Buffer,filename:string,mimeType:string){
+    const conversation=this.appDeliveryConversation(to,accountId),profileId=String(accountId);
+    return this.artifacts.put({ownerProfileId:profileId,conversationId:conversation.id,taskId:id,audience:conversation.audience},
+      {profileId,canReadHousehold:true},{bytes,filename,mimeType,kind:"output",idempotencyKey:id+":"+fingerprint({filename,mimeType})});
+  }
+  deliverAppNotice(params:Record<string,unknown>){return this.adapter.deliverAppNotice(params);}
+  appDeliveryConversation(to:unknown,accountId:unknown){
+    if(typeof to!=="string"||typeof accountId!=="string")throw new DomainError("app_delivery_route_invalid",{httpStatus:403});
+    const conversation=this.database.getConversation(to),profile=this.database.getProfile(accountId),grant=this.config.profiles[accountId];
+    if(!conversation||conversation.deletedAt||!profile||profile.role==="child"||!profile.capabilities.includes("chat")||!grant?.enabled||
+      ["paused","offline"].includes(profile.status)||conversation.agentId!==profile.agentId||
+      (conversation.audience==="private"?conversation.ownerProfileId!==profile.id:!grant.scopes.includes("household")))throw new DomainError("app_delivery_route_not_authorized",{httpStatus:403});
+    return conversation;
+  }
+  recordAppNotification(id:string,conversationId:string,messageId:string,text:string){return new AppNotifications(this.database).record(id,conversationId,messageId,text);}
+  findAppNotification(id:string,to:unknown,accountId:unknown){
+    const conversation=this.appDeliveryConversation(to,accountId);new AppNotifications(this.database);
+    return this.database.domainConnection().prepare("SELECT * FROM app_notifications WHERE delivery_id=? AND conversation_id=?").get(id,conversation.id);
+  }
   configureScheduledDeliveryPolicyReader(reader:()=>Promise<DomainConfiguration>){this.scheduledDeliveryPolicyReader=reader;}
   /** Initial preparation only. Native accepted/frozen queue batches retain their prior authorization. */
   async guardScheduledDelivery(event:Json,context:Json){
@@ -532,10 +675,18 @@ export class HouseholdDomainRuntime {
   observeNativeInbound(event:Json,context:Json){return this.admission.inbound(event,context);}
   registerNativeChild(event:Json,context:Json){return this.admission.child(event,context);}
   bootstrapAccess(event:Json){const ctx=object(event.context);return this.admission.bootstrap(String(ctx.agentId??""),String(ctx.sessionKey??event.sessionKey??""));}
-  private assertScheduledTool(scope:AuthorizedScope,name:string){if(scope.packet?.origin?.kind==="scheduled"&&!scope.packet.scheduledTools?.includes(name))throw new DomainError("scheduled_tool_not_authorized",{httpStatus:403});}
+  private assertScheduledTool(scope:AuthorizedScope,name:string){
+    if(scope.packet?.origin?.kind!=="scheduled")return;
+    const allowed=scope.packet.scheduledTools;
+    // A retained declaration can still name the same OpenClaw dispatcher by its original name.
+    if(!allowed?.includes(name)&&!(name==="dispatch_action"&&allowed?.includes("tool_call")))
+      throw new DomainError("scheduled_tool_not_authorized",{httpStatus:403});
+  }
   private assertSystemStatusCurrent(scope:AuthorizedScope){scope.principal.assertCurrent();assertSystemStatusAuthority({profile:this.database.getProfile(scope.principal.profileId),audience:scope.principal.audience,grant:this.config.profiles[scope.principal.profileId]});}
-  private catalogForScope(scope:AuthorizedScope){return domainCatalog.filter(tool=>(tool.name!=="diagnostics.system_status"||systemStatusAuthorized({profile:this.database.getProfile(scope.principal.profileId),audience:scope.principal.audience,grant:this.config.profiles[scope.principal.profileId]}))&&(scope.packet?.origin?.kind!=="scheduled"||scope.packet.scheduledTools?.includes(tool.nativeName))&&(tool.domain==="effects"||scope.grant.domains.includes(tool.domain))&&
-    (scope.principal.audience!=="household"||tool.domain==="effects"||scope.grant.sharedDomains.includes(tool.domain)));}
+  private catalogForScope(scope:AuthorizedScope){return domainCatalog.filter(tool=>(tool.name!==sharedChatSearchTool.name||scope.principal.audience==="household")&&(tool.name!=="household_bank"||scope.principal.requesterStores||
+      scope.mode==="normal"&&scope.principal.audience==="private"&&scope.conversation.ownerProfileId===scope.principal.profileId&&
+      this.database.getProfile(scope.principal.profileId)?.role==="admin"&&this.database.getProfile(scope.principal.profileId)?.capabilities.includes("manageAccess"))&&(tool.name!=="diagnostics.system_status"||systemStatusAuthorized({profile:this.database.getProfile(scope.principal.profileId),audience:scope.principal.audience,grant:this.config.profiles[scope.principal.profileId]}))&&(scope.packet?.origin?.kind!=="scheduled"||scope.packet.scheduledTools?.includes(tool.nativeName))&&(tool.domain==="effects"||scope.grant.domains.includes(tool.domain)||tool.name==="household_bank"&&scope.principal.requesterStores)&&
+    (scope.principal.audience!=="household"||tool.domain==="effects"||scope.grant.sharedDomains.includes(tool.domain)||tool.name==="household_bank"&&scope.principal.requesterStores));}
   private async loadTaskCatalog(task:TaskFlowContext){
     const scope=this.taskScopes.get(task);if(!scope)throw new DomainError("task_authority_invalid");scope.principal.assertCurrent();
     const application=this.tasks.catalog().filter(tool=>tool.domain!=="task"&&tool.name!=="analysis.publish_output"&&
@@ -543,7 +694,8 @@ export class HouseholdDomainRuntime {
       (scope.grant.domains.includes(tool.domain)&&(scope.principal.audience!=="household"||scope.grant.sharedDomains.includes(tool.domain))||
         tool.name==="analysis.publish_report"&&scope.mode==="diagnostic"&&this.database.getProfile(scope.principal.profileId)?.capabilities.includes("viewDiagnostics")));
     const tools=[...this.catalogForScope(scope),...application];
-    const result=await this.contextLoader.load([...new Set(tools.map(tool=>tool.domain))].map(id=>({id,description:id+" household capability",tools:tools.filter(tool=>tool.domain===id).map(tool=>tool.nativeName)})));
+    const domains=[...new Set(tools.map(tool=>tool.domain))].map(id=>({id,description:id+" household capability",tools:tools.filter(tool=>tool.domain===id).map(tool=>tool.nativeName)}));
+    const result=familyWorkshop(scope) ? domains.map(domain=>({...domain,instructions:""})) : await this.contextLoader.load(domains);
     scope.principal.assertCurrent();return result;
   }
   private contractIdentity(binding:any):ExecutionGrant {
@@ -576,18 +728,105 @@ export class HouseholdDomainRuntime {
     const projected=await this.admission.source(scope.principal.sourcePromptId,scope.sourceHash);
     return projected?Promise.resolve(projected):this.authorization.userInput(scope,conversation=>this.adapter.listMessages(conversation));
   }
+  async modelPersona(context:NativeToolContext) {
+    const {agentId,sessionKey,sessionId,runId}=context;
+    if (!agentId || !sessionKey || !sessionId || !runId || !this.config.execution.workshop) return;
+    const key=normalizedSessionKey(agentId,sessionKey);
+    const chat=this.database.findConversationBySessionKey(key);
+    if (!chat || agentId !== chat.agentId || chat.sessionKey !== key) return;
+    const bound = this.admission.authority.get(key);
+    if (!isFamilyChat(chat) && (!bound || !this.database.submissions.get(bound.sourceId)?.originDeviceId)) return;
+    const verify=()=>{
+      const grant=this.admission.authority.get(key);
+      if (!grant || grant.agentId!==agentId || grant.rootSessionKey!==key || grant.sessionId!==sessionId || grant.runId!==runId)
+        throw new DomainError("native_run_authority_changed");
+      const source=this.database.submissions.get(grant.sourceId);
+      const actor=source && this.database.getProfile(source.receipt.profileId);
+      const device=source?.originDeviceId && this.database.getDevice(source.originDeviceId);
+      const current=this.database.getConversation(chat.id);
+      if (!source || !actor || !current || !canSpeak(actor,current) || ["offline","paused"].includes(actor.status) ||
+          !["dispatching","running"].includes(source.receipt.status) || source.recoveryRequired ||
+          source.receipt.conversationId!==chat.id || !device || device.status!=="active" || device.deviceKind!=="personal" || device.profileId!==actor.id)
+        throw new DomainError("domain_authority_revoked");
+      return {actor,audience:current.audience,source:grant.sourceId};
+    };
+    const first=verify();
+    const persona=await familyInstructions(this.config.execution.workshop?.dataRoot,first.actor);
+    const retained=this.database.retainedHistory(chat);
+    const history=retained ? (await this.adapter.listMessages(retained,{recentOnly:true})).filter(message=>message.role==="user" || message.role==="assistant").slice(-16).map(message=>({role:message.role,content:message.text.slice(-1800)})) : [];
+    const last=verify();
+    if (first.source!==last.source || first.actor.id!==last.actor.id || first.audience!==last.audience) throw new DomainError("domain_authority_revoked");
+    const record = (model: string, system: string) => {
+      const current = verify();
+      if (current.source !== first.source || current.actor.id !== first.actor.id || current.audience !== first.audience)
+        throw new DomainError("domain_authority_revoked");
+      const db = this.database.domainConnection();
+      db.exec("SAVEPOINT family_prompt_record");
+      try {
+        const insert = db.prepare("INSERT OR IGNORE INTO family_prompt_markdown(sha256,body) VALUES(?,?)");
+        const files = persona.files.map(({path,body}) => {
+          const sha256 = fingerprintText(body);
+          insert.run(sha256,body);
+          return {path,sha256,bytes:Buffer.byteLength(body)};
+        });
+        db.prepare("INSERT INTO family_prompt_requests(prepared_at,conversation_id,submission_id,run_id,speaker_id,model,files_json,hardy_sha256,system_sha256) VALUES(?,?,?,?,?,?,?,?,?)")
+          .run(new Date().toISOString(),chat.id,current.source,runId,current.actor.id,model,JSON.stringify(files),fingerprintText(persona.instructions),fingerprintText(system));
+        db.exec("RELEASE family_prompt_record");
+      } catch (error) {
+        db.exec("ROLLBACK TO family_prompt_record; RELEASE family_prompt_record");
+        throw error;
+      }
+    };
+    return {instructions:persona.instructions,history,record};
+  }
+
+  async localImageOwner(context:BoundNativeToolContext, requested?:string) {
+    const binding=await this.getTaskContext(context);
+    const scope=this.taskScopes.get(binding.task);
+    if (!scope || !scope.principal.originDeviceId) throw new DomainError("admitted_household_request_required");
+    scope.principal.assertCurrent();
+    let reference:Buffer|undefined;
+    if(requested){
+      const attached=scope.packet?.artifactIds??[];
+      const principal={profileId:scope.principal.profileId,canReadHousehold:scope.principal.canReadHousehold};
+      const choices=[];
+      for(const id of attached){
+        if(requested!=="current-upload"&&requested!==id)continue;
+        const file=await this.artifacts.get(id,principal);
+        if(file.conversationId===scope.conversation.id&&file.ownerProfileId===principal.profileId&&file.audience===scope.principal.audience&&
+           ["image/png","image/jpeg","image/webp"].includes(file.mimeType))choices.push(id);
+      }
+      if(choices.length!==1)throw new Error("Specify one of the drawings attached to this turn.");
+      reference=(await this.artifacts.read(choices[0],principal)).bytes;
+      scope.principal.assertCurrent();
+    }
+    return {chat:scope.conversation.id,speaker:scope.principal.profileId,source:scope.principal.sourcePromptId,reference};
+  }
   async getTaskContext(context:BoundNativeToolContext):Promise<any>{
     const invocation=context.assertInvocationCurrent??(()=>{const value=context as any;value.hookInvocation?.assertActive();value.toolAuthority?.assertActive();if(this.closed)throw new DomainError("domain_runtime_stopping");});
     const bound={...context,assertInvocationCurrent:invocation};
     const candidate=this.authorization.root(bound),projection=context.agentId&&context.sessionKey?this.admission.authority.get(context.sessionKey.replace(`agent:${context.agentId}:hardy-home:`,"hardy-home:")):null;
-    const actorSource=projection&&this.database.submissions.get(projection.sourceId);
+    const activeSources = candidate ? this.database.submissions.listForConversation(candidate.id).filter(item => ["running","dispatching"].includes(item.receipt.status) && !item.recoveryRequired) : [];
+    const actorSource = projection ? this.database.submissions.get(projection.sourceId) : activeSources.length === 1 ? activeSources[0] : undefined;
     const candidateProfile=candidate&&this.database.getProfile(actorSource?.receipt.profileId??candidate.ownerProfileId);
-    if(candidate&&candidateProfile&&(candidateProfile.role==="child"||!this.config.profiles[candidateProfile.id]?.enabled)){
+    const requesterTurn=this.config.requesterStorePolicy && !projection?.parentSessionKey && context.agentId===candidate?.agentId &&
+      !actorSource?.taskContext?.origin && !["diagnostic","brain_dump"].includes(projection?.mode??"") && !["diagnostic","brain_dump"].includes(actorSource?.taskContext?.mode??"");
+    const familySource = candidate && actorSource?.originDeviceId && candidateProfile && (this.config.execution.workshop || requesterTurn) && isFamilyChat(candidate) && canSpeak(candidateProfile,candidate);
+    if(candidate&&candidateProfile&&!familySource&&(candidateProfile.role==="child"&&!isFamilyChat(candidate)||!domainGrantAllowsAudience(this.config.profiles[candidateProfile.id],candidate.audience))){
       const pending=this.database.submissions.listForConversation(candidate.id).filter(s=>["running","dispatching"].includes(s.receipt.status)&&s.receipt.profileId===candidateProfile.id);
       const source=pending.length===1?pending[0]:null,device=source?.originDeviceId?this.database.getDevice(source.originDeviceId):null;
       if(!source||(source.originDeviceId?(!device||device.status!=="active"||device.deviceKind!=="personal"||device.profileId!==candidateProfile.id):(!source.taskContext||!this.admission.externalCurrent(source.taskContext,candidateProfile.id)))||!context.runId||!context.sessionId||!context.sessionKey||!context.agentId)throw new DomainError("admitted_household_request_required");
       const current=()=>{invocation();const latest=device?this.database.getDevice(device.id):null,profile=this.database.getProfile(candidateProfile.id);if((device&&(!latest||latest.status!=="active"))||profile?.agentId!==candidateProfile.agentId||!profile.capabilities.includes("chat"))throw new DomainError("domain_authority_revoked");};
-      current();return {conversationOnly:true,assertCurrent:current,task:{assertCurrent:current},execution:{agentId:context.agentId,sessionId:context.sessionId,sessionKey:context.sessionKey,runId:context.runId}};
+      current();
+      const family = Boolean(device && candidate.agentId === context.agentId && isFamilyChat(candidate) && canSpeak(candidateProfile,candidate));
+      const signedOwnChat = Boolean(device && candidate.ownerProfileId === candidateProfile.id &&
+        candidate.agentId === candidateProfile.agentId && context.agentId === candidateProfile.agentId);
+      const offerIntroduction = signedOwnChat && candidateProfile.role === "adult" && candidate.audience === "private";
+      const personaWorkspace = offerIntroduction && candidateProfile.id === "natasha" && candidateProfile.agentId === "natasha"
+        ? this.config.memory.workspaces.natasha : undefined;
+      return {conversationOnly:true,offerIntroduction:!family&&offerIntroduction,personaWorkspace:family?undefined:personaWorkspace,signedOwnChat:signedOwnChat||family,
+        familyActor:family?candidateProfile:undefined,audience:candidate.audience,
+        householdCalendarAvailable:signedOwnChat&&this.hasHouseholdCalendarGrant(candidateProfile.id),assertCurrent:current,task:{assertCurrent:current},execution:{agentId:context.agentId,sessionId:context.sessionId,sessionKey:context.sessionKey,runId:context.runId}};
     }
     const scope=await this.scope(bound);
     const native=await this.adapter.getContext(scope.conversation),source=await this.userInput(scope);
@@ -624,7 +863,7 @@ export class HouseholdDomainRuntime {
       }
       scope.principal.assertCurrent();independentSource={id:"user:"+id,text,sha256:original.textHash,artifactIds:ids};
     }
-    const task:TaskFlowContext={...(independentSource?{independentSource}:{}),principal:{profileId:scope.principal.profileId,canReadHousehold:scope.principal.canReadHousehold},
+    const task:TaskFlowContext={timeZone:this.config.google.timezone,focus:scope.packet?.focus,...(independentSource?{independentSource}:{}),principal:{profileId:scope.principal.profileId,canReadHousehold:scope.principal.canReadHousehold},
       scope:{ownerProfileId:scope.conversation.ownerProfileId,conversationId:scope.conversation.id,taskId:activeGoal?.id??((scope.packet as any)?.independentTopicOf?String((scope.packet as any).independentTopicOf):scope.principal.taskId),audience:scope.principal.audience},
       native:{sessionId:native.sessionId,sessionKey:scope.conversation.sessionKey,goalId:activeGoal?.id??null,goalStatus:activeGoal?.status??null,objective:activeGoal?.objective??null,runId:context.runId},
       source:{...source,human:!scope.packet?.sourceReferenceId&&scope.packet?.origin?.kind!=="scheduled"&&(scope.packet?.origin?.kind!=="discord"||scope.packet.origin.confirmedHuman===true)},mode:scope.mode,previousOutcomes,artifactIds:[...new Set([...(scope.packet?.artifactIds??[]),...(independentSource?.artifactIds??[]),...originalInputs,...(!independentTopic&&!scope.packet?.sourceReferenceId&&scope.packet?.origin?.kind!=="scheduled"?previousOutcomes.artifactIds:[])])],assertCurrent:scope.principal.assertCurrent,
@@ -636,11 +875,84 @@ export class HouseholdDomainRuntime {
     return {task,execution:{agentId:context.agentId,sessionKey:context.sessionKey,sessionId:context.sessionId,runId:context.runId,
       workspaceDir:context.workspaceDir,sandboxed:context.sandboxed===true,toolCallId:(context as any).toolCallId}};
   }
-  async taskPrompt(binding:any){if(binding.conversationOnly)return {toolsAllow:[],prependSystemContext:"You are the family conversation assistant for this authenticated person. This profile is conversation-only. Answer directly and ask follow-up questions naturally; do not claim to read private stores, execute tools, make changes or promise later actions."};return this.tasks.prompt(binding);}
+  private hasHouseholdCalendarGrant(profileId: string): boolean {
+    const owner = this.config.google.householdCalendarOwnerProfileId;
+    const grant = this.config.profiles[profileId];
+    return !!owner && !!grant?.enabled && grant.scopes.includes("household") &&
+      grant.domains.includes("calendar") && grant.sharedDomains.includes("calendar");
+  }
+  private canReadInstalledSkills(binding: any): boolean {
+    const scope = this.taskScopes.get(binding.task);
+    const signedOwnChat = binding.conversationOnly ? binding.signedOwnChat === true :
+      !!scope?.principal.originDeviceId && binding.task.mode === "normal" &&
+      (isFamilyChat(scope.conversation) || scope.conversation.ownerProfileId === scope.principal.profileId) &&
+      binding.execution.agentId === scope.conversation.agentId &&
+      binding.execution.sessionId === binding.task.native.sessionId;
+    if (!signedOwnChat) return false;
+    const skills = object(object(this.nativePolicyReader?.()).skills);
+    const extraDirs = object(skills.load).extraDirs;
+    const familyLibrary = (binding.familyActor || scope && isFamilyChat(scope.conversation)) && this.config.execution.workshop?.skillsRoot;
+    return Array.isArray(extraDirs) && extraDirs.includes(familyLibrary || this.config.execution.skillsRoot);
+  }
+  async taskPrompt(binding:any){
+    if(binding.conversationOnly){
+      const skillsAvailable = this.canReadInstalledSkills(binding);
+      if (binding.familyActor || binding.signedOwnChat && this.config.execution.workshop) {
+        binding.assertCurrent();
+        return {toolsAllow:skillsAvailable ? [...skillReadTools] : []};
+      }
+      const context = "You are the family conversation assistant for this authenticated person. This profile is conversation-only. Answer directly and ask follow-up questions naturally. Private stores, files and business actions are outside this profile's conversation permissions.";
+      const sections = [context];
+      binding.assertCurrent();
+      if (skillsAvailable) sections.push("Installed skill guides are available as read-only guidance when relevant. A guide does not grant access to data or actions.");
+      if (binding.householdCalendarAvailable) sections.push(householdConnectionsContext + " Use a Household chat for the Household Calendar.");
+      if(binding.offerIntroduction)sections.push(adultIntroduction);
+      if(binding.personaWorkspace){
+        binding.assertCurrent();
+        const agents=object(object(this.nativePolicyReader?.()).agents);
+        const nativeWorkspace=object(object(agents.entries).natasha).workspace;
+        if(binding.personaWorkspace===nativeWorkspace){
+          const soul=await readPrivateSoul(binding.personaWorkspace);
+          binding.assertCurrent();
+          if(soul)sections.push(
+            "Private personality guidance from SOUL.md. Use this for voice and interaction style within the chat permissions above. Apply preferences Natasha states in this conversation first.",
+            soul
+          );
+        }
+      }
+      return {toolsAllow:skillsAvailable ? [...skillReadTools] : [],prependSystemContext:sections.join("\n\n")};
+    }
+    const scope=this.taskScopes.get(binding.task);
+    if (scope?.principal.originDeviceId && this.config.execution.workshop &&
+        binding.execution.agentId === scope.conversation.agentId && normalizedSessionKey(binding.execution.agentId,binding.execution.sessionKey) === scope.conversation.sessionKey) {
+      const actor = this.database.getProfile(scope.principal.profileId);
+      if (!actor || !canSpeak(actor,scope.conversation)) throw new DomainError("family_member_unavailable");
+      const toolsAllow = await this.tasks.promptTools(binding);
+      if (process.env.HARDY_IMAGE_SHIFT_STATE && scope.mode === "normal") toolsAllow.push("image_generate","household_image_controls");
+      if (this.canReadInstalledSkills(binding)) toolsAllow.push(...skillReadTools);
+      scope.principal.assertCurrent();
+      return {toolsAllow};
+    }
+    const projection=await this.tasks.prompt(binding);
+    if (projection.toolsAllow && this.canReadInstalledSkills(binding)) projection.toolsAllow.push(...skillReadTools);
+    if (scope?.principal.originDeviceId && scope.mode === "normal" && scope.principal.audience === "household" &&
+        scope.conversation.ownerProfileId === scope.principal.profileId && this.hasHouseholdCalendarGrant(scope.principal.profileId)) {
+      projection.prependSystemContext += "\n\n" + householdConnectionsContext + " Your approved Calendar is Household Calendar. Use connectionId household-calendar.";
+    }
+    if(binding.execution.agentId==='main'&&workshopAuthorized(this.config.execution.workshop?.ownerProfileId,scope&&this.database.getProfile(scope.principal.profileId),scope))
+      return {
+        ...projection,
+        systemPrompt: ownerSystemPrompt + "\nHousehold time zone: " + this.config.google.timezone +
+          "\nUse the verified server clock appended after the request as the current UTC time."+
+          "\nKeep private information in this conversation or personal memory. In a normal private chat, use household memory only when the owner explicitly asks you to share the specific information. Keep Brain Dump memory personal.",
+        appendContext: "Verified server clock for this turn:\nCurrent UTC time: " + new Date().toISOString() +
+          "\n\n" + projection.appendContext,
+      };
+    return projection;}
   async taskFinalize(binding:any,event?:Json){
     if(binding.conversationOnly)return undefined;
     const scope=this.taskScopes.get(binding.task),configuration=this.config.execution.workshop;
-    if(configuration&&binding.execution.agentId==="main"&&workshopAuthorized(configuration.ownerProfileId,scope&&this.database.getProfile(scope.principal.profileId),scope)){
+    if(configuration&&binding.execution.agentId==="main"&&(familyWorkshop(scope)||workshopAuthorized(configuration.ownerProfileId,scope&&this.database.getProfile(scope.principal.profileId),scope))){
       await captureWorkshopDeliverables({configuration,artifacts:this.artifacts,scope:binding.task.scope,principal:binding.task.principal,
         sourceId:binding.task.source.id,message:event?.lastAssistantMessage,assertCurrent:binding.task.assertCurrent});
     }
@@ -650,7 +962,7 @@ export class HouseholdDomainRuntime {
     checkSandbox:(sessionKey:string,agentId:string)=>Promise<void>):Promise<boolean>{
     const scope=this.taskScopes.get(binding.task),{agentId,sessionKey,sessionId,runId}=binding.execution;
     const profile=scope&&this.database.getProfile(scope.principal.profileId);
-    if(agentId!=="main"||!this.config.execution.workshop?.dataRoot||!workshopAuthorized(this.config.execution.workshop.ownerProfileId,profile,scope))return false;
+    if(agentId!=="main"||!this.config.execution.workshop?.dataRoot||!(familyWorkshop(scope)||workshopAuthorized(this.config.execution.workshop.ownerProfileId,profile,scope)))return false;
     const authority=this.admission.authority,key=normalizedSessionKey(agentId,sessionKey),grant=authority.get(key);
     if(!grant||grant.rootSessionKey!==scope!.conversation.sessionKey||grant.sourceId!==scope!.principal.sourcePromptId||grant.agentId!==agentId||
       grant.runId!==runId||grant.sessionId!==null&&grant.sessionId!==sessionId)return false;
@@ -689,6 +1001,15 @@ export class HouseholdDomainRuntime {
   }
   async taskGuard(binding:any,event:Json,context:Json){
     const scope=this.taskScopes.get(binding.task);if(scope)this.assertScheduledTool(scope,String(event.toolName));
+    if (["image_generate","household_image_controls"].includes(event.toolName) && process.env.HARDY_IMAGE_SHIFT_STATE &&
+        binding.execution.agentId === "main" && scope?.mode === "normal" && scope.principal.originDeviceId) {
+      scope.principal.assertCurrent();
+      return {allow:true};
+    }
+    if (isSkillReadInvocation(event) && this.canReadInstalledSkills(binding)) {
+      binding.task.assertCurrent();
+      return { allow: true };
+    }
     if(binding.conversationOnly)return {allow:false,reason:"This profile is conversation-only."};
     if(event.toolName==="sessions_spawn"&&!workshopAuthorized(this.config.execution.workshop?.dataRoot?this.config.execution.workshop.ownerProfileId:undefined,scope&&this.database.getProfile(scope.principal.profileId),scope)&&(!binding.task.native.goalId||binding.task.native.goalStatus!=="active"))return {allow:false,reason:"Generic phase children require an already-bound formal goal. For this ordinary source use household_analysis_start and household_analysis_result; inspect a rejected helper or uncertain effect rather than replacing it with raw sessions_spawn or create_goal."};
     const decision=await this.tasks.guard(binding,event as any,context);
@@ -817,7 +1138,7 @@ export class HouseholdDomainRuntime {
       if(revision!==undefined&&record.currentRevision!==revision)throw new DomainError("contact_revision_conflict",{httpStatus:409});return;
     }
     if(kind==="receipt"){
-      if(scope.principal.audience!=="private"||!scope.grant.domains.includes("receipts"))throw new DomainError("receipt_scope_not_authorized",{httpStatus:403});
+      if((!scope.principal.requesterStores && scope.principal.audience!=="private")||!scope.grant.domains.includes("receipts"))throw new DomainError("receipt_scope_not_authorized",{httpStatus:403});
       const value=await this.receipts.readReceipt({profileId:scope.principal.profileId,projectCodes:scope.grant.projectCodes,canReviewReceipts:scope.grant.canReviewReceipts,assertCurrent:scope.principal.assertCurrent},id);
       const record=object(value.receipt??value);
       if(revision!==undefined&&record.latestRevision!==revision&&!(record.disputed===true&&record.acceptedRevision===revision))throw new DomainError("receipt_review_revision_conflict",{httpStatus:409});return;
@@ -841,6 +1162,14 @@ export class HouseholdDomainRuntime {
   }
   private async reviewBinding(scope:AuthorizedScope,context:BoundNativeToolContext,args:Json){
     if(scope.packet?.origin?.kind==="scheduled")return;
+    if((workshopAuthorized(this.config.execution.workshop?.ownerProfileId,this.database.getProfile(scope.principal.profileId),scope) || scope.principal.requesterStores && scope.principal.profileId===this.config.execution.workshop?.ownerProfileId && this.database.getProfile(scope.principal.profileId)?.role==="admin")&&typeof args.receiptId==="string"){
+      const source=await this.userInput(scope),quote=String(args.quote??args.text??"");
+      if(quote&&source.text.includes(quote)){
+        const value=await this.receipts.readReceipt({profileId:scope.principal.profileId,projectCodes:scope.grant.projectCodes,canReviewReceipts:scope.grant.canReviewReceipts,assertCurrent:scope.principal.assertCurrent},args.receiptId);
+        const receipt=object(value.receipt??value);
+        return {receiptId:args.receiptId,revision:Number(receipt.latestRevision??receipt.acceptedRevision),sourcePromptId:scope.principal.sourcePromptId,quote};
+      }
+    }
     const binding=await this.getTaskContext(context),snapshot=await this.tasks.snapshot(binding),question=snapshot.replyQuestion;
     const focus=scope.packet?.focus??(snapshot.currentReply?.relation==="answer"?question?.focus:undefined);
     if(focus?.kind!=="receipt"||typeof focus.revision!=="number")return;
@@ -893,19 +1222,20 @@ export class HouseholdDomainRuntime {
   }
 
   createReceiptCapture(databasePath: string, assertCurrent: (context: RequestContext) => void) {
-    return createReceiptCaptureRoutes({
+    this.receiptData=createReceiptCaptureRoutes({
       databasePath, assertCurrent, artifacts: this.artifacts, documents: this.documents, uplift: this.receipts,
     });
+    return this.receiptData;
   }
 
   async readiness():Promise<unknown>{
-    const [documents,receipts,capture,gog]=await Promise.all([this.documents.readiness(),this.receipts.readiness(),readable(this.config.capture.script),readable(this.config.google.gogBinary)]);
+    const [documents,receipts,capture]=await Promise.all([this.documents.readiness(),this.receipts.readiness(),readable(this.config.capture.script)]);
     return {version:HOUSEHOLD_VERSION,toolCount:domainCatalog.length,domains:[...new Set(domainCatalog.map(tool=>tool.domain))],applicationSchema:this.database.schemaVersion,
       contacts:{status:"initialized",authority:"application_contacts"},documents,lists:{status:capture?"configured":"unavailable",authority:"existing_capture_store"},
-      google:{status:gog?"configured_authorization_unverified":"unavailable",oauthRepair:"deferred",gmailSending:false},
+      google:this.google.readiness(),
       memory:{status:"configured",authority:"native_memory_core_and_wiki",sharedScopeSeparated:true},
       scheduling:{status:"configured",authority:"native_scheduler",activationEnabled:this.config.execution.schedulingEnabled},receipts,
       diagnostics:{evidenceTool:"registered",taskMode:"slice3_integration"},functionalAcceptance:"incomplete"};
   }
-  async close():Promise<void>{this.closed=true;await this.runner.close();await Promise.allSettled([...this.inFlight]);}
+  async close():Promise<void>{this.closed=true;await this.runner.close();await Promise.allSettled([...this.inFlight]);if(this.ownReceiptData)this.receiptData?.close();}
 }

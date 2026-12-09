@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 export type MessageTaskContext = {
   mode: "conversation" | "task" | "brain_dump" | "diagnostic";
   artifactIds: string[];
+  /** Existing wire and outbox key for the per-message Main reasoning preset. */
+  contextMode?: import("./context-profiles.ts").ContextMode;
   replyToQuestionId?: string;
   expectedGoalId?: string|null;
   expectedSessionId?: string;
@@ -50,6 +52,10 @@ export function parseMessageTaskContext(body: Record<string, unknown>): MessageT
       typeof approval.questionId !== "string" || !/^artifact-[a-f0-9]{64}$/.test(approval.questionId) || !["approve","reject"].includes(String(approval.decision)) ||
       result.replyToQuestionId !== approval.questionId) throw Error("invalid_approval");
     result.approval = approval as MessageTaskContext["approval"];
+  }
+  if(body.contextMode!==undefined){
+    if(!["fast","middle","high"].includes(String(body.contextMode)))throw Error("invalid_context_mode");
+    result.contextMode=body.contextMode as MessageTaskContext["contextMode"];
   }
   return result;
 }

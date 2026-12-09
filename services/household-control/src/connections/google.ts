@@ -58,7 +58,19 @@ export async function createGoogleProvider(): Promise<GoogleProvider> {
         const { credentials } = await oauth.refreshAccessToken();
         if (!credentials.access_token) throw new ConnectionsError("google_refresh_failed");
         return {accessToken: credentials.access_token, ...(replacement ? {refreshToken: replacement} : {})};
-      } catch { throw new ConnectionsError("google_refresh_failed", 503, "unknown"); }
+      } catch (error) {
+        const failure = error as {response?: {status?: number; data?: {error?: string}}};
+        const status = failure?.response?.status;
+        const reason = failure?.response?.data?.error;
+        if (status === 400 || status === 401 || status === 403) {
+          if (reason === "invalid_grant") throw new ConnectionsError("google_refresh_grant_rejected",409);
+          if (reason === "invalid_client" || reason === "unauthorized_client") throw new ConnectionsError("google_refresh_client_rejected",503);
+          if (reason === "admin_policy_enforced" || reason === "access_denied") throw new ConnectionsError("google_refresh_access_denied",403);
+        }
+        if (status === undefined || status === 408 || status === 429 || status >= 500)
+          throw new ConnectionsError("google_refresh_unavailable",503);
+        throw new ConnectionsError("google_refresh_failed",503);
+      }
     },
     write:writeGoogle,
     async read(accessToken, operation, input, context) {

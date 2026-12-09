@@ -27,9 +27,9 @@ export function createNativeContextProjection(nativeName, value, params) {
       Array.from(message.body).length !== window.endOffset - window.offset ||
       message.bodyComplete !== (window.complete && window.offset === 0) ||
       message.bodyTruncated !== (!window.complete || window.offset > 0 || window.endOffset < window.totalChars)) return;
-  if (!object(params) || Object.keys(params).some(key => !["connectionId", "messageId", "format", "bodyWindow","delivery"].includes(key)) ||
+  if (!object(params) || Object.keys(params).some(key => !["connectionId", "messageId", "format", "headerMode", "bodyWindow","delivery"].includes(key)) ||
       params.messageId !== message.id || params.connectionId !== undefined && params.connectionId !== receipt.connectionId ||
-      params.format !== undefined && params.format !== "full") return;
+      params.format !== undefined && params.format !== "full" || params.headerMode !== undefined && !["standard","all"].includes(params.headerMode)) return;
   let requestedOffset = 0, maximum = Infinity;
   if (params.bodyWindow !== undefined) {
     const request = params.bodyWindow;
@@ -51,7 +51,7 @@ export function createNativeContextProjection(nativeName, value, params) {
     ],
     readback: {
       toolName: "household_email_read",
-      args: {connectionId: receipt.connectionId, messageId: message.id, format: "full",
+      args: {connectionId: receipt.connectionId, messageId: message.id, format: "full", ...(params.headerMode ? {headerMode: params.headerMode} : {}),
         bodyWindow: {offset: window.offset, version: window.version}},
       requires: ["bodyWindow.maxChars"],
     },

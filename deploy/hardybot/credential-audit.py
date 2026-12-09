@@ -20,7 +20,8 @@ RAW = {"exec", "process", "read", "write", "edit", "apply_patch", "browser", "ga
        "nodes", "computer", "screen", "code_execution", "code_exec"}
 META = {"get_goal", "create_goal", "update_goal", "sessions_spawn", "sessions_yield",
         "session_status", "subagents", "sessions_send", "tool_search", "tool_describe",
-        "tool_call", "progress_card", "web_search", "web_fetch"}
+        "tool_call", "dispatch_action", "progress_card", "web_search", "web_fetch",
+        "skills_search", "skills_read"}
 
 def workshop_policy(agent, workshop):
     """The owner lab is online and unrestricted internally; host credentials stay outside."""
@@ -32,6 +33,12 @@ def workshop_policy(agent, workshop):
     sandbox = agent.get("sandbox", {}); docker = sandbox.get("docker", {}); tools = agent.get("tools", {})
     binds = [data + "/system/" + name + ":/" + name + ":rw" for name in ["usr", "etc", "var", "opt", "tmp", "root"]]
     binds.append(data + "/reference:/reference:ro")
+    skills = workshop.get("skillsRoot")
+    if skills is not None:
+        workspace = agent.get("workspace")
+        if not isinstance(skills, str) or not isinstance(workspace, str) or pathlib.Path(skills) != pathlib.Path(workspace) / "skills":
+            return False
+        binds.append(skills + ":/workspace/agent-skills:rw")
     return (sandbox.get("mode") == "all" and sandbox.get("backend") == "docker"
         and sandbox.get("scope") == "agent" and sandbox.get("workspaceAccess") == "none"
         and sandbox.get("workspaceRoot") == workshop.get("sandboxRoot")
@@ -56,6 +63,10 @@ def policy_checks(config, workshop=None):
             pass
     agents = config.get("agents", {})
     entries = agents.get("entries", {})
+    image = agents.get("defaults", {}).get("mediaModels", {}).get("image", {})
+    household = config.get("plugins", {}).get("entries", {}).get("hardy-household", {})
+    local_images = (isinstance(image, dict) and image.get("primary") == "hardy-local/sdxl"
+                    and not image.get("fallbacks") and household.get("enabled") is True)
     checks["explicit_agent_roster"] = bool(entries) and not agents.get("list")
     checks["no_acp_dispatch"] = not config.get("acp", {}).get("enabled", False)
     checks["no_default_runtime_escape"] = agents.get("defaults", {}).get("runtime", {}).get("type") != "acp" if isinstance(agents.get("defaults", {}).get("runtime", {}), dict) else False
@@ -73,7 +84,8 @@ def policy_checks(config, workshop=None):
         if not isinstance(allowed, list):
             continue
         checks[name + "_known_tools"] = all(
-            isinstance(tool, str) and (tool in META or tool in RAW or tool.startswith("household_"))
+            isinstance(tool, str) and (tool in META or tool in RAW or tool.startswith("household_")
+                                       or (tool == "image_generate" and name == "main" and local_images))
             and "*" not in tool and ":" not in tool for tool in allowed)
         checks[name + "_elevated_disabled"] = tools.get("elevated", {}).get("enabled") is False
         checks[name + "_no_native_escape"] = agent.get("runtime", {}).get("type") != "acp" if isinstance(agent.get("runtime", {}), dict) else False
@@ -239,6 +251,73 @@ def workshop_patch_checks():
         return {"workshop_native_compatibility_pinned": False}
 
 
+"""Code embedded in the protected audit for the reviewed 2026.12.1 runtime."""
+
+NATIVE_RELEASE = ROOT / "source/deploy/hardybot/patches/openclaw-2026.12.1-installed.json"
+NATIVE_RELEASE_SHA256 = "fdf9cacfb93dc61d4320e22adea53aceb2cbc3d2c7ed5349445a61be5f984bbc"
+
+
+def file_identity(path):
+    info = path.stat()
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def protected_digest(path):
+    if not path.is_file() or not protected(path):
+        raise ValueError("release_file_unprotected")
+    with path.open("rb") as value:
+        return hashlib.file_digest(value, "sha256").hexdigest()
+
+
+def installed_native_checks(node_proof):
+    """Return the release pin used in the Gateway attestation and credential audit."""
+    package_file = NATIVE_PACKAGE / "package.json"
+    if not protected(package_file):
+        raise ValueError("unprotected_native_package")
+    package = json.loads(package_file.read_text())
+    if package.get("name") != "openclaw":
+        raise ValueError("unexpected_native_package")
+    if package.get("version") == "2026.9.8":
+        checks = {**workshop_patch_checks(), **autonomy_patch_checks(), **native_patch_checks(NATIVE_PACKAGE, NATIVE_PATCH)}
+        return checks, config_digest(NATIVE_PATCH), None
+    if package.get("version") != "2026.12.1":
+        raise ValueError("unexpected_native_version")
+
+    checks = {"native_release_manifest": protected_digest(NATIVE_RELEASE) == NATIVE_RELEASE_SHA256}
+    if not checks["native_release_manifest"]:
+        return checks, None, None
+    manifest = json.loads(NATIVE_RELEASE.read_text())
+    node = ROOT / "runtime/bin/node"
+    checks["native_release_versions"] = (
+        manifest["openclaw"] == "2026.12.1" and manifest["node"] == "24.22.1"
+        and protected_digest(package_file) == manifest["packageSha256"])
+    installed_config = json.loads(CONFIG.read_text())
+    checks["native_release_structured_tools"] = (
+        installed_config.get("tools", {}).get("codeMode") is False
+        and all(not entry.get("tools", {}).get("codeMode")
+                for entry in installed_config["agents"]["entries"].values()))
+    identity = file_identity(node)
+    checks["native_release_node"] = protected(node) and (
+        protected_digest(node) == manifest["nodeSha256"] if node_proof is None else identity == node_proof)
+
+    roots = {"openclaw": NATIVE_PACKAGE, "searxng": ROOT / "plugin-load/1",
+             "application": ROOT / "source"}
+    seen = set()
+    for entry in manifest["pinnedFiles"]:
+        name = entry["root"]
+        relative = pathlib.PurePosixPath(entry["path"])
+        if (name not in roots or relative.is_absolute() or ".." in relative.parts
+                or relative.as_posix() != entry["path"] or (name, relative) in seen):
+            raise ValueError("native_release_pin_path")
+        seen.add((name, relative))
+        if protected_digest(roots[name] / relative) != entry["sha256"]:
+            checks["native_release_files"] = False
+            return checks, NATIVE_RELEASE_SHA256, identity
+    checks["native_release_files"] = bool(seen)
+    return checks, NATIVE_RELEASE_SHA256, identity
+
+
+
 def attest(pid):
     if os.geteuid() != 0:
         raise PermissionError("root_required")
@@ -248,12 +327,10 @@ def attest(pid):
         "/proc", str(pid), "environ").read_bytes().split(b"\0") if b"=" in item)
     if not runtime_entry_matches(cmdline, environment, expected, CONFIG, NATIVE_PACKAGE):
         raise ValueError("gateway_runtime_mismatch")
-    checks = {**policy_checks(json.loads(CONFIG.read_text())), **workshop_patch_checks(), **autonomy_patch_checks()}
+    native_checks, native_digest, identity = installed_native_checks(None)
+    checks = {**policy_checks(json.loads(CONFIG.read_text())), **native_checks}
     if not checks or not all(checks.values()):
         raise ValueError("native_policy_unsafe")
-    patch_checks = native_patch_checks(NATIVE_PACKAGE, NATIVE_PATCH)
-    if not all(patch_checks.values()):
-        raise ValueError("native_patch_unverified")
     ATTESTATION.parent.mkdir(mode=0o755, exist_ok=True)
     if not protected(ATTESTATION.parent):
         raise ValueError("attestation_directory_unsafe")
@@ -261,7 +338,7 @@ def attest(pid):
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
     with os.fdopen(descriptor, "w") as output:
         json.dump({"pid": pid, "configSha256": config_digest(CONFIG), "domainsSha256": config_digest(DOMAINS),
-                   "nativePatchSha256": config_digest(NATIVE_PATCH)}, output)
+                   "nativePatchSha256": native_digest, "nativeNodeIdentity": identity}, output)
         output.write("\n")
     os.replace(temporary, ATTESTATION)
 
@@ -270,8 +347,9 @@ def inspect():
     try:
         config = json.loads(CONFIG.read_text())
         checks.update(policy_checks(config))
-        checks.update(workshop_patch_checks())
-        checks.update(native_patch_checks(NATIVE_PACKAGE, NATIVE_PATCH))
+        proof = json.loads(ATTESTATION.read_text())
+        native_checks, native_digest, identity = installed_native_checks(proof.get("nativeNodeIdentity"))
+        checks.update(native_checks)
         checks["root_config"] = protected(CONFIG, private=True)
         checks["root_domains"] = protected(DOMAINS, private=True) and stat.S_IMODE(DOMAINS.stat().st_mode) == 0o440
         checks["root_snapshot"] = protected(ROOT / "source/services/household-control/src/connections/server.ts")
@@ -283,14 +361,14 @@ def inspect():
             and os.geteuid() != 0)
         checks["attestation_protected"] = protected(ATTESTATION)
         gateway = system_gateway()
-        proof = json.loads(ATTESTATION.read_text())
         checks["gateway_system_unit"] = (
             gateway.get("ActiveState") == "active" and gateway.get("NeedDaemonReload") == "no"
             and gateway.get("FragmentPath") == "/etc/systemd/system/openclaw-gateway.service"
             and int(gateway.get("MainPID", "0")) == proof.get("pid")
             and proof.get("configSha256") == config_digest(CONFIG)
             and proof.get("domainsSha256") == config_digest(DOMAINS)
-            and proof.get("nativePatchSha256") == config_digest(NATIVE_PATCH))
+            and proof.get("nativePatchSha256") == native_digest
+            and proof.get("nativeNodeIdentity") == identity)
         for filename in ("server-chain.pem", "server.key"):
             value = (STATE / filename).lstat()
             checks["private_" + filename] = (

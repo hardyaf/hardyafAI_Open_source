@@ -22,6 +22,19 @@ function fixture(){const runner=new Runner();return {runner,bridge:new ReceiptsB
 const document={} as DocumentPrincipal;
 const user=async()=>({id:"user:reply-two",text:"Accept the missing detail as an exception for this receipt.",sha256:"a".repeat(64)});
 
+test("reports follow the signed request channel and retain the same project grants",async()=>{
+ const runner=new Runner();
+ const targets:any[]=[];
+ const store={put:async(target:any)=>{targets.push(target);return {id:"report-id"};}};
+ const bridge=new ReceiptsBridge({python:"/fixture",moduleRoot:"/fixture",database:"/fixture",vaultRoot:"/fixture"},runner,store as any,{} as ArtifactDocumentAccess);
+ for(const audience of ["private","household"] as const){
+  const authority=scope();Object.assign(authority.principal,{audience,requesterStores:true,conversationId:"current",taskId:"task"});
+  const report=await bridge.execute("receipts.report_generate",{},authority,document,user) as any;
+  assert.equal(report.audience,audience);assert.equal(targets.at(-1).audience,audience);
+  assert.deepEqual((runner.packets.at(-1)!.context as any).projectCodes,["P1"]);
+ }
+});
+
 test("current user quote is preserved without an invented exception grant",async()=>{
   const {bridge,runner}=fixture();
   await bridge.execute("receipts.record_user_statement",{operationId:"review-evidence-01",receiptId:"receipt-one",quote:"missing detail"},scope(),document,user);

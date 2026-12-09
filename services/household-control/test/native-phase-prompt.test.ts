@@ -107,10 +107,10 @@ test("the original parent still restores its complete objective, handoff and con
   assert.ok(prompt.toolsAllow?.includes("household_task_complete"));
   assert.ok(prompt.toolsAllow?.includes("update_goal"));
   assert.match(prompt.prependSystemContext, /exact supplied id and typed args/);
-  assert.match(prompt.prependSystemContext, /invoke tool_call with the exact supplied id/);
+  assert.match(prompt.prependSystemContext, /invoke dispatch_action with the exact supplied id/);
   assert.ok(prompt.toolsAllow?.includes("sessions_yield"), "Native direct-only yield remains visible");
   assert.match(prompt.prependSystemContext, /sessions_yield is direct.only/);
-  assert.match(prompt.prependSystemContext, /visible sessions_yield function directly, never tool_call or tool_search/);
+  assert.match(prompt.prependSystemContext, /visible sessions_yield function directly, never dispatch_action or tool_search/);
   assert.match(prompt.prependSystemContext, /original parent controls/);
   assert.doesNotMatch(prompt.prependSystemContext, /before business writes|exactly the supplied bounded step labels/);
   const data = JSON.parse(prompt.appendContext.slice(prompt.appendContext.indexOf("\n") + 1));
@@ -185,7 +185,7 @@ test("fixed native analysis prompt excludes coordination and household business 
   assert.ok(prompt.toolsAllow?.includes("household_analysis_publish_output"));
   assert.match(prompt.prependSystemContext,/"command":"python3 analysis.py"/);
   assert.match(prompt.prependSystemContext,/visible household_analysis_publish_output/);
-  for (const name of ["household_task_context", "household_task_select_domains", "household_task_complete", "household_lists_capture", "tool_search", "tool_describe", "tool_call"])
+  for (const name of ["household_task_context", "household_task_select_domains", "household_task_complete", "household_lists_capture", "tool_search", "tool_describe", "dispatch_action", "tool_call"])
     assert.ok(!prompt.toolsAllow?.includes(name), "Fixed sandbox helper exposed " + name);
 });
 
@@ -247,6 +247,7 @@ test("analysis exec pins the sandbox and tolerates only an inert false privilege
   const publish={toolName:"household_analysis_publish_output",params:{}};
   assert.equal((await f.app.guard(f.child,publish)).allow,true);
   assert.equal((await f.app.guard(f.root,publish)).allow,false);
-  assert.equal((await f.app.guard(f.child,{toolName:"tool_call",params:{id:"openclaw:hardy-household:household_analysis_publish_output"}})).allow,false);
+  for(const toolName of ["dispatch_action","tool_call"])
+    assert.equal((await f.app.guard(f.child,{toolName,params:{id:"openclaw:hardy-household:household_analysis_publish_output"}})).allow,false);
   sandboxProven=false;assert.equal((await guard({command})).allow,false);assert.equal((await f.app.guard(f.child,publish)).allow,false);
 });

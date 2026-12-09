@@ -152,7 +152,7 @@ test("schema-4 reopen adds only the projection with empty default and retains gr
   try {
     reopened = new HouseholdDatabase(f.filename);
     const column = reopened.domainConnection().prepare("PRAGMA table_info(native_execution_grants)").all().find(row => row.name === "loaded_contracts_json");
-    assert.equal(column?.dflt_value, "'[]'"); assert.equal(reopened.schemaVersion, 8);
+    assert.equal(column?.dflt_value, "'[]'"); assert.equal(reopened.schemaVersion, 9);
     assert.deepEqual(new ExecutionAuthorityRepository(reopened.domainConnection()).get(original.sessionKey), original);
     assert.deepEqual(new ExecutionAuthorityRepository(reopened.domainConnection()).contracts.list(original, () => {}), []);
     reopened.close(); reopened = new HouseholdDatabase(f.filename);

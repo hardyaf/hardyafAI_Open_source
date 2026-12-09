@@ -43,6 +43,25 @@ async function begin(f: ReturnType<typeof fixture>) {
   return { start, callbackUrl: googleConfig.redirectUri + "?state=" + state + "&code=fixture-authorization-code" };
 }
 
+test("the signed administrator can list and update destination metadata over HTTPS",async()=>{
+ const f=fixture(),calls:any[]=[];
+ const catalog={manage:(owner:string)=>[{owner}],save:(owner:string,body:any)=>{calls.push({owner,body});return {saved:true};}};
+ const routes=createConnectionsRoutes({service:f.service,assertCurrent:f.assertCurrent,catalog:catalog as any});
+ const request={method:"GET",socket:{encrypted:true}} as any;
+ const context={device:{kind:"signed",deviceKind:"personal"},profile:{id:"alex",role:"admin",capabilities:["manageAccess"]}} as any;
+ let output:any;
+ const response={writeHead(){},end(body:string){output=JSON.parse(body);}} as any;
+ const url=new URL("https://fixture.invalid/v1/connections");
+ await routes.route(request,response,url,Buffer.alloc(0),context);
+ assert.deepEqual(output.destinations,[{owner:"alex"}]);
+ request.method="POST";url.pathname+="/destination";
+ await routes.route(request,response,url,Buffer.from('{"purpose":"Fixture"}'),context);
+ assert.deepEqual(calls,[{owner:"alex",body:{purpose:"Fixture"}}]);
+ context.profile.role="adult";
+ await assert.rejects(routes.route(request,response,url,Buffer.from("{}"),context),/connections_not_allowed/);
+ assert.equal(calls.length,1);
+});
+
 test("credential password values stay in vault and retry identities cannot overwrite", async () => {
   const f = fixture(), body = { operationId: "password-operation-0001", label: "Provider", username: "owner", password: "fixture-password-secret", origin: "https://provider.example.invalid" };
   const first = await f.service.savePassword("owner", body, current);

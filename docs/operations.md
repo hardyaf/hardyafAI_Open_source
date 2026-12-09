@@ -112,43 +112,17 @@ private Discord channel uses the same isolated agent and file memory, but
 OpenClaw does not ingest channel transcripts into Remember across
 conversations.
 
-Google Workspace uses `gog` `0.43.0`, OAuth client `house`, and account
-`household-bot@example.invalid`. Calendar writes must use an explicit calendar ID and
-be read back before success is reported.
-
-The account and client select the existing authorization, not the destination
-calendar. Every authenticated command passes
-`--account household-bot@example.invalid --client house`. For calendar commands, the
-positional calendar ID selects House (`household-bot@example.invalid`), Owner
-(`alex@example.invalid`), or Adult (`natasha@example.invalid`). Generic references
-such as "the calendar", "our calendar", "family calendar", and "household
-calendar" default to House. Only an explicitly named destination calendar
-overrides that default; attendees and phrases such as "for Owner" do not.
-
-Calendar creation uses local wall times with
-`--timezone America/New_York`, followed by `gog calendar event` readback using
-the returned event ID. Do not manually select a numeric offset. Inspect
-authorization only with `gog auth list`; never inspect gog credential, token,
-or keyring files. An account in `gog auth list` proves configuration, not a
-usable grant. Classify an actual read-only provider failure before asking for
-reauthorization; never ask the user to paste credential contents into chat.
-
-The complete non-negotiable calendar route and command shape live at the top
-of `AGENTS.md`, which OpenClaw injects on every main-agent turn. The
-workspace `gog` skill is the maintained deeper reference, but correct basic
-calendar routing does not depend on the local model successfully loading that
-skill.
-
-Google Keep is a genuine integration gap: gog supports it only for Workspace
-service accounts with domain-wide delegation, not this consumer OAuth account.
-Markdown notes are the maintained local alternative.
-
-The OAuth token has Google Tasks scope, but the Tasks API is disabled in Cloud
-project `<google-project-id>`. Enable it here if Google-backed task lists are wanted:
-
-<https://console.cloud.google.com/apis/library/tasks.googleapis.com?project=YOUR_PROJECT_ID>
-
-Markdown list management works without that API.
+Google mail and Calendar use the approved accounts in Connections. The protected
+credential service supplies authenticated provider operations without exposing
+credentials to Jarvis. Calendar operations select the intended current connection
+with connectionId and may select one of that account's calendars with calendarId.
+Known valid IDs can be reused. Current account access determines available reads
+and writes, including personal calendars. Date resolution, guide loading and extra
+readback are useful when needed; they are not mandatory setup flows. Report actual
+provider-confirmed state and inspect uncertain writes before repeating them.
+Account setup and consent stay in Connections. A failed operation does not establish
+a Google-wide outage. Native scheduling remains a separate configured capability;
+a saved local task alone does not establish an active reminder.
 
 Natural-language note and list capture uses the first-party
 `household-capture` workspace skill. See

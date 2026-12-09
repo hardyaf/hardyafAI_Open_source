@@ -405,7 +405,10 @@ export class TaskFlowService {
     const input = { ...object(args) }, previous = await this.snapshot(context), state = structuredClone(previous.handoff ?? this.initial(context));
     if (["task.ask_question", "task.bind_reply"].includes(name)) input.expectedRevision ??= previous.checkpoint?.revision ?? 0;
     if (name === "task.bind_reply" && input.questionArtifactId === undefined) input.questionArtifactId = state.questionArtifactId ?? (state.suspendedQuestionArtifactIds?.length === 1 ? state.suspendedQuestionArtifactIds[0] : null);
-    if (name === "task.context") return { ...previous, revision: previous.checkpoint?.revision ?? 0,
+    if (name === "task.context") return { ...previous,
+      currentTimeUtc: new Date().toISOString(), timeZone: context.timeZone, audience: context.scope.audience,
+      speakerId: context.principal.profileId, focus: context.focus, inputArtifactIds: context.artifactIds, priorOutcomes: context.previousOutcomes,
+      independentSource: context.independentSource, revision: previous.checkpoint?.revision ?? 0,
       domains: (await this.ports.catalog(context)).map(({ id, description, tools }) => ({ id, description, tools })),
       sourcePromptId: context.source.id, mode: context.mode, nativeGoal: context.native,
       policy: "native_goal_and_checkpoint_artifacts_only_no_shadow_task_ledger" };

@@ -40,12 +40,43 @@ internal class WorkspaceRepositorySupport(
     private val thumbnailLoad = Mutex()
     private val thumbnails = LruCache<ArtifactCard, Bitmap>(12)
 
-    init { state.update { it.copy(attachments = media.ui()) } }
+    private val draftPreferences = context.getSharedPreferences("hardy_home_drafts", Context.MODE_PRIVATE)
+    private val drafts = ConversationDrafts(
+        { key -> draftPreferences.getString(key, null) },
+        { key, value -> draftPreferences.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply() },
+    )
+    fun lastConversationId(): String = draftPreferences.getString("selected:${identity.deviceId}", "").orEmpty()
+    fun rememberDraft(conversationId: String, text: String) {
+        if (identity.isEnrolled) drafts.put(identity.deviceId.orEmpty(), conversationId, text)
+    }
+    fun setDraft(text: String) {
+        rememberDraft(state.value.selectedConversationId, text)
+        state.update { it.copy(draft = text, statusNotice = null) }
+    }
+    private var adoptedConversationId: String? = null
+    fun adoptNewConversation(id: String) {
+        synchronized(workspaceLock) {
+        adoptedConversationId = id
+        drafts.adoptNew(identity.deviceId.orEmpty(), id)
+        media.adoptDraft(id)
+        if (state.value.selectedConversationId.isEmpty()) state.update { it.copy(draft = "", attachments = media.ui("")) }
+        }
+    }
+    fun consumeDraft(id: String, text: String) {
+        drafts.consume(identity.deviceId.orEmpty(), id, text)
+        state.update { if (it.selectedConversationId == id) it.copy(draft = drafts.get(identity.deviceId.orEmpty(), id), interactionMode = InteractionMode.Conversation) else it }
+    }
+    fun forgetConversation(id: String) {
+        drafts.put(identity.deviceId.orEmpty(), id, "")
+        media.clearDraft(id)
+    }
+    init { state.update { it.copy(attachments = media.ui(it.selectedConversationId)) } }
 
     fun setMode(mode: InteractionMode) {
-        if (state.value.sending) return
-        if (state.value.currentProfile.role == "child" && mode != InteractionMode.Conversation) return
-        if (mode == InteractionMode.Diagnostic && HouseholdCapability.ViewDiagnostics !in state.value.capabilities) return
+        val current = state.value
+        if (current.sending) return
+        val shared = current.conversations.firstOrNull { it.id == current.selectedConversationId }?.isShared == true
+        if (!HouseholdRules.canUseInteractionMode(mode, current.currentProfile.role, current.capabilities, shared)) return
         state.update { it.copy(interactionMode = mode) }
     }
     fun setTab(tab: WorkspaceTab) {
@@ -140,14 +171,22 @@ internal class WorkspaceRepositorySupport(
             val previousId = state.value.selectedConversationId
             state.update { previous ->
                 val next = update(previous)
+                if (identity.isEnrolled && (reset || next.selectedConversationId != previous.selectedConversationId)) {
+                    if (!(previous.selectedConversationId.isEmpty() && adoptedConversationId == next.selectedConversationId)) drafts.put(identity.deviceId.orEmpty(), previous.selectedConversationId, previous.draft)
+                    draftPreferences.edit().putString("selected:${identity.deviceId}", next.selectedConversationId).apply()
+                }
                 when {
                     reset || next.selectedConversationId != previous.selectedConversationId ->
-                        next.copy(taskWorkspace = TaskWorkspace(), artifacts = emptyList(), focus = null, replyingToQuestionId = null, preview = null)
+                        next.copy(taskWorkspace = TaskWorkspace(), artifacts = emptyList(), focus = null, replyingToQuestionId = null, preview = null,
+                            draft = if (identity.isEnrolled) drafts.get(identity.deviceId.orEmpty(), next.selectedConversationId) else "",
+                            attachments = if (identity.isEnrolled) media.ui(next.selectedConversationId) else emptyList(),
+                            interactionMode = InteractionMode.Conversation)
                     next.connectionMode == ConnectionMode.Error ->
                         next.copy(taskWorkspace = next.taskWorkspace.copy(activity = ConversationActivity.Idle), artifacts = emptyList(), preview = null)
                     else -> next
                 }
             }
+            adoptedConversationId = null
             if (reset || state.value.selectedConversationId != previousId || state.value.connectionMode == ConnectionMode.Error) {
                 workspaceRead++
                 thumbnails.evictAll()
@@ -155,16 +194,22 @@ internal class WorkspaceRepositorySupport(
         }
     }
     fun addAttachment(uri: Uri, mimeType: String?) {
+        val conversationId = state.value.selectedConversationId
+        val device = identity.deviceId
         state.update { it.copy(statusNotice = "Saving attachment…") }
         scope.launch {
-            runCatching { media.add(uri, mimeType) }.onSuccess { state.update { it.copy(attachments = media.ui(), statusNotice = "Attachment ready") } }
+            runCatching { media.add(uri, mimeType, conversationId) { identity.deviceId == device && identity.isEnrolled } }.onSuccess { state.update { if (identity.deviceId == device && it.selectedConversationId == conversationId) it.copy(attachments = media.ui(conversationId), statusNotice = "Attachment ready") else it } }
                 .onFailure { error -> state.update { it.copy(statusNotice = friendlyClientError(error, "Could not add this attachment")) } }
         }
     }
-    fun removeAttachment(id: String) { media.remove(id); state.update { it.copy(attachments = media.ui()) } }
+    fun removeAttachment(id: String) { media.remove(id); state.update { it.copy(attachments = media.ui(state.value.selectedConversationId)) } }
     suspend fun messageMetadata(conversationId: String, ids: Set<String>, override: JSONObject? = null, current: HouseholdUiState = state.value): JSONObject {
-        val selected = state.value.conversations.firstOrNull { it.id == conversationId }
-        val artifactIds = media.upload(ids, conversationId, if (selected?.isShared == true) "household" else "private", transport) { notice -> state.update { it.copy(statusNotice = notice) } }
+        val active = state.value
+        val selected = requireNotNull(active.conversations.firstOrNull { it.id == conversationId })
+        check(selected.canReply && HouseholdRules.canUseInteractionMode(
+            current.interactionMode, active.currentProfile.role, active.capabilities, selected.isShared,
+        ))
+        val artifactIds = media.upload(ids, conversationId, if (selected.isShared) "household" else "private", transport) { notice -> state.update { it.copy(statusNotice = notice) } }
         return JSONObject().put("mode", current.interactionMode.wire).apply {
             if (artifactIds.isNotEmpty()) put("artifactIds", JSONArray(artifactIds))
             current.replyingToQuestionId?.let { put("replyToQuestionId", it) }
@@ -175,10 +220,10 @@ internal class WorkspaceRepositorySupport(
         }
     }
     fun clearAcceptedRemote(conversationId: String, artifactIds: Set<String>) {
-        media.clearAcceptedRemote(conversationId, artifactIds); state.update { it.copy(attachments = media.ui()) }
+        media.clearAcceptedRemote(conversationId, artifactIds); state.update { it.copy(attachments = media.ui(state.value.selectedConversationId)) }
     }
-    fun acceptedAttachmentIds(): Set<String> = media.load().map { it.id }.toSet()
-    fun clearAcceptedAttachments(ids: Set<String>) { media.clear(ids); state.update { it.copy(attachments = media.ui(), focus = null) } }
+    fun acceptedAttachmentIds(): Set<String> = media.load(state.value.selectedConversationId).map { it.id }.toSet()
+    fun clearAcceptedAttachments(ids: Set<String>) { media.clear(ids); state.update { it.copy(attachments = media.ui(state.value.selectedConversationId), focus = null) } }
     fun openContact(id: String) = scope.launch {
         runCatching { library.contact(id) }.onSuccess { detail -> state.update { it.copy(contactDetail = detail) } }
             .onFailure { error -> state.update { it.copy(libraryNotice = friendlyClientError(error, "Could not open this card")) } }
@@ -193,7 +238,7 @@ internal class WorkspaceRepositorySupport(
     fun discuss(focus: ConversationFocus, prompt: String) {
         if (state.value.sending) return
         val selected = state.value.conversations.firstOrNull { it.id == state.value.selectedConversationId }
-        if (selected?.canWrite == false) {
+        if (selected?.canReply == false) {
             state.update { it.copy(libraryNotice = "Open your own conversation before discussing this item") }; return
         }
         val sharedConversation = selected?.isShared == true
@@ -201,6 +246,7 @@ internal class WorkspaceRepositorySupport(
             state.update { it.copy(libraryNotice = "Open a private conversation before discussing a personal item") }
             return
         }
+        rememberDraft(state.value.selectedConversationId, prompt)
         state.update { it.copy(workspaceTab = WorkspaceTab.Chat, focus = focus, draft = prompt, interactionMode = InteractionMode.Task,
             contactDetail = null, wikiPage = null, replyingToQuestionId = null, statusNotice = "${focus.label.ifBlank { "Item" }} selected for this conversation") }
     }
@@ -254,7 +300,9 @@ internal class WorkspaceRepositorySupport(
             directory.listFiles()?.sortedByDescending(File::lastModified)?.forEachIndexed { index, cached ->
                 if (index >= 7 || System.currentTimeMillis() - cached.lastModified() > 30 * 60 * 1000) cached.delete()
             }
-            val suffix = when (mime) { "application/pdf" -> ".pdf"; "text/csv" -> ".csv"; "image/png" -> ".png"; "image/jpeg" -> ".jpg"; "image/webp" -> ".webp"; else -> ".txt" }
+            val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                ?: artifact.filename.substringAfterLast('.', "bin").takeIf { it.matches(Regex("[A-Za-z0-9]{1,12}")) } ?: "bin"
+            val suffix = "." + extension
             val file = File(directory, "view-${UUID.randomUUID()}$suffix").apply { writeBytes(response.bytes) }
             val bitmap = if (mime in rasterArtifactMimeTypes) decodeRaster(response.bytes, maximumEdge = 1600) else null
             val text = if (mime.startsWith("text/") || mime in setOf("application/json", "image/svg+xml")) response.bytes.toString(Charsets.UTF_8).take(200_000) else null
@@ -265,6 +313,7 @@ internal class WorkspaceRepositorySupport(
     fun closePreview() { state.update { it.copy(preview = null) } }
     fun clearPrivateState() {
         synchronized(workspaceLock) { thumbnails.evictAll() }
+        draftPreferences.edit().clear().commit()
         media.clear(); File(context.cacheDir, "shared").listFiles()?.forEach(File::delete)
         File(context.cacheDir, "capture").listFiles()?.forEach(File::delete)
         state.update { it.copy(contacts = emptyList(), contactDetail = null, listEntries = emptyList(), wikiCards = emptyList(), wikiPage = null,

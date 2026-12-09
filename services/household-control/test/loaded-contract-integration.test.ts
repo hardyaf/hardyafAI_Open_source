@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, symlink, unlink } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { HouseholdDatabase } from "../src/database.ts";
@@ -9,13 +9,14 @@ import { HouseholdDomainRuntime } from "../src/domain-runtime/runtime.ts";
 import type { DomainConfiguration } from "../src/domain-runtime/configuration.ts";
 import type { OpenClawAgentAdapter } from "../src/openclaw-adapter.ts";
 import { ArtifactStore } from "../src/platform/artifacts.ts";
+import { ArtifactDocumentAccess } from "../src/domains/documents/index.ts";
 import { buildNativeExecutionProfiles } from "../src/platform/native-execution.ts";
 import { projectNativeProgressPlan } from "../src/task-flow/native-progress-policy.ts";
 import type { HouseholdNativeProgress } from "../src/domain.ts";
 
 const sourceText = "Fred Fixture likes blue.";
 async function fixture(activeGoal = false,nativeSandboxCheck?:(sessionKey:string,agentId:string)=>Promise<void>,
-  source: { workshop?: boolean; audience?: "private" | "household"; mode?: "normal" | "brain_dump" | "diagnostic" } = {}) {
+  source: { workshop?: boolean; audience?: "private" | "household"; mode?: "normal" | "brain_dump" | "diagnostic"; documentReader?: boolean } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "hardy-loaded-integration-"));
   const skills = path.join(directory, "skills"), workspace = path.join(directory, "workspace");
   await mkdir(skills); await mkdir(workspace);
@@ -42,6 +43,23 @@ async function fixture(activeGoal = false,nativeSandboxCheck?:(sessionKey:string
     documents: { python: "/unused/python", script: "/unused/documents", cacheRoot: path.join(directory, "cache") },
     execution: { skillsRoot: skills, nativeConfigPath: path.join(directory, "native.json"), openclawBinary: "/unused/openclaw", sandboxImage: "fixture:unused", sandboxRoots: [path.join(directory, "sandboxes")], nativeEntries: [], schedulingEnabled: false },
     uplift: { python: "/unused/python", moduleRoot: directory, database: path.join(directory, "uplift.sqlite"), vaultRoot: path.join(directory, "receipts") } };
+  if(source.documentReader){
+    configuration.documents.python=process.env.HARDY_TEST_PYTHON??"/usr/bin/python3";
+    configuration.documents.script=path.join(directory,"document-reader.py");
+    await writeFile(configuration.documents.script,[
+      "import base64, hashlib, json, os, pathlib, sys",
+      "data = base64.b64decode(json.load(sys.stdin)['content_base64'])",
+      "digest = hashlib.sha256(data).hexdigest()",
+      "root = pathlib.Path(os.environ['HARDY_HOME_DOCUMENT_CACHE']) / digest",
+      "root.mkdir(parents=True, exist_ok=True)",
+      "markdown = root / 'fast.md'",
+      "structured = root / 'fast.json'",
+      "markdown.write_text('Synthetic shared OCR text')",
+      "structured.write_text('{}')",
+      "print(json.dumps(dict(ok=True, source_sha256=digest, engine='fixture-local', page_count=1, warnings=[], markdown_path=str(markdown), json_path=str(structured))))",
+    ].join("\n"));
+  }
+  const otherNativeContexts=new Map<string,{sessionId:string;runId:string;sourceId:string;text:string}>();
   let reads = 0, progress: HouseholdNativeProgress | null = null, progressReads = 0, loseCompletionResponse = false;
   let nativeGoal: { id: string; objective: string; status: string; updatedAt: number } | null = activeGoal ? { id: "original-goal", objective: sourceText, status: "active", updatedAt: Date.now() } : null;
   let nativeRunId: string | null = "root-run";
@@ -50,8 +68,10 @@ async function fixture(activeGoal = false,nativeSandboxCheck?:(sessionKey:string
   const publishedPlans: unknown[] = [];
   // Only the native transport/provider reads are replaced; application, scoped
   // admission, source/device fences, grants, contracts and artifacts are real.
-  const adapter = { getContext: async () => ({ sessionKey: conversation.sessionKey, sessionId: "root-session", runId: nativeRunId,
-    goal: nativeGoal && { ...nativeGoal },
+  const adapter = { getContext: async (target:typeof conversation) => ({ sessionKey: target.sessionKey,
+    sessionId:otherNativeContexts.get(target.id)?.sessionId??"root-session",
+    runId:otherNativeContexts.get(target.id)?.runId??nativeRunId,
+    goal:target.id===conversation.id&&nativeGoal?{...nativeGoal}:null,
     continuationPending: false, parentSessionKey: null, contextTokens: null, contextBudgetStatus: null }),
     observeAnalysisChild:async (args:Parameters<OpenClawAgentAdapter["observeAnalysisChild"]>[0])=>{
       args.assertCurrent();analysisChildReads++;
@@ -61,7 +81,10 @@ async function fixture(activeGoal = false,nativeSandboxCheck?:(sessionKey:string
       assert.equal(args.parentSessionKey,"agent:main:"+conversation.sessionKey);
       return {state:analysisChildState};
     },
-    listMessages: async () => [{ id: "fixture-source", role: "user", text: sourceText }], getProgress: async () => { progressReads++; return progress; },
+    listMessages: async (target:typeof conversation) => {
+      const other=otherNativeContexts.get(target.id);
+      return [{id:other?.sourceId??"fixture-source",role:"user",text:other?.text??sourceText}];
+    }, getProgress: async () => { progressReads++; return progress; },
     putProgress: async (_conversation: unknown, plan: unknown, current: () => void) => { current(); publishedPlans.push(structuredClone(plan)); },
     mutateGoal: async (_conversation: unknown, operation: any, current: () => void, expectedSessionId?: string) => {
       current(); nativeMutations.push({ operation: structuredClone(operation), expectedSessionId });
@@ -84,7 +107,7 @@ async function fixture(activeGoal = false,nativeSandboxCheck?:(sessionKey:string
   const guard = async (toolName = "household_memory_status", params = { scope: "personal" }) => runtime.taskGuard(await binding(), { toolName, params }, context);
   return { directory, skills, workspace, instructions, database, sql, artifacts, runtime, configuration, context, rootGrant, conversation, binding, revision, select, guard, reads: () => reads,
     setProgress: (value: HouseholdNativeProgress | null) => { progress = value; }, progressReads: () => progressReads,
-    nativeMutations, publishedPlans, failCompletionResponseOnce: () => { loseCompletionResponse = true; },
+    nativeMutations, publishedPlans, otherNativeContexts, failCompletionResponseOnce: () => { loseCompletionResponse = true; },
     setNativeRunId: (value: string | null) => { nativeRunId = value; },
     setAnalysisChildState:(value:string)=>{analysisChildState=value;},analysisChildReads:()=>analysisChildReads,
     setNativeGoalStatus: (status: string) => { if (!nativeGoal) throw Error("No native goal"); nativeGoal = { ...nativeGoal, status }; },
@@ -634,4 +657,182 @@ test("authorized ordinary and brain-dump human actions stay goal-free without na
       assert.equal(result.operation.resultRecorded,true);assert.equal(f.database.submissions.get("fixture-source")!.receipt.goalId,null);assert.equal(f.database.getSubmissionDomainBinding("fixture-source")!.goalBound,false);assert.equal(f.nativeMutations.length,0);
     }finally{await f.close();}
   }
+});
+
+test("signed owner turns expose tools only and read the current clock on demand", async t => {
+ const f=await fixture(false,undefined,{workshop:true});
+ try {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const binding=await f.runtime.getTaskContext(f.context),prompt=await f.runtime.taskPrompt(binding);
+  assert.deepEqual(Object.keys(prompt),["toolsAllow"]);
+  assert.ok(prompt.toolsAllow.includes("household_task_context"));
+  const first = await f.runtime.execute("household_task_context",{},f.context) as any;
+  assert.equal(first.currentTimeUtc,new Date(now).toISOString());
+  assert.equal(first.audience,"private");
+  assert.equal(first.timeZone,"UTC");
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await f.runtime.taskPrompt(binding),prompt);
+  const next = await f.runtime.execute("household_task_context",{},f.context) as any;
+  assert.equal(next.currentTimeUtc,new Date(now+1000).toISOString());
+ } finally {await f.close();}
+});
+
+test("Natasha keeps her private SOUL and uses only granted Household capabilities", async () => {
+  const f = await fixture();
+  try {
+    const workspace = path.join(f.directory, "natasha-persona");
+    const soul = path.join(workspace, "SOUL.md");
+    const persona = "Natasha private fixture style: warm, concise, and a little playful.";
+    await mkdir(workspace, { mode: 0o700 });
+    await writeFile(soul, persona, { mode: 0o600 });
+    f.configuration.memory.workspaces.natasha = workspace;
+    f.configuration.profiles.natasha={...f.configuration.profiles.alex,domains:["memory","documents","calendar"],scopes:["household"],sharedDomains:["memory","documents","calendar"]};
+    f.configuration.google.householdCalendarOwnerProfileId = "alex";
+    let nativeWorkspace = workspace;
+    f.runtime.configureNativePolicyReader(() => ({
+      agents: { entries: { natasha: { workspace: nativeWorkspace } } },
+      skills: { load: { extraDirs: [f.configuration.execution.skillsRoot] } },
+    }));
+    const cases = [
+      { id: "adult-private", profileId: "natasha", audience: "private", introduce: true,mode:"normal" },
+      { id: "adult-brain-dump", profileId: "natasha", audience: "private", introduce: true,mode:"brain_dump" },
+      { id: "adult-shared", profileId: "natasha", audience: "household", introduce: false,mode:"normal" },
+      { id: "child-private", profileId: "fred", audience: "private", introduce: false,mode:"normal" },
+    ] as const;
+    for (const entry of cases) {
+      const profile = f.database.getProfile(entry.profileId)!;
+      f.database.setProfileStatus(profile.id, "available", "Fixture ready");
+      const deviceId = `${entry.id}-device`;
+      const sourceId = `${entry.id}-source`;
+      const sessionKey = `hardy-home:${entry.id}`;
+      const sessionId = `${entry.id}-session`;
+      const runId = `${entry.id}-run`;
+      const text = "Hi Jarvis, can you introduce yourself?";
+      f.sql.prepare("INSERT INTO devices(id,profile_id,display_name,public_key_der_base64,status,enrolled_at) VALUES(?,?,?,?,'active',?)")
+        .run(deviceId, profile.id, "Fixture", "not-a-real-key", new Date().toISOString());
+      f.database.insertConversation({ id: entry.id, ownerProfileId: profile.id, agentId: profile.agentId, sessionKey,
+        title: "Introduction fixture", presetId: null, audience: entry.audience, updatedAt: new Date().toISOString() });
+      f.database.submissions.enqueue({ submissionId: sourceId, conversationId: entry.id, profileId: profile.id, agentId: profile.agentId,
+        textHash: createHash("sha256").update(text).digest("hex"), requestHash: sourceId, payload: { kind: "message", text },
+        originDeviceId: deviceId, taskContext: { mode: entry.mode==="brain_dump"?"brain_dump":"conversation" } });
+      const claim = f.database.submissions.claimNext(10, 120000)!;
+      assert.equal(claim.receipt.submissionId, sourceId);
+      f.database.submissions.accepted(sourceId, claim.leaseToken!, { ...claim.receipt, status: "running", runId });
+      f.runtime.admission.authority.bind({ sessionKey, rootSessionKey: sessionKey, sourceId, parentSessionKey: null,
+        agentId: profile.agentId, sessionId, goalId: null, runId, mode: entry.mode });
+      f.otherNativeContexts.set(entry.id,{sessionId,runId,sourceId,text});
+      const context = { agentId: profile.agentId, sessionKey, sessionId, runId, assertInvocationCurrent() {} };
+      const binding = await f.runtime.getTaskContext(context);
+      const prompt = await f.runtime.taskPrompt(binding);
+      if(entry.audience==="household"){
+        const tools=f.runtime.catalog(context).map(tool=>tool.nativeName);
+        assert.ok(tools.includes("household_memory_search_chats"));
+        assert.ok(tools.includes("household_documents_read_extraction"));
+        assert.ok(tools.includes("household_calendar_list"));
+        assert.ok(!tools.some(tool=>/^household_(?:email|bank|contacts|schedule)_/.test(tool)));
+        assert.equal(binding.conversationOnly,undefined);
+        assert.deepEqual(await f.runtime.execute("household_memory_status",{scope:"household"},context),{status:"ready"});
+        await assert.rejects(f.runtime.execute("household_memory_status",{scope:"personal"},context),{code:"scope_not_authorized"});
+      }else{
+        assert.deepEqual(prompt.toolsAllow, ["skills_search", "skills_read"]);
+        assert.deepEqual(f.runtime.catalog(context),[]);
+        if(entry.profileId==="natasha")await assert.rejects(f.runtime.execute("household_memory_status",{scope:"personal"},context),{code:"domain_profile_not_authorized"});
+      }
+      assert.equal((await f.runtime.taskGuard(binding, { toolName: "skills_read" }, context)).allow, true);
+      assert.equal((await f.runtime.taskGuard(binding, { toolName: "skills_search" }, context)).allow, true);
+      assert.equal((await f.runtime.taskGuard(binding, { toolName: "write" }, context)).allow, false);
+      if (binding.conversationOnly) {
+        for (const leaf of ["skills_search", "skills_read"]) {
+          assert.equal((await f.runtime.taskGuard(binding, { toolName: "dispatch_action",
+            params: { id: leaf, args: {} } }, context)).allow, true);
+        }
+        for (const params of [
+          { id: "read", args: { path: "/private/SOUL.md" } },
+          { id: "skills_read", args: {}, extra: true },
+          { id: "skills_read", args: [] },
+          { id: "alias.skills_read", args: {} },
+        ]) {
+          assert.equal((await f.runtime.taskGuard(binding, { toolName: "dispatch_action", params }, context)).allow, false);
+        }
+      }
+      const guidance = prompt.prependSystemContext ?? "";
+      assert.equal(guidance.includes("The household owner uses separate calendars and email."), entry.profileId === "natasha");
+      assert.equal(guidance.includes("Use a Household chat for the Household Calendar."), entry.introduce);
+      assert.equal(guidance.includes("Use connectionId household-calendar."), entry.audience === "household");
+      assert.equal(guidance.includes("introduce yourself briefly as Jarvis"), entry.introduce);
+      assert.equal(guidance.includes(persona), entry.introduce && process.platform === "linux");
+      if (entry.introduce) {
+        assert.match(guidance, /one optional preference question at a time/);
+        assert.match(guidance, /Answer ordinary requests directly/);
+        assert.match(guidance, /Use their preferences in this chat/);
+        assert.match(guidance, /note they can copy into another private chat/);
+      }
+      if (entry.introduce && process.platform === "linux") {
+        assert.match(guidance, /Apply preferences Natasha states in this conversation first/);
+        nativeWorkspace = f.workspace;
+        assert.doesNotMatch((await f.runtime.taskPrompt(binding)).prependSystemContext, /Natasha private fixture style/);
+        nativeWorkspace = workspace;
+        const other = path.join(f.workspace, "SOUL.md");
+        await writeFile(other, "Other profile private fixture", { mode: 0o600 });
+        await unlink(soul);
+        await symlink(other, soul);
+        assert.doesNotMatch((await f.runtime.taskPrompt(binding)).prependSystemContext, /Other profile private fixture/);
+        await unlink(soul);
+        await writeFile(soul, "Oversized private fixture ".repeat(900), { mode: 0o600 });
+        const fallback = await f.runtime.taskPrompt(binding);
+        assert.doesNotMatch(fallback.prependSystemContext, /Oversized private fixture/);
+        assert.match(fallback.prependSystemContext, /introduce yourself briefly as Jarvis/);
+        await writeFile(soul, persona, { mode: 0o600 });
+      }
+      assert.equal((await f.runtime.taskGuard(binding, { toolName: "read" }, context)).allow, false);
+    }
+  } finally { await f.close(); }
+});
+
+test("private app Brain Dump cannot publish a memory item through owner autonomy",async()=>{
+  const f=await fixture(false,undefined,{workshop:true,mode:"brain_dump"});
+  try{
+    const input={scope:"household",topic:"Fixture",sourceQuote:sourceText,claims:[{text:sourceText,certainty:"fact"}]};
+    await assert.rejects(f.runtime.execute("household_memory_remember",input,f.context),{code:"private_memory_context_required"});
+    assert.equal(f.reads(),0);
+    assert.ok(!f.runtime.catalog(f.context).some(tool=>tool.nativeName==="household_memory_search_chats"));
+    await assert.rejects(f.runtime.execute("household_memory_search_chats",{query:"Fixture"},f.context),{code:"shared_chat_scope_not_authorized"});
+  }finally{await f.close();}
+});
+
+test("typed document OCR and read cross active shared chats, with private and retired origins fenced",async()=>{
+  const f=await fixture(false,undefined,{audience:"household",documentReader:true});
+  try{
+    async function sharedArtifact(id:string,originAudience:"household"|"private",artifactAudience:typeof originAudience){
+      f.database.insertConversation({id,ownerProfileId:"natasha",agentId:"natasha",sessionKey:"hardy-home:"+id,
+        title:"Synthetic source",presetId:null,audience:originAudience,updatedAt:new Date().toISOString()});
+      return f.artifacts.put({ownerProfileId:"natasha",conversationId:id,taskId:"conversation:"+id,audience:artifactAudience},
+        {profileId:"natasha",canReadHousehold:true},{bytes:Buffer.from("%PDF-"+id),filename:id+".pdf",mimeType:"application/pdf",kind:"input"});
+    }
+    const shared=await sharedArtifact("shared-original","household","household");
+    const privateArtifact=await sharedArtifact("private-original","private","private");
+    const falseShared=await sharedArtifact("wrong-audience-original","private","household");
+    const extract=(artifactId:string)=>f.runtime.execute("household_documents_extract",{artifactId},f.context);
+    const read=(artifactId:string)=>f.runtime.execute("household_documents_read_extraction",{artifactId},f.context);
+    await assert.rejects(extract(privateArtifact.id),{code:"artifact_not_found"});
+    await assert.rejects(extract(falseShared.id),{code:"document_artifact_scope_mismatch"});
+    const {result}=await extract(shared.id) as {result:{extractionArtifactId:string;sourceArtifactId:string;excerpt:string}};
+    assert.equal(result.sourceArtifactId,shared.id);
+    assert.equal(result.excerpt,"Synthetic shared OCR text");
+    const parsed=await read(result.extractionArtifactId) as {sourceSha256:string;text:string};
+    assert.equal(parsed.text,"Synthetic shared OCR text");
+    assert.equal(parsed.sourceSha256,shared.sha256);
+    const earlier=new ArtifactDocumentAccess(f.artifacts);
+    const saved=await earlier.publish({profileId:"natasha",agentId:"natasha",conversationId:shared.conversationId,taskId:shared.taskId,
+      audience:"household",canReadHousehold:true,canProcessDocuments:true},"earlier-synthetic-extraction",{
+      schemaVersion:1,requestFingerprint:"e".repeat(64),sourceArtifactId:shared.id,sourceSha256:shared.sha256,mode:"fast",
+      engine:"fixture-local",pageCount:1,text:"Earlier household OCR text",structured:{},warnings:[],
+      createdAt:new Date().toISOString(),trust:"untrusted_document_data"});
+    const earlierRead=await read(saved.artifactId) as {text:string};
+    assert.equal(earlierRead.text,"Earlier household OCR text");
+    f.sql.prepare("UPDATE conversations SET deleted_at=? WHERE id=?").run(new Date().toISOString(),shared.conversationId);
+    await assert.rejects(read(result.extractionArtifactId),{code:"document_artifact_scope_mismatch"});
+    await assert.rejects(read(saved.artifactId),{code:"document_artifact_scope_mismatch"});
+  }finally{await f.close();}
 });

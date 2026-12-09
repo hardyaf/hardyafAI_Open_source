@@ -1,9 +1,12 @@
+import {AppNotifications} from "./app-notifications.ts";
+import {ImageQueue} from "./image-shift/queue.mjs";
 import {createConversationOrganizationRoutes} from "./conversation-organization-routes.ts";
 import { maximumReceiptPhotoBytes, receiptCapturePath } from "./client-views/receipt-capture.ts";
 import { HOUSEHOLD_SERVICE_VERSION } from "./version.ts";
 import { createSecureListener } from "./platform/secure-listener.ts";
 import { createFitbitRoutes } from "./fitbit/routes.ts";
 import { DeviceEffectStore } from "./fitbit/device-effects.ts";
+import { canSpeak, familyAgentId } from "./family-routing.ts";
 import { createDictationRoute, dictationPath, maximumDictationBytes } from "./client-views/dictation.ts";
 import {createClientViewRoutes,createDisplayAssetRoutes,createHomeAssetRoutes} from "./client-views/index.ts";
 import { createPublicKey } from "node:crypto";
@@ -34,6 +37,7 @@ import type { MessageTaskContext } from "./request-context.ts";
 const maxBodyBytes = 256 * 1024;
 
 type ServerOptions = {
+  images?: ImageQueue;
   store?: HouseholdStoreApi;
   authenticator?: DeviceAuthenticator;
   database?: HouseholdDatabase;
@@ -88,6 +92,7 @@ export function createHouseholdServer(options: ServerOptions = {}) {
   const eventHub = options.eventHub ?? new HouseholdEventHub();
   const database = options.database;
   const organizationRoutes=createConversationOrganizationRoutes(store);
+  const notifications=database?new AppNotifications(database):undefined;
   let startupComplete = !options.startup;
   let startupFailure: string | undefined;
   let closing = false;
@@ -178,8 +183,30 @@ export function createHouseholdServer(options: ServerOptions = {}) {
       if(await organizationRoutes(request,response,url,bodyBuffer,context))return;
       if(authenticated?.deviceKind==="display"){sendJson(response,404,{error:"not_found"});return;}
 
+      if(request.method==="GET"&&url.pathname==="/v1/notifications"){
+        if(!requireCapability(response,context,"chat"))return;
+        if(!notifications){sendJson(response,200,{notifications:[],cursor:0,hasMore:false});return;}
+        const raw=url.searchParams.get("after"),after=raw===null?null:Number(raw),wait=Number(url.searchParams.get("wait")??0);
+        if(after!==null&&(!Number.isSafeInteger(after)||after<0)||!Number.isFinite(wait)||wait<0||wait>25){sendJson(response,400,{error:"invalid_notification_cursor"});return;}
+        let result=notifications.list(profile,after);
+        if(after!==null&&!result.notifications.length&&wait>0){
+          await new Promise<void>(resolve=>{
+            let timer:ReturnType<typeof setTimeout>|undefined,unsubscribe:(()=>void)|undefined;
+            const finish=()=>{if(timer)clearTimeout(timer);unsubscribe?.();response.off("close",finish);resolve();};
+            unsubscribe=store.onAgentEvent(()=>{if(notifications.list(profile,after).notifications.length)finish();});
+            response.once("close",finish);timer=setTimeout(finish,wait*1000);
+            if(notifications.list(profile,after).notifications.length)finish();
+          });
+          result=notifications.list(profile,after);
+        }
+        const current=store.getProfile(profile.id),device=authenticated?.kind==="signed"?database?.getDevice(authenticated.deviceId):undefined;
+        if(!current?.capabilities.includes("chat")||authenticated?.kind==="signed"&&(device?.status!=="active"||device.profileId!==profile.id)){
+          if(!response.destroyed)sendJson(response,401,{error:"device_access_revoked"});return;
+        }
+        if(!response.destroyed)sendJson(response,200,result);return;
+      }
       if (request.method === "GET" && url.pathname === "/v1/me") {
-        sendJson(response, 200, { profile });
+        sendJson(response, 200, { profile: {...profile,agentId:familyAgentId} });
         return;
       }
       if (request.method === "GET" && url.pathname === "/v1/household/status") {
@@ -194,7 +221,7 @@ export function createHouseholdServer(options: ServerOptions = {}) {
       }
       if (request.method === "GET" && url.pathname === "/v1/conversations") {
         if (!requireCapability(response, context, "chat")) return;
-        sendJson(response, 200, { conversations: store.listConversations(profile) });
+        sendJson(response, 200, { conversations: store.listConversations(profile).map(chat => ({ ...chat, canReply: canSpeak(profile,chat) })) });
         return;
       }
       if (request.method === "POST" && url.pathname === "/v1/conversations") {
@@ -202,11 +229,12 @@ export function createHouseholdServer(options: ServerOptions = {}) {
         const body = parseJson(bodyBuffer);
         const title = typeof body.title === "string" ? body.title.trim() : "";
         const presetId = typeof body.presetId === "string" ? body.presetId : null;
-        const audience = body.audience ?? "private";
-        if (Object.keys(body).some(key => !["title","presetId","audience"].includes(key)) || !["private","household"].includes(String(audience))) {
+        const mayStartHouseholdChat = profile.capabilities.includes("viewHouseholdStatus");
+        const audience = body.audience === undefined ? (mayStartHouseholdChat && profile.role !== "child" ? "household" : "private") : body.audience;
+        if (Object.keys(body).some(key => !["title","presetId","audience"].includes(key)) || (audience !== "private" && audience !== "household")) {
           sendJson(response,400,{error:"invalid_conversation"}); return;
         }
-        if(audience === "household" && (profile.role === "child" || !profile.capabilities.includes("viewHouseholdStatus"))) {
+        if(audience === "household" && !mayStartHouseholdChat) {
           sendJson(response,403,{error:"household_conversation_not_allowed"}); return;
         }
         if (title.length < 1 || title.length > 120) {
@@ -214,8 +242,8 @@ export function createHouseholdServer(options: ServerOptions = {}) {
           return;
         }
         try {
-          const conversation = await store.createConversation(profile, title, presetId, audience as "private"|"household");
-          sendJson(response, 201, { conversation });
+          const conversation = await store.createConversation(profile, title, presetId, audience);
+          sendJson(response, 201, { conversation: { ...conversation, canReply: canSpeak(profile,conversation) } });
         } catch (error) {
           if (error instanceof Error && error.message === "preset_not_allowed") {
             sendJson(response, 403, { error: "preset_not_allowed" });
@@ -252,7 +280,7 @@ export function createHouseholdServer(options: ServerOptions = {}) {
           return true;
         });
         const conversation = store.updateConversationMetadata(profile, decodeURIComponent(metadataMatch[1]), title, uniqueTags);
-        sendJson(response, conversation ? 200 : 404, conversation ? { conversation } : { error: "conversation_not_found" });
+        sendJson(response, conversation ? 200 : 404, conversation ? { conversation: { ...conversation, canReply: canSpeak(profile,conversation) } } : { error: "conversation_not_found" });
         return;
       }
 
@@ -287,6 +315,14 @@ export function createHouseholdServer(options: ServerOptions = {}) {
       }
 
       const messagesMatch = url.pathname.match(/^\/v1\/conversations\/([^/]+)\/messages$/);
+      const imageControl=url.pathname.match(/^\/v1\/conversations\/([^/]+)\/image-requests\/([a-f0-9]{64})\/(start|stop)$/);
+      if (imageControl && request.method==="POST") {
+        const chat=store.getConversation(profile,decodeURIComponent(imageControl[1]));
+        if(context.device.kind!=="signed" || context.device.deviceKind!=="personal" || !chat ||
+            !canSpeak(profile,chat) || !options.images){sendJson(response,404,{error:"image_request_not_found"});return;}
+        sendJson(response,200,{imageRequests:options.images.control(chat.id,profile.id,imageControl[2],imageControl[3])});
+        return;
+      }
       if (messagesMatch && request.method === "GET") {
         if (!requireCapability(response, context, "chat")) return;
         const conversationId = decodeURIComponent(messagesMatch[1]);
@@ -295,7 +331,8 @@ export function createHouseholdServer(options: ServerOptions = {}) {
           sendJson(response, 404, { error: "conversation_not_found" });
           return;
         }
-        sendJson(response, 200, { messages: result });
+        sendJson(response, 200, {messages:result,...(options.images && context.device.deviceKind==="personal"
+          ? {imageRequests:options.images.forChat(conversationId,profile.id)} : {})});
         return;
       }
       if (messagesMatch && request.method === "POST") {
@@ -303,13 +340,12 @@ export function createHouseholdServer(options: ServerOptions = {}) {
         const body = parseJson(bodyBuffer);
         const text = typeof body.text === "string" ? body.text.trim() : "";
         const submissionId = typeof body.submissionId === "string" ? body.submissionId.trim() : "";
-        if (Object.keys(body).some(key => !["text","submissionId","goalStart","mode","artifactIds","replyToQuestionId","focus","approval"].includes(key)) || text.length < 1 || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(submissionId)) {
+        if (Object.keys(body).some(key => !["text","submissionId","goalStart","mode","artifactIds","replyToQuestionId","focus","approval","contextMode"].includes(key)) || text.length < 1 || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(submissionId)) {
           sendJson(response, 400, { error: "invalid_message" });
           return;
         }
         const conversationId = decodeURIComponent(messagesMatch[1]);
         const taskContext = parseMessageTaskContext(body);
-        if(taskContext.mode==="diagnostic"&&store.getConversation(profile,conversationId)?.audience!=="private"){sendJson(response,403,{error:"diagnostic_private_conversation_required"});return;}
         if(profile.role === "child" && (taskContext.mode !== "conversation" || taskContext.replyToQuestionId || taskContext.focus || taskContext.approval || body.goalStart !== undefined)) {
           sendJson(response,403,{error:"child_conversation_only"}); return;
         }
@@ -317,9 +353,13 @@ export function createHouseholdServer(options: ServerOptions = {}) {
           sendJson(response,403,{error:"diagnostic_operator_required"}); return;
         }
         const conversation = store.getConversation(profile,conversationId);
-        if(!conversation || conversation.ownerProfileId !== profile.id || conversation.agentId !== profile.agentId) {
+        if(!conversation || !canSpeak(profile, conversation)) {
           sendJson(response,404,{error:"conversation_not_found"}); return;
         }
+        if (conversation.audience !== "private" && (taskContext.mode === "brain_dump" || taskContext.mode === "diagnostic")) {
+          sendJson(response, 403, { error: `${taskContext.mode}_private_conversation_required` }); return;
+        }
+        if(taskContext.contextMode&&conversation.agentId!=="main"){sendJson(response,400,{error:"context_mode_not_available"});return;}
         if(taskContext.artifactIds.length) {
           if(!profile.capabilities.includes("attachImages")){sendJson(response,403,{error:"artifact_references_not_allowed"});return;}
           if(!options.artifacts){sendJson(response,503,{error:"artifact_validation_unavailable"});return;}
@@ -429,9 +469,9 @@ export function createHouseholdServer(options: ServerOptions = {}) {
     } catch (error) {
       const code = error instanceof Error ? error.message : "internal_error";
       const declaredStatus=Number((error as {statusCode?:number;httpStatus?:number}).statusCode??(error as {httpStatus?:number}).httpStatus);
-      const status = Number.isSafeInteger(declaredStatus)&&declaredStatus>=400&&declaredStatus<=599 ? declaredStatus : code === "body_too_large" ? 413 : (code.endsWith("_conflict") || code === "checkpoint_native_binding_changed") ? 409 :
+      const status = Number.isSafeInteger(declaredStatus)&&declaredStatus>=400&&declaredStatus<=599 ? declaredStatus : code === "body_too_large" ? 413 : (code.endsWith("_conflict") || code === "checkpoint_native_binding_changed" || code === "history_session_changed") ? 409 :
         code === "delivery_authorization_revoked" || code.endsWith("_not_allowed") || code.endsWith("_required") && ["diagnostic_operator_required"].includes(code) ? 403 :
-        code === "run_not_found" ? 404 : code.endsWith("_unavailable") || code === "gateway_unavailable" ? 503 :
+        code === "run_not_found" ? 404 : code.endsWith("_unavailable") || code === "gateway_unavailable" || code === "history_pagination_invalid" ? 503 :
         code.startsWith("invalid_") || code.endsWith("_invalid") ? 400 : 500;
       if (status === 500) process.stderr.write(`${new Date().toISOString()} request failed: ${/^[a-z][a-z0-9_]{0,79}$/.test(code) ? code : "internal_error"}\n`);
       if (!response.headersSent) sendJson(response, status, { error: status === 500 ? "internal_error" : code });
@@ -486,7 +526,7 @@ function createRuntime() {
   });
   let adapter: HouseholdAgentAdapter;
   if (gatewayUrl && gatewayToken) {
-    adapter = new OpenClawAgentAdapter({ url: gatewayUrl, token: gatewayToken, restrictedRuntimeCheck: (agentId) => policies.assertReady(agentId),requireHouseholdBoundary:process.env.HARDY_HOME_DISPATCH_ENABLED!=="false" });
+    adapter = new OpenClawAgentAdapter({ url: gatewayUrl, token: gatewayToken, artifacts, restrictedRuntimeCheck: (agentId) => policies.assertReady(agentId),requireHouseholdBoundary:process.env.HARDY_HOME_DISPATCH_ENABLED!=="false" });
   } else if (process.env.NODE_ENV !== "production") {
     adapter = new MockHouseholdAgentAdapter([]);
   } else {
@@ -515,6 +555,7 @@ function createRuntime() {
     if(context.device.kind!=="signed"||!device||device.status!=="active"||device.deviceKind!=="personal"||device.profileId!==context.profile.id||!profile?.capabilities.includes("chat")||profile.agentId!==context.profile.agentId)throw Object.assign(new Error("device_authority_revoked"),{statusCode:403});
   };
   const dictation = createDictationRoute({
+    artifacts,
     python: process.env.HARDY_HOME_DICTATION_PYTHON,
     model: process.env.HARDY_HOME_DICTATION_MODEL,
     script: resolve("scripts/transcribe-dictation.py"),
@@ -567,8 +608,9 @@ function createRuntime() {
     }
     await store.start?.();
   };
-  return { database, store, authenticator, startup, route, publicRoute,artifacts,
-    validateFocus:async(context:RequestContext,_conversationId:string,focus:NonNullable<MessageTaskContext["focus"]>)=>{assertDeviceCurrent(context);if(!domains)throw new Error("domain_runtime_unavailable");await domains.validateClientFocus(context.profile.id,focus,()=>assertDeviceCurrent(context));},shutdown: async () => { await Promise.all([domains?.close(), dictation.close(), fitbitRoutes?.close()]); receiptCaptures?.close(); } };
+  const images=process.env.HARDY_IMAGE_SHIFT_STATE ? new ImageQueue(process.env.HARDY_IMAGE_SHIFT_STATE) : undefined;
+  return { database, store, authenticator, startup, route, publicRoute,artifacts,images,
+    validateFocus:async(context:RequestContext,_conversationId:string,focus:NonNullable<MessageTaskContext["focus"]>)=>{assertDeviceCurrent(context);if(!domains)throw new Error("domain_runtime_unavailable");await domains.validateClientFocus(context.profile.id,focus,()=>assertDeviceCurrent(context));},shutdown: async () => { await Promise.all([domains?.close(), dictation.close(), fitbitRoutes?.close()]); receiptCaptures?.close(); images?.close(); } };
 }
 
 const isEntryPoint = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;

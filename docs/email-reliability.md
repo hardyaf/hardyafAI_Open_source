@@ -1,0 +1,15 @@
+# Compact email reads and reliable conversation history
+
+Household control 0.16.1 and Android 0.7.1-alpha/code 16 combine these repairs with the prepared 0.16.0 client parity changes. Current activation/installation status belongs to current-status. The HTTP contract remains 0.9.1.
+
+Ordinary connected Gmail reads return From/Sender/To/Cc/Bcc/Subject/Date/Reply-To/Message-ID headers. `headerMode: "all"` preserves access to the complete original headers, including delivery/authentication fields. Body delivery, optional Unicode windows, full bodies and attachments remain available. The full source metadata still participates in scope-bound versioning internally; changing header views does not invalidate the body window, and changed original metadata does. No account scope or authorization changes. Header choice remains the model's decision and is not another approval flow.
+
+The native history adapter follows offset pages without adding a sessionId selector that the installed protocol rejects. It detects a changed session identity and overlapping stable message IDs. Existing conversations/transcripts are retained. Android treats a history read failure as a conversation-level error, keeps navigation available and clears the notice after a successful read. Browser navigation remains usable through history failure/retry. No second history store is introduced.
+
+The separately pinned native recovery overlay makes compaction inherit the existing explicitly unlimited run setting when there is no explicit compaction deadline. It removes the hidden three-minute cutoff in that case. Caller cancellation, Stop, explicit finite compaction deadlines and all transcript-writer identity/ownership checks remain. The overlay changes one exact module on the existing 2026.9.8 runtime; original V5, workshop and autonomy overlays remain exact. No stock installation, generation cap or inference-parallelism change is included.
+
+The live audit found child writer-claim errors during recovery. Removing the inherited deadline addresses the observed timeout path; it does not justify bypassing writer ownership or claiming every independent ownership race is solved. Acceptance must distinguish direct timeout/cancellation checks from complete real-model batch behavior.
+
+An optional skill helper reconciles an existing Markdown batch's saved classifications with its derived done/pending files. It uses existing workspace files, changes no classification or mailbox data, and creates no new task/queue authority. The guidance and helper are optional. Private agent-authored skill forks and live batch files are not overwritten by the software release.
+
+Reuse remains with native execution/continuation/cancellation, canonical household metadata/submissions, protected Connections/vault, native transcripts, existing ArtifactStore and device-local caches. Production data, Google grants, Qwen weights/high reasoning, selectable16K/64K/128K and serial Ollama1/model1 are retained. Activation must refresh the Gateway for the new native tool schema/helper code; software preparation does not stop active work.

@@ -14,6 +14,7 @@ import org.json.JSONObject
 internal data class StoredAttachment(
     val id: String, val filename: String, val mimeType: String, val byteLength: Long,
     val artifactId: String? = null, val conversationId: String? = null,
+    val draftConversationId: String = "",
 )
 
 /** Draft-only client cache. The server owns accepted bytes, tasks and effects. */
@@ -24,7 +25,7 @@ internal class ClientAttachmentStore(private val context: Context) {
     private val media = setOf("image/png", "image/jpeg", "image/webp", "application/pdf")
     private val maximumBytes = 25 * 1024 * 1024
 
-    fun load(): List<StoredAttachment> = synchronized(lock) {
+    fun load(draftConversationId: String? = null): List<StoredAttachment> = synchronized(lock) {
         runCatching {
             val values = JSONArray(preferences.getString("media", "[]"))
             (0 until values.length()).mapNotNull { index ->
@@ -33,19 +34,20 @@ internal class ClientAttachmentStore(private val context: Context) {
                 if (!id.matches(Regex("media-[a-f0-9-]{36}")) || !File(directory, id).isFile) null else StoredAttachment(
                     id, value.getString("filename"), value.getString("mimeType"), value.getLong("byteLength"),
                     value.optString("artifactId").takeIf(String::isNotBlank), value.optString("conversationId").takeIf(String::isNotBlank),
+                    value.optString("draftConversationId", value.optString("conversationId")).takeUnless { it == "null" }.orEmpty(),
                 )
             }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).filter { draftConversationId == null || it.draftConversationId == draftConversationId }
     }
     private fun save(values: List<StoredAttachment>) {
         val array = JSONArray()
         values.forEach { value -> array.put(JSONObject().put("id", value.id).put("filename", value.filename).put("mimeType", value.mimeType)
-            .put("byteLength", value.byteLength).put("artifactId", value.artifactId).put("conversationId", value.conversationId)) }
+            .put("byteLength", value.byteLength).put("draftConversationId", value.draftConversationId).put("artifactId", value.artifactId).put("conversationId", value.conversationId)) }
         check(preferences.edit().putString("media", array.toString()).commit()) { "attachment_draft_not_saved" }
     }
-    fun add(uri: Uri, explicitMime: String? = null): StoredAttachment = synchronized(lock) {
+    fun add(uri: Uri, explicitMime: String? = null, draftConversationId: String, isCurrent: () -> Boolean): StoredAttachment = synchronized(lock) {
         val current = load()
-        check(current.size < 8) { "attachment_limit" }
+        check(current.count { it.draftConversationId == draftConversationId } < 8) { "attachment_limit" }
         val mime = explicitMime ?: context.contentResolver.getType(uri) ?: ""
         require(mime in media) { "attachment_type_not_supported" }
         val name = runCatching {
@@ -76,7 +78,8 @@ internal class ClientAttachmentStore(private val context: Context) {
             }
             require(count > 0) { "attachment_empty" }
             check(temporary.renameTo(target)) { "attachment_draft_not_saved" }
-            val result = StoredAttachment(id, name, mime, count)
+            val result = StoredAttachment(id, name, mime, count, draftConversationId = draftConversationId)
+            check(isCurrent()) { "attachment_destination_changed" }
             save(current + result)
             result
         } catch (error: Throwable) {
@@ -94,10 +97,14 @@ internal class ClientAttachmentStore(private val context: Context) {
     fun clearAcceptedRemote(conversationId: String, artifactIds: Set<String>) = synchronized(lock) {
         clear(load().filter { it.conversationId == conversationId && it.artifactId in artifactIds }.map { it.id }.toSet())
     }
-    fun ui(): List<PendingAttachment> = load().map { PendingAttachment(it.id, it.filename, it.mimeType, it.byteLength) }
+    fun adoptDraft(conversationId: String) = synchronized(lock) {
+        save(load().map { if (it.draftConversationId.isEmpty()) it.copy(draftConversationId = conversationId) else it })
+    }
+    fun clearDraft(conversationId: String) = clear(load(conversationId).map { it.id }.toSet())
+    fun ui(conversationId: String): List<PendingAttachment> = load(conversationId).map { PendingAttachment(it.id, it.filename, it.mimeType, it.byteLength) }
     suspend fun upload(ids: Set<String>, conversationId: String, audience: String, transport: SignedHouseholdTransport, progress: (String) -> Unit): List<String> {
         val results = mutableListOf<String>()
-        val selected = load().filter { it.id in ids }
+        val selected = load(conversationId).filter { it.id in ids }
         require(selected.size == ids.size) { "attachment_draft_changed" }
         for (value in selected) {
             if (value.conversationId == conversationId && value.artifactId != null) { results += value.artifactId; continue }

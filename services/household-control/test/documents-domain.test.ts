@@ -39,6 +39,13 @@ test('bounded extraction read keeps source provenance and does not interpret dow
   assert.equal('contacts' in part,false);assert.equal('accepted' in part,false);
 });
 
+test('bounded extraction read refuses a source whose digest changed after extraction',async()=>{
+  const f=fixtures();const saved=await f.service.extract(principal,{operationId:'extraction-stale-source',artifactId});
+  const source=f.artifacts.source.bind(f.artifacts);
+  f.artifacts.source=async(...args)=>({...await source(...args),sha256:"f".repeat(64)});
+  await assert.rejects(f.service.readExtraction(principal,{artifactId:saved.extractionArtifactId}),{code:'document_source_changed'});
+});
+
 test('task revocation after extraction prevents publication',async()=>{
   const f=fixtures();let active=true;const original=f.extractor.extract;
   f.extractor.extract=async(...args)=>{const result=await original(...args);active=false;return result;};
@@ -65,6 +72,10 @@ test('private inputs/extractions are not declassified by owner identity or expli
     await assert.rejects(service.extract(shared,{operationId:'shared-private-extract',artifactId:source.id}),{code:'document_private_context_required'});assert.equal(executions,0);
     const extracted=await service.extract(principal,{operationId:'private-extract',artifactId:source.id});
     await assert.rejects(service.readExtraction({...shared,allowedArtifactIds:[source.id,extracted.extractionArtifactId]},{artifactId:extracted.extractionArtifactId}),{code:'document_private_context_required'});
+    const owner={...shared,requesterStores:true,conversationId:"other-chat",allowedArtifactIds:[source.id]};
+    const own=await service.extract(owner,{operationId:"speaker-private-ocr",artifactId:source.id});
+    assert.equal((await artifacts.get(own.extractionArtifactId,{profileId:"alex",canReadHousehold:true})).audience,"private");
+    await assert.rejects(service.readExtraction({...owner,profileId:"natasha",allowedArtifactIds:[source.id,own.extractionArtifactId]},{artifactId:own.extractionArtifactId}),{code:"artifact_not_found"});
   }finally{await rm(directory,{recursive:true,force:true});}
 });
 

@@ -287,3 +287,49 @@ test("forgetting a source across rollover parts preserves a later source in the 
     assert.deepEqual(retained.metadata.sourceIds,[other.sourceId]);
   }finally{await rm(f.directory,{recursive:true,force:true});}
 });
+
+test("shared remember writes the neutral topic and source without creating a journal or private copy",async()=>{
+  const f=await fixture();try{
+    const actor={...context(),profileId:"natasha",agentId:"natasha",audience:"household" as const,allowedScopes:["household"] as const};
+    const input={...f.input,scope:"household"};
+    const result=await f.domain.execute("household_memory_remember",input,actor) as any;
+    assert.equal(result.state,"committed");
+    assert.equal(result.journal,undefined);
+    assert.equal(result.journalDate,undefined);
+    assert.deepEqual(f.mutations.map(({agentId,title})=>[agentId,title]),[["household-knowledge","Household topic Sam"]]);
+    assert.deepEqual(await readdir(path.join(f.sharedVault,"syntheses")),["household-topic-sam.md"]);
+    assert.deepEqual(await readdir(path.join(f.vault,"syntheses")),[]);
+    const read=await f.domain.execute("household_memory_source_read",{scope:"household",sourceId:result.sourceId},actor) as any;
+    assert.equal(read.source.text,input.sourceQuote);
+    await assert.rejects(()=>f.domain.execute("household_memory_source_read",{scope:"personal",sourceId:result.sourceId},actor));
+    const other={...actor,profileId:"alex",agentId:"main"};
+    const page=await f.domain.execute("household_memory_get",{scope:"household",lookup:"syntheses/household-topic-sam.md"},other) as any;
+    assert.match(page.result.content,/Sam plays goalkeeper/);
+    const replay=await f.domain.execute("household_memory_remember",input,actor) as any;
+    assert.equal(replay.topic.alreadyRecorded,true);
+    assert.equal(f.mutations.length,1);
+  }finally{await rm(f.directory,{recursive:true,force:true});}
+});
+
+test("neutral household entities admit exact native paths without opening private or unrelated pages",async()=>{
+  const f=await fixture();try{
+    const results=["entities/person-sam.md","syntheses/household-topic-sam.md","reports/private.md","entities/owner/secret.md"];
+    const request:NativeRpcPort={async request(method,args){
+      assert.equal(args.agentId,"household-knowledge");
+      assert.equal(method==="wiki.get"||method==="wiki.search",true);
+      assert.equal(args.corpus,"wiki");
+      return method==="wiki.search"?results.map(path=>({path})):
+        {content:"Entity fixture",path:args.lookup};
+    }};
+    const domain=new MemoryDomain({enabled:true,sharedAgentId:"household-knowledge",sharedNativeEntities:true},request,f.sources,f.pages);
+    const actor={...context(),profileId:"natasha",agentId:"natasha",audience:"household" as const,allowedScopes:["personal","household"] as const};
+    const search=await domain.execute("household_memory_search",{scope:"household",query:"Sam"},actor) as any;
+    assert.deepEqual(search.result.map(({lookup}:any)=>lookup),results.slice(0,2));
+    const page=await domain.execute("household_memory_get",{scope:"household",lookup:results[0]},actor) as any;
+    assert.equal(page.result.content,"Entity fixture");
+    await assert.rejects(()=>domain.execute("household_memory_get",{scope:"personal",lookup:results[0]},actor));
+    await assert.rejects(()=>domain.execute("household_memory_get",{scope:"household",lookup:results[2]},actor),{code:"managed_topic_required"});
+    const folded=new MemoryDomain({enabled:true,sharedAgentId:"household-knowledge"},request,f.sources,f.pages);
+    await assert.rejects(()=>folded.execute("household_memory_get",{scope:"household",lookup:results[0]},actor),{code:"managed_topic_required"});
+  }finally{await rm(f.directory,{recursive:true,force:true});}
+});

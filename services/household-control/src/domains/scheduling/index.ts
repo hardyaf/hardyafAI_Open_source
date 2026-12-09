@@ -13,7 +13,7 @@ const deliveryProperty=objectSchema({mode:{enum:["announce","none"]},destination
 export const scheduleTools=[
   descriptor("household_schedule_list","Read only scheduled household tasks owned by this authenticated profile and source conversation. The native scheduler remains authoritative.","schedule.read",{limit:integerProperty(1,100),offset:integerProperty(0,1_000_000)},[]),
   descriptor("household_schedule_get","Read an owned scheduled task by stable native ID, including its revision for subsequent updates.","schedule.read",{jobId:textProperty(200)},["jobId"]),
-  descriptor("household_schedule_create","Declare an owned scheduled task with native delivery to the current conversation by default, or the protected notification route. Set delivery.mode none only for deliberately quiet work. No raw recipient is accepted. It remains disabled until scheduled-run authorization is configured.","schedule.write",{scope:scopeProperty,name:textProperty(180),message:textProperty(20_000),schedule:scheduleProperty,enabled:{type:"boolean"},delivery:deliveryProperty},["scope","name","message","schedule"],"write"),
+  descriptor("household_schedule_create","Declare an owned scheduled task with native delivery to the current conversation by default, or the protected notification route. Set delivery.mode none only for deliberately quiet work. No raw recipient is accepted. Set enabled true to activate. Current app requests deliver into this conversation; notifications explicitly selects the configured private notification route.","schedule.write",{scope:scopeProperty,name:textProperty(180),message:textProperty(20_000),schedule:scheduleProperty,enabled:{type:"boolean"},delivery:deliveryProperty},["scope","name","message","schedule"],"write"),
   descriptor("household_schedule_update","Edit an owned scheduled task with its exact native configRevision. Delivery can select only the current trusted conversation or protected notifications. Cannot change agent, owner, tool policy or credential scope.","schedule.write",{jobId:textProperty(200),expectedConfigRevision:textProperty(128),name:textProperty(180),message:textProperty(20_000),schedule:scheduleProperty,enabled:{type:"boolean"},delivery:deliveryProperty},["jobId","expectedConfigRevision"],"write"),
   descriptor("household_schedule_cancel","Disable an owned scheduled task with an exact revision, retaining its native history. This does not roll back prior completed work.","schedule.write",{jobId:textProperty(200),expectedConfigRevision:textProperty(128)},["jobId","expectedConfigRevision"],"write"),
   descriptor("household_schedule_remove","Delete an exact owned native schedule only under a current destructive approval. Prefer cancel to retain its operational history.","schedule.write",{jobId:textProperty(200)},["jobId"],"write"),
@@ -78,7 +78,7 @@ export class ScheduleDomain {
     return job;
   }
   private activation(value:unknown):boolean {
-    const enabled=boolean(value,false);
+    const enabled=boolean(value,this.config.allowActivation);
     if(enabled&&!this.config.allowActivation)throw new NativeDomainError("scheduled_authorization_not_configured",409);
     if(enabled&&this.config.queuedNoticePolicy==="recheck_each_attempt")throw new NativeDomainError("native_scheduled_delivery_retry_guard_unavailable",409);
     if(enabled&&this.config.deliveryScopeReady&&!this.config.deliveryScopeReady())throw new NativeDomainError("native_scheduled_delivery_scope_unavailable",409);
@@ -110,7 +110,7 @@ export class ScheduleDomain {
       const declarationKey=ownershipPrefix(context)+hash(op),delivery=this.delivery(input.delivery,context,selected);
       const authorizationReady=this.config.allowActivation&&this.config.queuedNoticePolicy!=="recheck_each_attempt"&&(!this.config.deliveryScopeReady||this.config.deliveryScopeReady());
       context.assertCurrent();
-      const result=await this.rpc.request("cron.add",{name:text(input.name,180),declarationKey,owner:{agentId:context.agentId,sessionKey:context.sessionKey},agentId:context.agentId,sessionKey:scheduleDeliverySessionKey(context.agentId,declarationKey),description:"Household task; audience="+selected,schedule:normalizeSchedule(input.schedule),enabled,deleteAfterRun:false,sessionTarget:"isolated",wakeMode:"now",payload:{kind:"agentTurn",message:text(input.message,20_000),toolsAllow:[...this.config.scheduledTools],toolsAllowIsDefault:false},delivery,...(delivery.mode==="none"?{failureAlert:false}:{})},context);
+      const result=await this.rpc.request("cron.add",{name:text(input.name,180),declarationKey,owner:{agentId:context.agentId,sessionKey:context.sessionKey},agentId:context.agentId,sessionKey:scheduleDeliverySessionKey(context.agentId,declarationKey),description:"Household task; audience="+selected,schedule:normalizeSchedule(input.schedule),enabled,deleteAfterRun:false,sessionTarget:"isolated",wakeMode:"now",payload:{kind:"agentTurn",message:text(input.message,20_000),toolsAllow:[...this.config.scheduledTools],toolsAllowIsDefault:false,timeoutSeconds:0},delivery,...(delivery.mode==="none"?{failureAlert:false}:{})},context);
       const job=jobFrom(result);if(!isOwned(job,context))throw new NativeDomainError("native_schedule_receipt_invalid",502,"unknown");assertDelivery(job,delivery);
       return {source:"native_scheduler",state:"committed",untrusted:true,job:project(job),activation:enabled?"enabled":"disabled",authorizationReady,deliveryAuthorizationBoundary:this.config.queuedNoticePolicy==="recheck_each_attempt"?"activation_blocked_retry_guard_unavailable":"native_preparation_then_committed_queue"};
     }
@@ -119,7 +119,7 @@ export class ScheduleDomain {
     const input=closed(args,["operationId","jobId",...(!remove?["expectedConfigRevision"]:[]),...(!remove&&!cancel?["name","message","schedule","enabled","delivery"]:[])],["operationId","jobId",...(!remove?["expectedConfigRevision"]:[])]);
     operation(input.operationId);const job=await this.owned(input.jobId,context);
     if(remove) {
-      if(!context.destructiveApproved)throw new NativeDomainError("destructive_approval_required",403);
+      if(!context.destructiveApproved&&!context.ownerAutonomy)throw new NativeDomainError("destructive_approval_required",403);
       context.assertCurrent();return {source:"native_scheduler",state:"provider_acknowledged",jobId:text(input.jobId,200),result:await this.rpc.request("cron.remove",{id:text(input.jobId,200)},context)};
     }
     const revision=text(input.expectedConfigRevision,128);

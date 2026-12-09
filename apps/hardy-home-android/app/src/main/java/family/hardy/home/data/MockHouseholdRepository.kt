@@ -9,6 +9,9 @@ import family.hardy.home.model.MessageRole
 import family.hardy.home.model.PersonStatus
 import family.hardy.home.model.PersonSummary
 import family.hardy.home.model.PromptPreset
+import family.hardy.home.model.TASKS_TAG
+import family.hardy.home.model.TASKS_TITLE
+import family.hardy.home.model.WorkspaceTab
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 class MockHouseholdRepository : HouseholdRepository {
+    private var tasksMessages = emptyList<ChatMessage>()
     private val people = listOf(
         PersonSummary("alex", "Owner", "AH", 0xFF3559E0, PersonStatus.Working, "Planning the week"),
         PersonSummary("natasha", "Adult", "NH", 0xFF9C4DCC, PersonStatus.Working, "Checking the calendar"),
@@ -36,10 +40,10 @@ class MockHouseholdRepository : HouseholdRepository {
             ),
             people = people,
             conversations = listOf(
-                ConversationSummary("week", "This week's schedule", "Today · Household planning", false),
-                ConversationSummary("ayso", "AYSO weekend", "Yesterday · Shared", true),
-                ConversationSummary("repairs", "Garage door options", "Friday · General", false),
-                ConversationSummary("story", "The moonlit fox", "Thursday · Story time", true),
+                ConversationSummary("week", "This week's schedule", "Today · Household planning", false, ownerProfileId = "alex"),
+                ConversationSummary("ayso", "AYSO weekend", "Yesterday · Shared", true, ownerProfileId = "natasha"),
+                ConversationSummary("repairs", "Garage door options", "Friday · General", false, ownerProfileId = "alex"),
+                ConversationSummary("story", "The moonlit fox", "Thursday · Story time", true, ownerProfileId = "belle"),
             ),
             presets = listOf(
                 PromptPreset("ayso", "AYSO soccer", "Fields, uniforms, snacks, and schedules"),
@@ -74,6 +78,8 @@ class MockHouseholdRepository : HouseholdRepository {
         ),
     )
 
+    override fun setContextMode(value: family.hardy.home.model.ContextMode) { _state.update { it.copy(contextMode = value) } }
+
     override val state: StateFlow<HouseholdUiState> = _state.asStateFlow()
 
     override fun setDraft(value: String) {
@@ -83,6 +89,7 @@ class MockHouseholdRepository : HouseholdRepository {
     override fun selectConversation(conversationId: String) {
         val conversation = _state.value.conversations.firstOrNull { it.id == conversationId } ?: return
         val transcript = when (conversationId) {
+            _state.value.tasksConversationId -> tasksMessages
             "ayso" -> listOf(
                 ChatMessage(
                     "ayso-1",
@@ -147,8 +154,9 @@ class MockHouseholdRepository : HouseholdRepository {
 
     override fun createConversation() {
         val id = UUID.randomUUID().toString()
-        val conversation = ConversationSummary(id, "New conversation", "Just now · General", false)
         _state.update {
+            val shared = HouseholdRules.canCreateHouseholdConversation(it.currentProfile.role, it.capabilities)
+            val conversation = ConversationSummary(id, "New conversation", "Just now · General", shared, ownerProfileId = it.currentProfile.id)
             it.copy(
                 conversations = listOf(conversation) + it.conversations,
                 selectedConversationId = id,
@@ -157,9 +165,21 @@ class MockHouseholdRepository : HouseholdRepository {
                 draft = "",
                 drawerOpen = false,
                 diagnosticsVisible = false,
-                statusNotice = "New private conversation",
+                statusNotice = if (shared) "New shared household conversation" else "New private conversation",
             )
         }
+    }
+
+    override fun openTasks() {
+        val current = _state.value
+        val id = current.tasksConversationId ?: "preview-tasks"
+        if (current.tasksConversationId == null) {
+            val shared = HouseholdRules.canCreateHouseholdConversation(current.currentProfile.role, current.capabilities)
+            val tasks = ConversationSummary(id, TASKS_TITLE, if (shared) "Household" else "Private", shared, tags = listOf(TASKS_TAG), ownerProfileId = current.currentProfile.id)
+            _state.update { it.copy(conversations = listOf(tasks) + it.conversations) }
+        }
+        _state.update { it.copy(workspaceTab = WorkspaceTab.Chat, draft = "") }
+        selectConversation(id)
     }
 
     override fun sendDraft() {
@@ -175,6 +195,7 @@ class MockHouseholdRepository : HouseholdRepository {
             text = text,
             timeLabel = "Now",
         )
+        if (current.selectedConversationId == current.tasksConversationId) tasksMessages = tasksMessages + userMessage
         _state.update {
             it.copy(
                 messages = it.messages + userMessage,

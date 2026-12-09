@@ -32,8 +32,8 @@ async function fixture(audience:"private"|"household"="private") {
  const runtime=new HouseholdDomainRuntime({database,artifacts,configuration,adapter:{getContext:async()=>({sessionId:"fixture-session",goal:null,runId:"fixture-run"})} as any});
  let factory:any,service:any,effects=0;
  runtime.executeNativeInvocation=async()=>{effects++;throw Error("unexpected_execution");};
- const api={id:"hardy-household",config:{plugins:{entries:{"hardy-household":{hooks:{allowConversationAccess:true,allowPromptInjection:true}}}}},pluginConfig:{},runtime:{config:{current:()=>({})}},logger:{error(){},info(){}},
-  on(){},registerHook(){},registerTrustedToolPolicy(){},registerTool(value:any){factory=value;},registerService(value:any){service=value;},registerGatewayMethod(){}};
+ const api={id:"hardy-household",config:{plugins:{entries:{"hardy-household":{hooks:{allowConversationAccess:true,allowPromptModification:true}}}}},pluginConfig:{},runtime:{config:{current:()=>({})}},logger:{error(){},info(){}},
+  on(){},registerHook(){},registerTrustedToolPolicy(){},registerTool(value:any){factory=value;},registerService(value:any){service=value;},registerChannel(){},registerGatewayMethod(){}};
  const fullDescriptors=[...domainCatalog,...[...taskToolDescriptors,...analysisToolDescriptors].map(tool=>({...tool,nativeName:nativeToolName(tool.name),domain:tool.name.split(".")[0]}))];
  registerHouseholdRuntime(api,{descriptors:fullDescriptors,createOwned:async()=>({runtime,close:async()=>runtime.close()}),spawnNativeAnalysis:async()=>{throw Error("unexpected_inference");},resolveSandboxRuntimeStatus(){throw Error("unexpected_sandbox");}});
  await service.start();
@@ -82,7 +82,8 @@ test("household metadata remains in shared scopes and sandbox helper catalogs re
 });
 test("plugin manifest declares every full runtime descriptor with matching optional metadata",async()=>{
  const manifest=JSON.parse(await readFile(new URL("../../../plugins/household-domains/openclaw.plugin.json",import.meta.url),"utf8"));
- const names=[...domainCatalog,...[...taskToolDescriptors,...analysisToolDescriptors].map(tool=>({...tool,nativeName:nativeToolName(tool.name)}))].map(tool=>tool.nativeName).sort();
+ const {imageControls}=await import("../../../plugins/household-domains/image-controls.mjs");
+ const names=[imageControls,...domainCatalog,...[...taskToolDescriptors,...analysisToolDescriptors].map(tool=>({...tool,nativeName:nativeToolName(tool.name)}))].map(tool=>tool.nativeName).sort();
  assert.deepEqual([...manifest.contracts.tools].sort(),names);assert.deepEqual(Object.keys(manifest.toolMetadata).sort(),names);
  for(const name of names)assert.equal(manifest.toolMetadata[name].optional,true,name);
 });

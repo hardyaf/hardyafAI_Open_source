@@ -87,12 +87,12 @@ test("installed native preparation suppresses revoked scheduled notices before p
   const f=fixture();let platformCalls=0;
   try{
     const dist=path.join(process.env.OPENCLAW_TEST_PACKAGE_ROOT!,"dist");
-    // Private chunk names deliberately pin this integration proof to installed 2026.9.8.
-    const {t:prepare}=await import(pathToFileURL(path.join(dist,"deliver-prepare-dnJ48fDC.mjs")).href);
-    const {u:scoped}=await import(pathToFileURL(path.join(dist,"gateway-request-scope-Da9jAC9_.mjs")).href);
-    const {createHookRunner}=await import(pathToFileURL(path.join(dist,"hooks-DDz9qHFx.mjs")).href);
+    // Private chunk names deliberately pin this integration proof to installed 2026.12.1.
+    const {t:prepare}=await import(pathToFileURL(path.join(dist,"deliver-prepare-DqngnfZd.mjs")).href);
+    const {withPluginRuntimeRegistryScope:scoped}=await import(pathToFileURL(path.join(dist,"gateway-request-scope-DR2XUwDX.mjs")).href);
+    const {t:createHookRunner}=await import(pathToFileURL(path.join(dist,"hooks-BgcFgIPH.mjs")).href);
     const hooks=new Map<string,Function>();
-    const api={id:"hardy-household",config:{plugins:{entries:{"hardy-household":{hooks:{allowConversationAccess:true,allowPromptInjection:true}}}}},
+    const api={id:"hardy-household",config:{plugins:{entries:{"hardy-household":{hooks:{allowConversationAccess:true,allowPromptModification:true}}}}},
       on(name:string,handler:Function){hooks.set(name,handler);},registerHook(){},registerTool(){},registerTrustedToolPolicy(){},logger:{error(){},info(){}}};
     registerNativeTaskBridge(api,{catalog:()=>[],isManagedAgent:()=>true,guardScheduledDelivery:(event:any,context:any)=>f.runtime.guardScheduledDelivery(event,context)});
     let observed:any,current=f.policy;f.runtime.configureScheduledDeliveryPolicyReader(async()=>current);

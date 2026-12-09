@@ -7,12 +7,13 @@ import { domainCatalog } from "../services/household-control/src/domain-runtime/
 import { taskToolDescriptors } from "../services/household-control/src/task-flow/catalog.ts";
 import { analysisToolDescriptors } from "../services/household-control/src/analysis-flow/catalog.ts";
 import { nativeToolName } from "../services/household-control/src/domain-runtime/common.ts";
+import { imageControls } from "../plugins/household-domains/image-controls.mjs";
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const require=createRequire(resolve(root,"services/household-control/package.json"));
 const Ajv=require("ajv").default??require("ajv");
 const ajv=new Ajv({strict:true,allErrors:false,coerceTypes:false,useDefaults:false,removeAdditional:false,validateFormats:false,ownProperties:true});
-const descriptors=[...domainCatalog,...[...taskToolDescriptors,...analysisToolDescriptors].map(tool=>({...tool,nativeName:nativeToolName(tool.name),domain:tool.name.split(".")[0]}))];
+const descriptors=[imageControls,...domainCatalog,...[...taskToolDescriptors,...analysisToolDescriptors].map(tool=>({...tool,nativeName:nativeToolName(tool.name),domain:tool.name.split(".")[0]}))];
 if(new Set(descriptors.map(tool=>tool.nativeName)).size!==descriptors.length)throw Error("duplicate_native_tool_contract");
 for(const tool of descriptors)ajv.compile(tool.inputSchema);
 const pluginRoot=resolve(root,"plugins/household-domains");

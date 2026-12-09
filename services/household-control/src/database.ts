@@ -1,3 +1,4 @@
+import { familyRoute } from "./family-routing.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -41,6 +42,7 @@ function profileFromRow(row: DatabaseRow): FamilyProfile {
     initials: asString(row.initials),
     agentId: asString(row.agent_id),
     role: asString(row.role) as FamilyProfile["role"],
+    ...(row.web_layout === "simple" ? { webLayout: "simple" as const } : {}),
     color: asString(row.color),
     status: asString(row.status) as FamilyProfile["status"],
     statusDetail: asString(row.status_detail),
@@ -70,7 +72,7 @@ export class HouseholdDatabase {
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
     this.migrate();
     this.submissions = new SubmissionRepository(this.db);
     this.seed();
@@ -133,8 +135,22 @@ export class HouseholdDatabase {
         audience TEXT NOT NULL CHECK (audience IN ('private','household')) DEFAULT 'private',
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS family_history_bindings (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),
+        agent_id TEXT NOT NULL,
+        session_key TEXT NOT NULL UNIQUE
+      );
       CREATE INDEX IF NOT EXISTS conversations_owner_updated
         ON conversations(owner_profile_id, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS family_prompt_markdown (
+        sha256 TEXT PRIMARY KEY, body TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS family_prompt_requests (
+        id INTEGER PRIMARY KEY, prepared_at TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        submission_id TEXT NOT NULL, run_id TEXT NOT NULL, speaker_id TEXT NOT NULL, model TEXT NOT NULL,
+        files_json TEXT NOT NULL, hardy_sha256 TEXT NOT NULL, system_sha256 TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS family_prompt_by_run ON family_prompt_requests(run_id,id);
       CREATE TABLE IF NOT EXISTS submissions (
         id TEXT PRIMARY KEY,
         conversation_id TEXT NOT NULL REFERENCES conversations(id),
@@ -161,6 +177,13 @@ export class HouseholdDatabase {
     ];
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      const profileColumns = this.db.prepare("PRAGMA table_info(profiles)").all();
+      if (!profileColumns.some(column => column.name === "web_layout")) {
+        this.db.exec("ALTER TABLE profiles ADD COLUMN web_layout TEXT NOT NULL DEFAULT 'standard' CHECK(web_layout IN ('standard','simple'))");
+      }
+      if (!profileColumns.some(column => column.name === "assigned_role")) {
+        this.db.exec("ALTER TABLE profiles ADD COLUMN assigned_role TEXT CHECK(assigned_role IN ('admin','adult','child'))");
+      }
       for (const [name,type] of additions) if (!columns.has(name)) this.db.exec(`ALTER TABLE submissions ADD COLUMN ${name} ${type}`);
       const conversationColumns = new Set((this.db.prepare("PRAGMA table_info(conversations)").all() as DatabaseRow[]).map(row => String(row.name)));
       if (!conversationColumns.has("goal_control_issued_at_ms")) this.db.exec("ALTER TABLE conversations ADD COLUMN goal_control_issued_at_ms INTEGER NOT NULL DEFAULT 0");
@@ -216,6 +239,7 @@ export class HouseholdDatabase {
       this.db.exec(conversationOrganizationMigration);
       this.db.exec("CREATE TRIGGER IF NOT EXISTS submissions_reject_deleted_conversation BEFORE INSERT ON submissions WHEN EXISTS(SELECT 1 FROM conversations WHERE id=NEW.conversation_id AND deleted_at IS NOT NULL) BEGIN SELECT RAISE(ABORT,'conversation_deleted'); END");
       this.db.exec("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (8,datetime('now')); ");
+      this.db.exec("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (9,datetime('now'));");
       this.db.exec("COMMIT");
     } catch (error) { try { this.db.exec("ROLLBACK"); } catch {} throw error; }
   }
@@ -233,13 +257,13 @@ export class HouseholdDatabase {
   }
 
   private seed() {
-    // Existing profile rows own display metadata; public defaults apply only on first insert.
+    // Operator-assigned roles and presentation settings survive restart and enrollment.
     const insertProfile = this.db.prepare(`
       INSERT INTO profiles(id, display_name, initials, agent_id, role, color, status, status_detail, capabilities_json)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         agent_id=excluded.agent_id,
-        role=excluded.role,
+        role=COALESCE(profiles.assigned_role, excluded.role),
         color=excluded.color,
         capabilities_json=excluded.capabilities_json
     `);
@@ -308,6 +332,40 @@ export class HouseholdDatabase {
     const storedKey = marker >= 0 ? sessionKey.slice(marker) : sessionKey;
     const row = this.db.prepare("SELECT * FROM conversations WHERE session_key = ? AND deleted_at IS NULL").get(storedKey) as DatabaseRow | undefined;
     return row ? conversationFromRow(row) : undefined;
+  }
+
+  retainedHistory(chat: Conversation): Conversation | undefined {
+    const row = this.db.prepare("SELECT agent_id,session_key FROM family_history_bindings WHERE conversation_id=?").get(chat.id);
+    return row ? {...chat,agentId:String(row.agent_id),sessionKey:String(row.session_key)} : undefined;
+  }
+
+  scheduledOrigin(key: string): Conversation | undefined {
+    const chat = this.findConversationBySessionKey(key);
+    if (chat) return chat;
+    const marker = key.indexOf("hardy-home:");
+    const row = this.db.prepare("SELECT conversation_id FROM family_history_bindings WHERE session_key=?").get(marker < 0 ? key : key.slice(marker));
+    const current = row && this.getConversation(String(row.conversation_id));
+    return current && !current.deletedAt ? this.retainedHistory(current) : undefined;
+  }
+
+  adoptFamilyRoute(before: Conversation, watermark: number | null): Conversation {
+    const route = familyRoute(before.id);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.getConversation(before.id);
+      if (!current || current.deletedAt || current.ownerProfileId !== before.ownerProfileId || current.audience !== before.audience)
+        throw new Error("conversation_changed");
+      if (current.sessionKey !== route.sessionKey) {
+        if (current.agentId !== before.agentId || current.sessionKey !== "hardy-home:"+before.id ||
+            this.getGoalControlIssuedAt(before.id) !== watermark ||
+            this.db.prepare("SELECT 1 FROM submissions WHERE conversation_id=? AND (status IN ('queued','dispatching','running','waiting_for_user') OR recovery_required=1)").get(before.id))
+          throw Object.assign(new Error("conversation_active"),{statusCode:409});
+        this.db.prepare("INSERT INTO family_history_bindings VALUES(?,?,?)").run(before.id,before.agentId,before.sessionKey);
+        this.db.prepare("UPDATE conversations SET session_key=?,agent_id=? WHERE id=?").run(route.sessionKey,route.agentId,before.id);
+      }
+      this.db.exec("COMMIT");
+      return {...current,...route};
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
   insertConversation(conversation: Conversation) {

@@ -28,6 +28,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import family.hardy.home.data.AccountConnection
+import family.hardy.home.data.BankConnection
 import family.hardy.home.data.Connections
 import family.hardy.home.data.ConnectionsState
 
@@ -36,6 +37,7 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
     val context = LocalContext.current
     var editor by remember { mutableStateOf<String?>(null) }
     var disconnect by remember { mutableStateOf<AccountConnection?>(null) }
+    var disconnectBank by remember { mutableStateOf<BankConnection?>(null) }
     var browserError by remember { mutableStateOf(false) }
     DisposableEffect(context) {
         val window = context.activity()?.window
@@ -56,7 +58,7 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                 if (state.notice.isNotBlank()) Text(state.notice, style = MaterialTheme.typography.bodySmall)
                 if (!state.ready) Text("Account setup stays disabled until the protected connection service passes its isolation check.",
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                if (state.connections.isEmpty() && !state.busy) Text("No account connections yet.")
+                if (state.connections.isEmpty() && state.bankConnections.isEmpty() && !state.busy) Text("No account connections yet.")
                 state.connections.forEach { connection ->
                     OutlinedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
@@ -72,6 +74,19 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                         }
                     }
                 }
+                state.bankConnections.forEach { bank ->
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(bank.label, style = MaterialTheme.typography.titleMedium)
+                            Text(connectionStatus(bank.status), style = MaterialTheme.typography.bodySmall)
+                            bank.accounts.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            if (bank.status != "disconnected") {
+                                TextButton(onClick = { connections.startBank(bank.id) }, enabled = state.ready && !state.busy) { Text("Reconnect bank") }
+                                TextButton(onClick = { disconnectBank = bank }, enabled = state.ready && !state.busy) { Text("Disconnect bank") }
+                            }
+                        }
+                    }
+                }
                 HorizontalDivider()
                 Text(if (state.vaultConfigured) "Bitwarden connected" else "Connect Bitwarden before adding account credentials.")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -81,6 +96,13 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { editor = if (editor == "googleSetup") null else "googleSetup" }, enabled = state.ready && state.vaultConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Set up Google authorization") }
                     OutlinedButton(onClick = { editor = if (editor == "google") null else "google" }, enabled = state.ready && state.vaultConfigured && state.googleConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Connect a Google account") }
+                }
+                if (state.plaidAvailable) {
+                    state.pendingBank?.let { Text("Ready to connect " + it, style = MaterialTheme.typography.bodySmall) }
+                    OutlinedButton(onClick = { editor = if (editor == "plaid") null else "plaid" },
+                        enabled = state.ready && state.vaultConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Plaid setup") }
+                    OutlinedButton(onClick = { editor = null; connections.startBank() },
+                        enabled = state.ready && state.plaidConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Connect bank") }
                 }
                 key(editor, state.formRevision, state.ready) {
                     if (state.ready && !state.busy) when (editor) {
@@ -100,6 +122,10 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                             editor = null
                             connections.startGoogle(label, email, preset)
                         }
+                        "plaid" -> PlaidSetupForm { clientId, secret ->
+                            editor = null
+                            connections.savePlaid(clientId, secret)
+                        }
                         "callback" -> GoogleReturnForm { callback ->
                             editor = null
                             connections.completeGoogle(callback)
@@ -117,7 +143,13 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                         else "Approve access in Google. Return here and refresh to see the connected account.", style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { editor = "callback" }, enabled = state.ready && !state.busy && state.flowId != null) { Text("Enter a return URL manually") }
                 }
-                if (browserError) Text("Google authorization could not open on this phone.", color = MaterialTheme.colorScheme.error)
+                state.bankUrl?.let { url ->
+                    Button(onClick = {
+                        browserError = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isFailure
+                    }, enabled = state.ready && !state.busy) { Text("Open Plaid sign-in") }
+                }
+                if (state.bankFlowId != null) TextButton(onClick = connections::checkBank, enabled = !state.busy) { Text("Check bank connection") }
+                if (browserError) Text("The sign-in page could not open on this phone.", color = MaterialTheme.colorScheme.error)
                 Text("Account fields clear when you leave this screen.", style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { editor = null; connections.refresh() }, enabled = !state.busy) { Text("Refresh") }
@@ -125,6 +157,12 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                 }
             }
         }
+    }
+    disconnectBank?.let { bank ->
+        AlertDialog(onDismissRequest = { disconnectBank = null }, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            title = { Text("Disconnect this bank?") }, text = { Text(bank.label) },
+            confirmButton = { TextButton(onClick = { disconnectBank = null; connections.disconnectBank(bank.id) }) { Text("Disconnect") } },
+            dismissButton = { TextButton(onClick = { disconnectBank = null }) { Text("Keep connected") } })
     }
     disconnect?.let { connection ->
         AlertDialog(onDismissRequest = { disconnect = null },
@@ -134,6 +172,22 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
             confirmButton = { TextButton(onClick = { disconnect = null; connections.disconnect(connection.id) }) { Text("Disconnect") } },
             dismissButton = { TextButton(onClick = { disconnect = null }) { Text("Keep connected") } })
     }
+}
+
+@Composable
+private fun PlaidSetupForm(save: (String, String) -> Unit) {
+    var clientId by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    Text("Plaid setup", style = MaterialTheme.typography.titleMedium)
+    ConnectionField("Plaid client ID", clientId, { clientId = it }, secret = true, maximum = 256)
+    ConnectionField("Plaid Production secret", secret, { secret = it }, secret = true, maximum = 512)
+    Button(onClick = {
+        val enteredId = clientId
+        val enteredSecret = secret
+        clientId = ""
+        secret = ""
+        save(enteredId, enteredSecret)
+    }, enabled = clientId.isNotBlank() && secret.isNotBlank()) { Text("Save Plaid setup") }
 }
 
 @Composable

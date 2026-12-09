@@ -7,6 +7,7 @@ export function createFitbit({ api, element, stamp }) {
   let pending = false;
   let timer;
   let generation = 0;
+  let revision = 0;
   let snapshot;
   let requestId;
   let requestMethod;
@@ -34,17 +35,18 @@ export function createFitbit({ api, element, stamp }) {
   }
   async function refresh() {
     const current = generation;
+    const read = ++revision;
     try {
       const result = await api('GET','/v1/fitbit');
-      if (current !== generation) return;
+      if (current !== generation || read !== revision) return;
       enabled = true; snapshot = result.fitbit; render();
     } catch (error) {
-      if (current !== generation) return;
+      if (current !== generation || read !== revision) return;
       if ([401,403,404].includes(error.status)) { enabled = false; clearTimeout(timer); }
       else if (enabled) status.textContent = 'Could not check your Fitbit connection. Try again.';
       render();
     } finally {
-      if (current === generation && enabled) {
+      if (current === generation && enabled && read === revision) {
         clearTimeout(timer); timer = setTimeout(refresh, ['starting','running','stopping'].includes(snapshot?.phase) ? 5000 : 30000);
       }
     }
@@ -52,11 +54,13 @@ export function createFitbit({ api, element, stamp }) {
   async function control(method) {
     if (!enabled || pending) return;
     const current = generation;
+    revision++;
     if (!requestId || requestMethod !== method) requestId = 'fitbit-' + crypto.randomUUID();
     requestMethod = method; pending = true; render();
     try {
       const result = await api(method,'/v1/fitbit/sync',{operationId:requestId});
       if (current !== generation) return;
+      revision++;
       snapshot = result.fitbit; requestId = requestMethod = undefined; render();
     } catch (error) {
       if (current !== generation) return;

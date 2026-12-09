@@ -154,7 +154,7 @@ test("schema7 migration adds empty folder placement and tombstones without rewri
   const sql=database.domainConnection();sql.prepare("UPDATE conversations SET tags_json=? WHERE id='legacy-chat'").run(JSON.stringify(["kept"]));
   sql.exec("DROP TRIGGER submissions_reject_deleted_conversation; DROP TABLE conversation_folder_placements; DROP TABLE conversation_folders; ALTER TABLE conversations DROP COLUMN deleted_at; DELETE FROM schema_migrations WHERE version=8;");
   database.close();database=new HouseholdDatabase(filename);
-  assert.equal(database.schemaVersion,8);const conversation=database.listConversations("alex").find(row=>row.id==="legacy-chat")!;
+  assert.equal(database.schemaVersion,9);const conversation=database.listConversations("alex").find(row=>row.id==="legacy-chat")!;
   assert.equal(conversation.title,"Retained title");assert.deepEqual(conversation.tags,["kept"]);assert.equal(conversation.folderId,null);assert.equal(conversation.deletedAt,null);
  }finally{database.close();await rm(root,{recursive:true,force:true});}
 });

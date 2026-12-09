@@ -11,6 +11,7 @@ export type DomainTool = {
   operationIdentity?: { fields:readonly string[]; defaults?:Readonly<Record<string,unknown>> };
 };
 export type DomainPrincipal = {
+  requesterStores?:boolean;
   profileId: string;
   agentId: string;
   sessionKey: string;

@@ -37,6 +37,7 @@ class CaptureError(ValueError):
 @dataclass(frozen=True)
 class Layout:
     workspace: Path
+    requester: str | None = None
 
     @property
     def state_root(self) -> Path:
@@ -52,7 +53,7 @@ class Layout:
 
     @property
     def actor(self) -> str:
-        return "natasha" if "natasha" in self.workspace.name.lower() else "jarvis"
+        return self.requester or ("natasha" if "natasha" in self.workspace.name.lower() else "jarvis")
 
     def list_path(self, scope: str) -> Path:
         validate_scope(scope)
@@ -282,7 +283,7 @@ def capture(layout: Layout, payload_text: str) -> dict[str, Any]:
         try:
             if not isinstance(raw, dict):
                 raise CaptureError("item must be an object")
-            kind, scope = raw.get("kind"), raw.get("scope")
+            kind, scope = raw.get("kind"), raw.get("scope","household")
             if kind not in KINDS:
                 raise CaptureError(f"kind must be one of {sorted(KINDS)}")
             validate_scope(scope)
@@ -613,10 +614,86 @@ def paths(layout: Layout) -> dict[str, Any]:
     }
 
 
+class ListAccessError(CaptureError):
+    pass
+
+
+class NamedLayout(Layout):
+    """Use the existing Markdown format and household lock for each named collection."""
+    def __init__(self, workspace: Path, directory: Path, requester: str):
+        super().__init__(workspace, requester)
+        self.directory = directory
+
+    def list_path(self, scope: str) -> Path:
+        return self.directory / ("LISTS.md" if scope == "household" else "unused.md")
+
+    def notes_dir(self, scope: str) -> Path:
+        return self.directory / "notes"
+
+
+def named_command(layout: Layout, args) -> dict[str, Any]:
+    actor, name = args.requester, args.list_id
+    if actor and not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", actor):
+        raise CaptureError("list_requester_required")
+    if not actor and (name not in (None, "household") or args.command in ("set-sharing","catalog")):
+        raise ListAccessError("list_owner_required")
+    root = layout.household_root / "named-lists"
+    # Hold a policy lock through the underlying read/write. Markdown mutations
+    # also take the normal capture lock, in the same order for every command.
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".policy.lock").open("a+") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        if args.command == "catalog":
+            rows = [] if (root / "household" / "policy.json").exists() else [{"id": "household", "sharing": "shared", "canEdit": True}]
+            for path in sorted(root.glob("*/policy.json")):
+                metadata = json.loads(path.read_text(encoding="utf-8"))
+                if metadata["owner"] == actor or metadata["sharing"] != "private":
+                    rows.append({**metadata, "id": path.parent.name,
+                                 "canEdit": metadata["owner"] == actor or metadata["sharing"] == "shared"})
+            return {"ok": True, "lists": rows}
+        name = name or "household"
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name):
+            raise CaptureError("invalid_list_id")
+        directory = root / name
+        policy_path = directory / "policy.json"
+        if policy_path.exists():
+            policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        elif name == "household":
+            policy = {"owner": args.household_owner, "sharing": "shared"}
+        elif args.command in ("capture", "set-sharing"):
+            policy = {"owner": actor, "sharing": args.sharing or "shared"}
+            directory.mkdir(exist_ok=True)
+            atomic_write(policy_path, json.dumps(policy))
+        else:
+            raise ListAccessError("list_not_available")
+        owned = bool(actor) and policy["owner"] == actor
+        if not owned and policy["sharing"] == "private":
+            raise ListAccessError("list_not_available")
+        if args.command == "set-sharing":
+            if not owned:
+                raise ListAccessError("list_owner_required")
+            policy["sharing"] = args.sharing
+            atomic_write(policy_path, json.dumps(policy))
+            return {"ok": True, "listId": name, **policy}
+        if args.sharing is not None and (not owned or policy["sharing"] != args.sharing):
+            raise ListAccessError("use_set_sharing")
+        if not owned and policy["sharing"] == "read-only" and args.command in ("complete","restore","remove","capture"):
+            raise ListAccessError("list_read_only")
+        target = layout if name == "household" else NamedLayout(layout.workspace, directory, actor)
+        result = dispatch(target, args)
+        return result if name == "household" else {**result, "listId": name, **policy}
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description=__doc__)
     root.add_argument("--workspace", type=Path, help=argparse.SUPPRESS)
+    root.add_argument("--requester", help=argparse.SUPPRESS)
+    root.add_argument("--household-owner", help=argparse.SUPPRESS)
+    root.add_argument("--list-id")
+    root.add_argument("--sharing", choices=("shared", "read-only", "private"))
     commands = root.add_subparsers(dest="command", required=True)
+    commands.add_parser("catalog")
+    commands.add_parser("set-sharing")
     command = commands.add_parser("capture")
     command.add_argument("--payload-json", required=True)
     command = commands.add_parser("show")
@@ -649,33 +726,51 @@ def default_workspace() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def dispatch(layout: Layout, args) -> dict[str, Any]:
+    if args.command == "capture":
+        result = capture(layout, args.payload_json)
+    elif args.command == "show":
+        result = show(layout, args.scope)
+    elif args.command == "recent-notes":
+        if not 1 <= args.limit <= 100:
+            raise CaptureError("limit must be between 1 and 100")
+        result = recent_notes(layout, args.scope, args.limit)
+    elif args.command == "search-notes":
+        if not 1 <= args.limit <= 100:
+            raise CaptureError("limit must be between 1 and 100")
+        result = search_notes(layout, args.scope, args.query, args.limit)
+    elif args.command == "read-note":
+        result = read_note(layout, args.scope, args.id)
+    elif args.command in ("complete", "restore"):
+        result = move_item(layout, args.scope, args.id, args.command, None)
+    elif args.command == "remove":
+        result = move_item(layout, args.scope, args.id, "remove", args.confirm)
+    elif args.command == "dashboard":
+        result = dashboard(layout, args.scope)
+    else:
+        result = paths(layout)
+    return result
+
+
 def main() -> int:
     args = parser().parse_args()
-    layout = Layout((args.workspace or default_workspace()).expanduser().resolve())
+    layout = Layout((args.workspace or default_workspace()).expanduser().resolve(), args.requester)
     try:
+        if args.command == "set-sharing" and not args.sharing:
+            raise CaptureError("list_sharing_required")
+        shared = getattr(args, "scope", None) in ("household", "both")
         if args.command == "capture":
-            result = capture(layout, args.payload_json)
-        elif args.command == "show":
-            result = show(layout, args.scope)
-        elif args.command == "recent-notes":
-            if not 1 <= args.limit <= 100:
-                raise CaptureError("limit must be between 1 and 100")
-            result = recent_notes(layout, args.scope, args.limit)
-        elif args.command == "search-notes":
-            if not 1 <= args.limit <= 100:
-                raise CaptureError("limit must be between 1 and 100")
-            result = search_notes(layout, args.scope, args.query, args.limit)
-        elif args.command == "read-note":
-            result = read_note(layout, args.scope, args.id)
-        elif args.command in ("complete", "restore"):
-            result = move_item(layout, args.scope, args.id, args.command, None)
-        elif args.command == "remove":
-            result = move_item(layout, args.scope, args.id, "remove", args.confirm)
-        elif args.command == "dashboard":
-            result = dashboard(layout, args.scope)
+            payload = json.loads(args.payload_json)
+            shared = isinstance(payload, dict) and isinstance(payload.get("items"), list) and any(
+                isinstance(item, dict) and item.get("scope", "household") == "household" for item in payload["items"])
+        if args.list_id or shared or args.command in ("catalog","set-sharing"):
+            result = named_command(layout, args)
         else:
-            result = paths(layout)
-    except (CaptureError, OSError) as exc:
+            result = dispatch(layout, args)
+    except ListAccessError as exc:
+        print(json.dumps({"version": 1, "ok": False, "error": {"code": str(exc), "status": 403}}))
+        return 1
+    except (CaptureError, OSError, ValueError) as exc:
         result = {"ok": False, "error": str(exc)}
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result.get("ok", True) else 2

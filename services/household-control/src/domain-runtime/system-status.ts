@@ -1,3 +1,4 @@
+import path from "node:path";
 import {lstat,realpath} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import type {BoundedProcessRunner} from "./bounded-process.ts";
@@ -15,13 +16,18 @@ export function assertSystemStatusAuthority(value:StatusAuthority):void {
   if(value.profile?.role!=="admin"||!value.profile.capabilities.includes("viewDiagnostics"))throw new DomainError("diagnostic_operator_required",{httpStatus:403});
   if(!value.grant?.enabled||!value.grant.domains.includes("diagnostics")||!value.grant.scopes.includes("personal"))throw new DomainError("domain_not_authorized",{httpStatus:403});
 }
-const collector=fileURLToPath(new URL("../../../../tools/read-system-status.py",import.meta.url));
+const defaultCollector=fileURLToPath(new URL("../../../../tools/read-system-status.py",import.meta.url));
 /** The process boundary accepts no caller commands, paths, URLs or environment. */
 export class LocalSystemStatusReader implements SystemStatusReader {
   private readonly runner:Pick<BoundedProcessRunner,"runJson">;
-  constructor(runner:Pick<BoundedProcessRunner,"runJson">){this.runner=runner;}
+  private readonly collector:string;
+  constructor(runner:Pick<BoundedProcessRunner,"runJson">,collectorPath=defaultCollector){
+    if(!path.isAbsolute(collectorPath))throw new DomainError("system_status_unavailable",{httpStatus:503});
+    this.runner=runner;this.collector=collectorPath;
+  }
   async read(context:SystemStatusReadContext):Promise<unknown>{
     context.assertCurrent();
+    const collector=this.collector;
     const info=await lstat(collector).catch(()=>null);
     if(!info?.isFile()||info.isSymbolicLink()||(info.mode&0o022)!==0||![0,process.getuid?.()].includes(info.uid)||await realpath(collector)!==collector)
       throw new DomainError("system_status_unavailable",{httpStatus:503});

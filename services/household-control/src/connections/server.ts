@@ -14,8 +14,12 @@ import { ConnectionsService } from "./service.ts";
 import { ConnectionsError } from "./contracts.ts";
 import { loadDomainConfiguration } from "../domain-runtime/configuration.ts";
 import { createNativeCredentialConsumer, listenNativeCredentialConsumer } from "./native-consumer.ts";
+import { PlaidStore } from "./plaid-store.ts";
+import { PlaidService } from "./plaid-service.ts";
+import { HttpPlaidProvider } from "./plaid-provider.ts";
 import { BitwardenConnectionsVault } from "./vault.ts";
 import { createGoogleProvider } from "./google.ts";
+import { DestinationCatalog } from "./destination-catalog.ts";
 import { createConnectionsRoutes } from "./routes.ts";
 
 const maximumCredentialBytes = 96 * 1024;
@@ -65,6 +69,8 @@ export function proxyControl(request: IncomingMessage, response: ServerResponse,
 export function createCredentialIngress(options: {
   database: HouseholdDatabase;
   service: ConnectionsService;
+  catalog?: DestinationCatalog;
+  plaid?: PlaidService;
   controlUrl: URL;
   homeRoot: string;
   publicOrigin: string;
@@ -91,7 +97,7 @@ export function createCredentialIngress(options: {
         profile?.role !== "admin" || !profile.capabilities.includes("manageAccess"))
       throw Object.assign(new Error("connection_owner_required"), { statusCode: 403 });
   };
-  const connections = createConnectionsRoutes({ service: options.service, assertCurrent });
+  const connections = createConnectionsRoutes({ service: options.service, plaid: options.plaid, catalog:options.catalog, assertCurrent });
   const server = createServer({ requestTimeout: 60000, headersTimeout: 15000 }, async (request, response) => {
     let bytes: Buffer | undefined;
     try {
@@ -142,19 +148,36 @@ async function main() {
   const vault = new BitwardenConnectionsVault({ stateRoot, pythonPath, scriptPath });
   const service = new ConnectionsService({ store: new ConnectionRepository(database.domainConnection()),
     vault, google: await createGoogleProvider(), securityReady: credentialIsolationReady });
-  const application = createCredentialIngress({ database, service,
+  const plaid = new PlaidService({ store: new PlaidStore(database.domainConnection()), vault, provider: new HttpPlaidProvider() });
+  const socketPath = process.env.HARDY_CREDENTIALS_CONSUMER_SOCKET;
+  const domainConfigPath = process.env.HARDY_CREDENTIALS_DOMAIN_CONFIG;
+  if (!socketPath || !domainConfigPath) throw new Error("credential_consumer_configuration_required");
+  const configuration = await loadDomainConfiguration(domainConfigPath);
+  const application = createCredentialIngress({ database, service, plaid,
+    catalog: configuration.requesterStorePolicy ? new DestinationCatalog(database.domainConnection(),configuration.google) : undefined,
     controlUrl: new URL(process.env.HARDY_CREDENTIALS_CONTROL_URL ?? "http://127.0.0.1:4317"),
     homeRoot: resolve(process.env.HARDY_CREDENTIALS_HOME_ROOT ?? "../../apps/hardy-home-web/dist"),
     publicOrigin: process.env.HARDY_CREDENTIALS_PUBLIC_ORIGIN ?? (() => { throw new Error("credential_public_origin_required"); })(),
   });
-  const socketPath = process.env.HARDY_CREDENTIALS_CONSUMER_SOCKET;
-  const domainConfigPath = process.env.HARDY_CREDENTIALS_DOMAIN_CONFIG;
-  if (!socketPath || !domainConfigPath) throw new Error("credential_consumer_configuration_required");
-  const consumer = createNativeCredentialConsumer({ database, service, configuration: await loadDomainConfiguration(domainConfigPath) });
+  const consumer = createNativeCredentialConsumer({ database, service, plaid, configuration });
   await listenNativeCredentialConsumer(consumer, socketPath);
   const secure = await createSecureListener(application, { certificate, privateKey });
   secure.listen(Number(process.env.PORT ?? "8443"), process.env.BIND_ADDRESS ?? "0.0.0.0",
-    () => process.stdout.write("Hardy Home protected connections listener ready\n"));
+    () => {
+      process.stdout.write("Hardy Home protected connections listener ready\n");
+      const {householdCalendarOwnerProfileId:owner,account,calendarId} = configuration.google;
+      if (!owner) return;
+      const current = () => {
+        const profile=database.getProfile(owner);
+        if (profile?.role !== "admin" || !profile.capabilities.includes("manageAccess") || ["paused","offline"].includes(profile.status))
+          throw new ConnectionsError("household_calendar_binding_invalid",403);
+      };
+      // Check the previously enrolled binding. This can refresh credentials but never reads or changes an event.
+      void service.householdCalendarConnection({ownerProfileId:owner,account,calendarId},current).then(
+        () => console.info("family_calendar_oauth connected"),
+        error => console.info("family_calendar_oauth",error instanceof ConnectionsError ? error.code : "check_unavailable"),
+      );
+    });
   const shutdown = () => {
     application.closeConnections();
     consumer.close();

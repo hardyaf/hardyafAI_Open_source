@@ -6,6 +6,7 @@ import android.media.MediaRecorder
 import family.hardy.home.model.DictationPhase
 import family.hardy.home.model.DictationState
 import java.io.File
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -25,12 +26,30 @@ internal class JournalDictation(
     private val append: (DictationTarget, String) -> Boolean,
 ) {
     private data class Clip(val file: File, val target: DictationTarget)
+    private val preferences = context.getSharedPreferences("hardy_home_voice", Context.MODE_PRIVATE)
     private var recorder: MediaRecorder? = null
-    private var clip: Clip? = null
+    private var clip: Clip? = restoreClip()
     private var limit: Job? = null
     private var upload: Job? = null
-    private val current = MutableStateFlow(DictationState())
+    private val current = MutableStateFlow(if (clip == null) DictationState() else DictationState(DictationPhase.Saved, "A recording is saved. Return to its original chat to transcribe or discard it."))
     val state = current.asStateFlow()
+
+    private fun restoreClip(): Clip? {
+        val serialized = preferences.getString("clip", null) ?: return null
+        return runCatching {
+        val value = JSONObject(serialized)
+        val name = value.getString("filename")
+        require(name == File(name).name && name.startsWith("journal-") && name.endsWith(".m4a"))
+        val file = File(File(context.cacheDir, "dictation"), name)
+        if (!file.isFile || file.length() < 12) { preferences.edit().remove("clip").apply(); null }
+        else Clip(file, DictationTarget(value.getString("profileId"), value.getString("conversationId")))
+        }.getOrNull()
+    }
+    private fun rememberClip(saved: Clip) {
+        val value = JSONObject().put("filename", saved.file.name).put("profileId", saved.target.profileId).put("conversationId", saved.target.conversationId)
+        check(preferences.edit().putString("clip", value.toString()).commit())
+    }
+    fun close() { leaveForeground(); upload?.cancel(); upload = null; limit?.cancel(); limit = null }
 
     fun toggle() {
         when (current.value.phase) {
@@ -70,6 +89,7 @@ internal class JournalDictation(
             }
             recorder = microphone
             clip = Clip(output, target)
+            rememberClip(requireNotNull(clip))
             current.value = DictationState(DictationPhase.Recording, "Recording. Pause whenever you like. Tap Stop when finished.")
             limit = scope.launch {
                 delay(MAX_RECORDING_MS)
@@ -78,6 +98,8 @@ internal class JournalDictation(
         } catch (_: Exception) {
             runCatching { candidate?.release() }
             file?.delete()
+            clip = null
+            preferences.edit().remove("clip").apply()
             current.value = DictationState(message = "Could not start the microphone. Check Hardy Home’s microphone access.")
         }
     }
@@ -126,6 +148,7 @@ internal class JournalDictation(
                     append(saved.target, text) -> {
                         saved.file.delete()
                         clip = null
+                        preferences.edit().remove("clip").commit()
                         current.value = DictationState(message = "Dictation added to your draft.")
                     }
                     else -> current.value = DictationState(DictationPhase.Saved, "Return to the original chat to add the transcript.")
@@ -146,6 +169,7 @@ internal class JournalDictation(
         runCatching { microphone?.release() }
         clip?.file?.delete()
         clip = null
+        preferences.edit().remove("clip").commit()
         current.value = DictationState()
     }
 

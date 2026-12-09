@@ -2,7 +2,7 @@ import { NativeDomainError } from "../native-contracts.ts";
 
 /** Optional code-point window over the versioned text projection. */
 export type GoogleBodyWindow={offset?:number;maxChars:number;version?:string};
-export type GoogleMessageReadInput={messageId:string;format?:"full"|"metadata"|"attachment";bodyWindow?:GoogleBodyWindow;
+export type GoogleMessageReadInput={messageId:string;format?:"full"|"metadata"|"attachment";headerMode?:"standard"|"all";bodyWindow?:GoogleBodyWindow;
   attachmentId?:string;partId?:string;filename?:string;mimeType?:string;delivery?:"inline"|"file"|"both"};
 export const googleBodyWindowProperty={type:"object",additionalProperties:false,required:["maxChars"],
   description:"Optional text window. Omit for the full available body. Offsets count Unicode code points; continue with nextOffset/version.",
@@ -11,11 +11,13 @@ function invalid():never{throw new NativeDomainError("invalid_google_read",400);
 function object(v:unknown):Record<string,unknown>{if(!v||typeof v!=="object"||Array.isArray(v))return invalid();return v as Record<string,unknown>;}
 export function googleMessageReadInput(value:unknown):GoogleMessageReadInput{
   const input=object(value);
-  if(Object.keys(input).some(k=>!["messageId","format","bodyWindow","attachmentId","partId","filename","mimeType","delivery"].includes(k))||
+  if(Object.keys(input).some(k=>!["messageId","format","headerMode","bodyWindow","attachmentId","partId","filename","mimeType","delivery"].includes(k))||
     typeof input.messageId!=="string"||!input.messageId||!/^[A-Za-z0-9_-]+$/.test(input.messageId))return invalid();
   if(input.format!==undefined&&!["full","metadata","attachment"].includes(String(input.format)))return invalid();
+  if(input.headerMode!==undefined&&!["standard","all"].includes(String(input.headerMode)))return invalid();
   if(input.delivery!==undefined&&!["inline","file","both"].includes(String(input.delivery)))return invalid();
   const result:GoogleMessageReadInput={messageId:input.messageId,...(input.format!==undefined?{format:input.format as GoogleMessageReadInput['format']}:{})};
+  if(input.headerMode!==undefined)result.headerMode=input.headerMode as GoogleMessageReadInput['headerMode'];
   if(input.delivery!==undefined)result.delivery=input.delivery as GoogleMessageReadInput['delivery'];
   if(input.format==='attachment'){
     if(input.bodyWindow!==undefined||(input.attachmentId===undefined)===(input.partId===undefined))return invalid();

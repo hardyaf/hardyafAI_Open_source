@@ -52,3 +52,14 @@ test("owner can choose local models and reasoning for native work without prescr
   assert.equal((await f.app.guard(f.binding,{toolName:"sessions_spawn",params:{task:"Test",model:"openai/hosted"}})).allow,false);
   f.setOwner(false);assert.equal((await f.app.guard(f.binding,{toolName:"session_status",params:{model:"ollama/another-local"}})).allow,false);
 });
+
+test("active skill authoring binds only the existing Main workspace skill source",()=>{
+ const withSkills={...configuration,skillsRoot:"/fixture/main/skills"};
+ const profile=buildWorkshopProfile(withSkills);
+ const config={agents:{defaults:{model:"ollama/local"},entries:{main:{...profile,workspace:"/fixture/main",model:"ollama/local"}}}};
+ assertWorkshopProfile(withSkills,"main",config);
+ assert(profile.sandbox.docker.binds.includes("/fixture/main/skills:/workspace/agent-skills:rw"));
+ for(const mutate of [(c:any)=>c.agents.entries.main.workspace="/other/workspace",(c:any)=>c.agents.entries.main.sandbox.docker.binds.push("/etc/private:/private:rw")]){
+  const changed=structuredClone(config);mutate(changed);assert.throws(()=>assertWorkshopProfile(withSkills,"main",changed));
+ }
+});

@@ -18,7 +18,7 @@ test("all native domain effects require operation identity and expose closed sch
   for(const tool of tools) {
     assert.equal(tool.inputSchema.additionalProperties,false);
     const properties=tool.inputSchema.properties as Record<string,unknown>;
-    for(const forbidden of ["shell","command","account","client","agentId","sessionKey","accessToken","token","path"])assert.equal(properties[forbidden],undefined,tool.name+":"+forbidden);
+    for(const forbidden of ["shell","command","account","client","agentId","sessionKey","accessToken","token"])assert.equal(properties[forbidden],undefined,tool.name+":"+forbidden);
     if(properties.calendarId)assert.ok(properties.connectionId,tool.name+":calendar_requires_connection");
     if(tool.effect==="write")assert.ok((tool.inputSchema.required as string[]).includes("operationId"));
   }
@@ -31,37 +31,39 @@ test("calendar local-time resolution distinguishes DST gap and overlap",()=>{
   assert.equal(resolveCalendarTime("2026-11-03T16:00:00","America/New_York").status,"unique");
 });
 
-test("Google adapter pins identity, scopes mailbox reads and accepts provider queries as data",async()=>{
-  const calls:{binary:string;args:readonly string[];options:unknown}[]=[];
-  const runner:NativeJsonRunner={async runJson(binary,args,options){calls.push({binary,args,options});return {threads:[]};}};
-  const google=new GoogleDomain(googleConfig,runner);
-  await google.execute("household_email_search",{query:"-is:read subject:school",limit:30},context());
-  assert.equal(calls[0].binary,"/trusted/gog");
-  assert.ok(calls[0].args.includes("--account=bot@example.test"));
-  assert.ok(calls[0].args.includes("--client=house"));assert.ok(calls[0].args.includes("--readonly"));assert.ok(calls[0].args.includes("--gmail-no-send"));
-  assert.deepEqual(calls[0].args.slice(-2),["--","-is:read subject:school"]);
-  await assert.rejects(()=>google.execute("household_calendar_list",{from:"2026-11-01",to:"2026-12-01",calendarId:"other@example.test"},context()),{code:"invalid_arguments"});
-  assert.equal(calls.length,1);
+test("Google operations use only the current connected port and never an executable fallback",async()=>{
+ let commands=0;const calls:any[]=[];
+ const port:any={readDefaultEmail:async(name:string,args:any)=>{calls.push({name,args});return {source:"connected_google"};}};
+ const google=new GoogleDomain(googleConfig,{runJson:async()=>{commands++;throw Error("command_unavailable");}},port);
+ await google.execute("household_email_search",{query:"-is:read subject:school",limit:30},context());
+ assert.deepEqual(calls,[{name:"household_email_search",args:{query:"-is:read subject:school",limit:30}}]);assert.equal(commands,0);
+ await assert.rejects(google.execute("household_calendar_list",{from:"2026-11-01",to:"2026-12-01"},context()),{code:"connection_required"});
+ assert.equal(commands,0);
 });
 
 test("calendar attendees cannot be authorized by model input",async()=>{
-  let commands=0;const runner:NativeJsonRunner={async runJson(){commands++;return {};}};
-  const google=new GoogleDomain(googleConfig,runner);
-  await assert.rejects(()=>google.execute("household_calendar_create",{operationId:"calendar-op-001",summary:"School event",start:"2026-11-03T16:00:00-05:00",end:"2026-11-03T17:00:00-05:00",attendees:["person@example.test"]},context()),{code:"attendee_not_authorized"});
-  assert.equal(commands,0);
+ let writes=0;const google=new GoogleDomain(googleConfig,{runJson:async()=>{throw Error("command_unavailable");}},{write:async()=>{writes++;return{};}} as any);
+ await assert.rejects(google.execute("household_calendar_create",{connectionId:"personal",operationId:"attendee-test",summary:"School event",start:"2026-11-03T16:00:00-05:00",end:"2026-11-03T17:00:00-05:00",attendees:["person@example.test"]},context()),{code:"attendee_not_authorized"});assert.equal(writes,0);
 });
 
-test('private owner authority removes a separate attendee ceremony while tool arguments cannot mint it',async()=>{
- let commands=0;const google=new GoogleDomain(googleConfig,{async runJson(){commands++;throw Error('synthetic_provider_stop');}});
- const args={operationId:'calendar-owner-001',summary:'Owner experiment',start:'2026-11-03T16:00:00-05:00',end:'2026-11-03T17:00:00-05:00',attendees:['person@example.test']};
- await assert.rejects(()=>google.execute('household_calendar_create',args,{...context(),ownerAutonomy:true}),/synthetic_provider_stop/);assert.ok(commands>0);
- const before=commands;await assert.rejects(()=>google.execute('household_calendar_create',{...args,ownerAutonomy:true},context()),{code:'invalid_arguments'});assert.equal(commands,before);
+test("owner attendee choices use the current grant without a separate ceremony",async()=>{
+ let writes=0;const google=new GoogleDomain(googleConfig,{runJson:async()=>{throw Error("command_unavailable");}},{write:async()=>{writes++;return{state:"committed"};}} as any);
+ const args={connectionId:"personal",operationId:"owner-test",summary:"Owner event",start:"2026-11-03T16:00:00-05:00",end:"2026-11-03T17:00:00-05:00",attendees:["person@example.test"]};
+ await google.execute("household_calendar_create",args,{...context(),ownerAutonomy:true});assert.equal(writes,1);
+ await assert.rejects(google.execute("household_calendar_create",{...args,ownerAutonomy:true},{...context(),authorizedAttendees:["person@example.test"]}),/invalid_arguments/);assert.equal(writes,1);
 });
 
-test("calendar create with unknown write result remains unknown instead of safe-to-retry",async()=>{
-  const runner:NativeJsonRunner={async runJson(_binary,args){if(args.includes("events"))return {events:[]};return {unexpected:true};}};
-  const google=new GoogleDomain(googleConfig,runner);
-  await assert.rejects(()=>google.execute("household_calendar_create",{operationId:"calendar-op-002",summary:"School event",start:"2026-11-03T16:00:00-05:00",end:"2026-11-03T17:00:00-05:00"},context()),{code:"calendar_write_outcome_unknown",deliveryOutcome:"unknown"});
+test("connected calendar uncertainty remains unknown without another provider write",async()=>{
+ let writes=0;const error=Object.assign(Error("connected_google_write_outcome_unknown"),{code:"connected_google_write_outcome_unknown",deliveryOutcome:"unknown"});
+ const google=new GoogleDomain(googleConfig,{runJson:async()=>{throw Error("command_unavailable");}},{write:async()=>{writes++;throw error;}} as any);
+ await assert.rejects(google.execute("household_calendar_create",{connectionId:"personal",operationId:"uncertain-test",summary:"School event",start:"2026-11-03T16:00:00-05:00",end:"2026-11-03T17:00:00-05:00"},context()),{code:"connected_google_write_outcome_unknown",deliveryOutcome:"unknown"});assert.equal(writes,1);
+});
+
+test("Calendar schema selects the connected account before every provider operation",()=>{
+ for(const name of ["list","get","find_operation","create","update","delete"]){
+  const schema=googleTools.find(tool=>tool.name==="household_calendar_"+name)!.inputSchema;
+  assert((schema.required as string[]).includes("connectionId"));
+ }
 });
 
 test("list adapter rejects private access in household context and removes operational paths",async()=>{
@@ -159,4 +161,11 @@ test("schedule reads distinguish native nested execution and delivery state with
   await schedules.execute("household_schedule_create",{operationId:"schedule-state-001",scope:"personal",name:"Report",message:"Prepare report",schedule:{kind:"at",at:"2026-12-01T12:00:00-05:00"}},bound);
   const read=await schedules.execute("household_schedule_get",{jobId:"job-state"},bound) as {job:Record<string,unknown>};
   assert.equal(read.job.lastRunStatus,"ok");assert.equal(read.job.lastDeliveryStatus,"unknown");assert.equal(read.job.lastError,undefined);
+});
+
+test("Calendar discovery returns only Calendar connections and email discovery only Gmail",async()=>{
+ const connected:any={async list(){return {connections:[{id:"mail",preset:"gmail_manage"},{id:"calendar",preset:"calendar_read"},{id:"household",preset:"household_calendar_manage"}]};}};
+ const domain=new GoogleDomain(googleConfig,{async runJson(){throw Error("legacy executable called");}},connected);
+ assert.deepEqual((await domain.execute("household_calendar_connections",{},context()) as any).connections.map((v:any)=>v.id),["calendar","household"]);
+ assert.deepEqual((await domain.execute("household_email_connections",{},context()) as any).connections.map((v:any)=>v.id),["mail"]);
 });

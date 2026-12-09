@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -98,6 +99,8 @@ fun HardyHomeScreen(
     onRefresh: () -> Unit,
     loadThumbnail: suspend (ArtifactCard) -> Bitmap? = { null },
     onOpenArtifact: (ArtifactCard) -> Unit = {},
+    onImageControl: (String, String) -> Unit = { _, _ -> },
+    onImageRefresh: () -> Unit = {},
     dictation: DictationState = DictationState(),
     onDiscardDictation: () -> Unit = {},
 ) {
@@ -121,6 +124,23 @@ fun HardyHomeScreen(
                             state.artifacts.filter { it.isConversationImage(state.selectedConversationId) }.associateBy { it.id }
                         }
                         TranscriptPanel(state.messages, images, loadThumbnail, onOpenArtifact, Modifier.widthIn(max = 760.dp).fillMaxSize())
+                    }
+                }
+                LaunchedEffect(state.selectedConversationId, state.imageRequests.isNotEmpty()) {
+                    while (state.imageRequests.isNotEmpty()) {
+                        kotlinx.coroutines.delay(4000)
+                        onImageRefresh()
+                    }
+                }
+                state.imageRequests.forEach { job ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (job.stopping) "Stopping image…" else when (job.state) {
+                            "pending" -> "Waiting for an idle window"
+                            "rendering" -> "Drawing…"
+                            else -> "Image queued"
+                        })
+                        if (job.state == "pending") TextButton(onClick = { onImageControl(job.id,"start") }) { Text("Start now") }
+                        TextButton(enabled = !job.stopping, onClick = { onImageControl(job.id,"stop") }) { Text("Stop image") }
                     }
                 }
                 ChatStatusRow(state)
@@ -336,7 +356,7 @@ private fun MessageBubble(
             modifier = Modifier.widthIn(max = if (fromUser) 560.dp else 680.dp),
         ) {
             SelectionContainer {
-                Text(
+                MarkdownMessage(
                     text = message.text,
                     color = if (fromUser) Color.White else Ink,
                     fontSize = 16.sp,
@@ -359,7 +379,7 @@ private fun MessageBubble(
                     ChatImageThumbnail(artifact, loadThumbnail, onOpenArtifact, Modifier.padding(top = 6.dp))
                 }
             }
-            Text(message.timeLabel, color = MutedInk, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+            Text(listOfNotNull(message.timeLabel.takeIf { it.isNotBlank() }, message.delivery).joinToString(" · "), color = MutedInk, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }
@@ -397,7 +417,7 @@ private fun Composer(
     dictation: DictationState,
 ) {
     val focusManager = LocalFocusManager.current
-    val writable = state.conversations.firstOrNull { it.id == state.selectedConversationId }?.canWrite != false
+    val writable = state.conversations.firstOrNull { it.id == state.selectedConversationId }?.canReply != false
     val canSend = !dictation.blocksSend && !state.sending && writable &&
         (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && HouseholdCapability.Chat in state.capabilities
     Surface(color = Color.White, shadowElevation = 2.dp) {
@@ -534,7 +554,7 @@ private fun ConversationRow(
             .clickable(enabled = enabled, onClick = onClick)
             .padding(12.dp),
     ) {
-        Text(if (conversation.isShared) "⌂" else "◯", color = if (selected) BrandBlue else MutedInk)
+        Text(if (conversation.isShared) "âŒ‚" else "â—¯", color = if (selected) BrandBlue else MutedInk)
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(conversation.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)

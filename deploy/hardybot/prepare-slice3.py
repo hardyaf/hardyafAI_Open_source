@@ -20,7 +20,7 @@ IDENTIFIER = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 SNOWFLAKE = re.compile(r"^[0-9]{15,22}$")
 POLICY = "hardy-household-task-boundary"
 CORE_TOOLS = ["get_goal", "create_goal", "update_goal", "sessions_spawn", "sessions_yield", "session_status",
-              "subagents", "sessions_send", "tool_search", "tool_describe", "tool_call", "progress_card"]
+              "subagents", "sessions_send", "tool_search", "tool_describe", "dispatch_action", "progress_card"]
 PUBLIC_WEB_TOOLS = ["web_search", "web_fetch"]
 HOUSEHOLD_POLICY = """Use the admitted household task context and current scoped capability index.
 Load only matching household domain skills and compose typed tools. Native goals,
@@ -188,6 +188,8 @@ def main():
     if domains_active in {config_path, native_output, native_active, rules_path}:
         fail("slice3_domains_authority_path_invalid")
     agents = mapping(native.setdefault("agents", {}))
+    if "list" in agents:
+        fail("slice3_legacy_agent_list_requires_explicit_migration")
     entries = mapping(agents.setdefault("entries", {}))
     if "main" not in entries:
         fail("slice3_main_agent_required")
@@ -202,10 +204,20 @@ def main():
     if not any(value.startswith("household_task_") for value in family_tools):
         fail("slice3_task_tool_contracts_required")
     plugin_entries = mapping(plugins.setdefault("entries", {}))
+    for plugin in plugin_entries.values():
+        permission = mapping(mapping(plugin).get("hooks", {}))
+        if "allowPromptInjection" not in permission:
+            continue
+        previous = permission.pop("allowPromptInjection")
+        current = permission.get("allowPromptModification", previous)
+        if type(previous) is not bool or current is not previous:
+            fail("slice3_plugin_prompt_permission_requires_explicit_merge")
+        permission["allowPromptModification"] = previous
     own = mapping(plugin_entries.setdefault("hardy-household", {}))
     own["enabled"] = True
     hooks = mapping(own.setdefault("hooks", {}))
-    hooks.update({"allowConversationAccess": True, "allowPromptInjection": True})
+    hooks["allowConversationAccess"] = True
+    hooks.setdefault("allowPromptModification", True)
     own_config = mapping(own.setdefault("config", {}))
     own_config["domainConfigurationPath"] = str(domains_active)
     if args.control_environment:
@@ -240,16 +252,30 @@ def main():
         search.update({"rememberAcrossConversations": False, "sources": ["memory"]})
         mapping(search.setdefault("experimental", {}))["sessionMemory"] = False
     mapping(native.setdefault("cron", {}))["enabled"] = args.enable_scheduling
-    # Installed skill workshop mode off disables both detached per-turn review
-    # and automatic weekly collection-review producers; pending is not a kill.
-    mapping(mapping(mapping(native.setdefault("skills", {})).setdefault("workshop", {})).setdefault("autonomous", {}))["mode"] = "off"
+    # Preserve the disabled background Workshop review policy after its move to a bundled plugin.
+    legacy_workshop = mapping(mapping(native.get("skills", {})).pop("workshop", {}))
+    workshop = mapping(mapping(plugin_entries.setdefault("skill-workshop", {})).setdefault("config", {}))
+    if "maxSkillBytes" in legacy_workshop:
+        workshop.setdefault("maxSkillBytes", legacy_workshop["maxSkillBytes"])
+    autonomous = mapping(workshop.setdefault("autonomous", {}))
+    legacy_autonomous = mapping(legacy_workshop.get("autonomous", {}))
+    if "channelNotices" in legacy_autonomous:
+        autonomous.setdefault("channelNotices", legacy_autonomous["channelNotices"])
+    autonomous["mode"] = "off"
+    mapping(mapping(native.setdefault("meta", {})).setdefault("migrations", {}))["skillWorkshopPlugin"] = True
     # Native current-session progress plans own safe post-effect follow-up;
     # subagents always deny progress_card and restricted profiles exclude it.
     mapping(native.setdefault("tools", {}))["updatePlan"] = True
     defaults = mapping(agents.setdefault("defaults", {}))
     defaults.setdefault("userTimezone", "America/New_York")
-    mapping(defaults.setdefault("heartbeat", {}))["every"] = "0m"
-    # Verified AgentsDefaultsSchema in installed OpenClaw 2026.9.8: this disables
+    # 2026.12.1 moved heartbeats to ordinary automations. Only retire disabled rules.
+    for agent in [defaults, *entries.values()]:
+        agent = mapping(agent)
+        if "heartbeat" in agent:
+            if mapping(agent["heartbeat"]).get("every") != "0m":
+                fail("slice3_active_heartbeat_requires_explicit_migration")
+            del agent["heartbeat"]
+    # Verified AgentsDefaultsSchema in installed OpenClaw 2026.12.1: this disables
     # automatic named workspace bootstrap and startup daily-memory injection even
     # if the household plugin is absent. Selected plugin context remains separate.
     defaults["contextInjection"] = "never"
@@ -272,9 +298,7 @@ def main():
             tool_policy(entry, append_unique(family_tools, PUBLIC_WEB_TOOLS) if agent in web_agents else family_tools)
             subagents = mapping(entry.setdefault("subagents", {}))
             subagents["allowAgents"] = append_unique(subagents.get("allowAgents", []), [agent, "household-analysis", "household-diagnostics"])
-        mapping(entry.setdefault("heartbeat", {}))["every"] = "0m"
     # Main still serves the existing owner when no family routing is supplied.
-    mapping(mapping(entries["main"]).setdefault("heartbeat", {}))["every"] = "0m"
     tool_policy(mapping(entries["main"]), append_unique(family_tools, PUBLIC_WEB_TOOLS) if "main" in web_agents else family_tools)
     main_subagents = mapping(mapping(entries["main"]).setdefault("subagents", {}))
     main_subagents["allowAgents"] = append_unique(main_subagents.get("allowAgents", []), ["main", "household-analysis", "household-diagnostics"])

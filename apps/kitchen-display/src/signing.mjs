@@ -24,7 +24,7 @@ export function p1363ToDer(value) {
 const isDisplayPath = path => path.startsWith('/v1/display/') && !/[\r\n]/.test(path);
 
 async function encodeRequest(method, path, timestamp, nonce, body) {
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(body)));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', typeof body === 'string' ? encoder.encode(body) : body));
   return [method.toUpperCase(), path, timestamp, nonce, Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')].join('\n');
 }
 

@@ -5,6 +5,7 @@ export type Capability = "chat" | "voiceInput" | "attachImages" | "viewHousehold
 
 export type FamilyProfile = {
   id: string; displayName: string; initials: string; agentId: string; role: HouseholdRole;
+  webLayout?: "simple";
   color: string; status: ProfileStatus; statusDetail: string; capabilities: Capability[];
 };
 export type PromptPreset = { id: string; label: string; description: string; allowedRoles: HouseholdRole[] };
@@ -23,11 +24,13 @@ export type SubmissionReceipt = {
 };
 export type HouseholdAgentEvent = {
   sessionKey: string; runId: string | null; phase: "changed" | "complete" | "failed" | "cancelled";
+  terminalHint?: boolean;
 };
 export type HouseholdAgentRunState = {
   status: "queued" | "running" | "complete" | "failed" | "cancelled" | "unknown";
   runId: string | null; updatedAt: string | null;
   continuationPending?: boolean; goalId?: string; sessionId?: string; phase?: string;
+  failureCode?: "native_context_overflow";
 };
 export type HouseholdSnapshot = {
   maxActiveRuns: number; activeRuns: number; queuedRuns: number; recoveryRequiredRuns?: number;

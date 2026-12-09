@@ -5,7 +5,7 @@ import path from "node:path";
 import { PlatformError } from "./errors.ts";
 
 export type ArtifactAudience = "private" | "household";
-export type ArtifactPrincipal = { profileId: string; canReadHousehold: boolean };
+export type ArtifactPrincipal = { profileId: string; canReadHousehold: boolean; familyFiles?: boolean };
 export type ArtifactScope = {
   ownerProfileId: string;
   conversationId: string;
@@ -18,6 +18,7 @@ export type ArtifactMetadata = ArtifactScope & {
   filename: string;
   mimeType: string;
   kind: "input" | "output" | "evidence";
+  parentArtifactId?: string;
   byteLength: number;
   sha256: string;
   createdAt: string;
@@ -28,10 +29,11 @@ export type ArtifactInput = {
   mimeType: string;
   kind: ArtifactMetadata["kind"];
   idempotencyKey?: string;
+  parentArtifactId?: string;
 };
 
 const mimeTypes = new Set([
-  "image/png", "image/jpeg", "image/webp", "application/pdf",
+  "image/png", "image/jpeg", "image/webp", "application/pdf", "audio/webm", "audio/mp4",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "text/plain", "text/csv", "text/x-python", "application/json", "text/html", "image/svg+xml",
 ]);
@@ -52,14 +54,17 @@ function validateScope(scope: ArtifactScope): void {
   if (![scope.ownerProfileId, scope.conversationId, scope.taskId].every((value) => typeof value === "string" && scopePattern.test(value)) ||
     !["private", "household"].includes(scope.audience)) throw new PlatformError("artifact_scope_invalid", 400);
 }
-function authorize(metadata: ArtifactScope, principal: ArtifactPrincipal, write = false): void {
+function authorize(metadata: ArtifactScope & Partial<Pick<ArtifactMetadata,"kind"|"filename">>, principal: ArtifactPrincipal, write = false): void {
   if (metadata.ownerProfileId === principal.profileId) return;
+  if (!write && principal.familyFiles && (metadata.kind === "input" || metadata.kind === "output" || metadata.kind === "evidence" && ["dictation.txt","document-extraction.json"].includes(metadata.filename ?? ""))) return;
   if (!write && metadata.audience === "household" && principal.canReadHousehold) return;
   throw new PlatformError("artifact_not_found", 404);
 }
 function assertMedia(bytes: Buffer, mimeType: string): void {
   if (!mimeTypes.has(mimeType)) throw new PlatformError("artifact_media_unsupported", 415);
   const signatures: Record<string, boolean> = {
+    "audio/mp4": bytes.length >= 12 && bytes.toString("ascii", 4, 8) === "ftyp",
+    "audio/webm": bytes.length >= 12 && bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])),
     "image/png": bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
     "image/jpeg": bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255,
     "image/webp": bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP",
@@ -129,6 +134,7 @@ export class ArtifactStore {
       validateScope(metadata);
       if (metadata.id !== id || metadata.schemaVersion !== 1 || !(mimeTypes.has(metadata.mimeType) || metadata.kind === "output" && metadata.mimeType === "application/octet-stream") ||
         !/^[0-9a-f]{64}$/.test(metadata.sha256) || !Number.isSafeInteger(metadata.byteLength) ||
+        metadata.parentArtifactId !== undefined && !idPattern.test(metadata.parentArtifactId) ||
         metadata.byteLength < 0 || metadata.kind !== "output" && metadata.byteLength > this.maxBytes ||
         !["input", "output", "evidence"].includes(metadata.kind) || !safeFilename(metadata.filename) ||
         !Number.isFinite(Date.parse(metadata.createdAt))) throw new PlatformError("artifact_storage_invalid", 503);
@@ -144,6 +150,22 @@ export class ArtifactStore {
     const metadata = await this.metadata(id);
     authorize(metadata, principal);
     return metadata;
+  }
+
+  async findOutput(scope: ArtifactScope, principal: ArtifactPrincipal, key: string) {
+    const id = this.operationId(scope, key);
+    try {
+      const artifact = await this.get(id, principal);
+      if (artifact.kind !== "output" || artifact.audience !== scope.audience) throw new PlatformError("artifact_operation_conflict", 409);
+      return artifact;
+    } catch (error) {
+      if (error instanceof PlatformError && error.code === "artifact_not_found") return undefined;
+      throw error;
+    }
+  }
+
+  private operationId(scope: ArtifactScope, key: string) {
+    return "artifact-" + hash(JSON.stringify([scope.ownerProfileId, scope.conversationId, scope.taskId, key]));
   }
 
   async read(id: string, principal: ArtifactPrincipal): Promise<{ metadata: ArtifactMetadata; bytes: Buffer }> {
@@ -172,9 +194,15 @@ export class ArtifactStore {
     return result.metadata;
   }
 
+  private async provenance(id: string | undefined, principal: ArtifactPrincipal) {
+    if (id === undefined) return {};
+    await this.get(id, principal);
+    return { parentArtifactId: id };
+  }
+
   /** Trusted native file capture reuses this store and its scope; no publishing tool or file-size cap. */
   async importOutput(scope: ArtifactScope, principal: ArtifactPrincipal,
-    input: { filename: string; mimeType: string; idempotencyKey: string },
+    input: { filename: string; mimeType: string; idempotencyKey: string; parentArtifactId?: string },
     capture: (destination: string) => Promise<void>, assertCurrent: () => void): Promise<ArtifactMetadata> {
     validateScope(scope); authorize(scope, principal, true); assertCurrent();
     if (!this.root) throw new PlatformError("artifact_storage_unavailable", 503);
@@ -197,7 +225,7 @@ export class ArtifactStore {
       } finally { await handle.close(); }
       assertCurrent();
       const id = "artifact-" + hash(JSON.stringify([scope.ownerProfileId, scope.conversationId, scope.taskId, input.idempotencyKey, sha256]));
-      const metadata: ArtifactMetadata = { ...scope, id, schemaVersion: 1, filename: input.filename, mimeType: input.mimeType,
+      const metadata: ArtifactMetadata = { ...scope, ...await this.provenance(input.parentArtifactId, principal), id, schemaVersion: 1, filename: input.filename, mimeType: input.mimeType,
         kind: "output", byteLength, sha256, createdAt: new Date().toISOString() };
       const manifest = await open(path.join(stage, "manifest.json"), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow, 0o600);
       try { await manifest.writeFile(JSON.stringify(metadata)); await manifest.sync(); } finally { await manifest.close(); }
@@ -206,7 +234,7 @@ export class ArtifactStore {
       catch (error) {
         if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
         const existing = await this.get(id, principal);
-        if (existing.sha256 !== sha256 || existing.filename !== metadata.filename || existing.mimeType !== metadata.mimeType) throw new PlatformError("artifact_operation_conflict", 409);
+        if (existing.sha256 !== sha256 || existing.filename !== metadata.filename || existing.mimeType !== metadata.mimeType || existing.parentArtifactId !== metadata.parentArtifactId) throw new PlatformError("artifact_operation_conflict", 409);
         return existing;
       }
       const directory = await open(path.join(this.root, "objects"), constants.O_RDONLY);
@@ -230,16 +258,15 @@ export class ArtifactStore {
       throw new PlatformError("artifact_operation_invalid", 400);
     }
     assertMedia(input.bytes, input.mimeType);
-    const identity = JSON.stringify([scope.ownerProfileId, scope.conversationId, scope.taskId, input.idempotencyKey ?? randomUUID()]);
-    const id = "artifact-" + hash(identity);
+    const id = this.operationId(scope, input.idempotencyKey ?? randomUUID());
     const metadata: ArtifactMetadata = {
-      ...scope, id, schemaVersion: 1, filename: input.filename, mimeType: input.mimeType,
+      ...scope, ...await this.provenance(input.parentArtifactId, principal), id, schemaVersion: 1, filename: input.filename, mimeType: input.mimeType,
       kind: input.kind, byteLength: input.bytes.length, sha256: hash(input.bytes), createdAt: new Date().toISOString(),
     };
     const same = (existing: ArtifactMetadata) => existing.sha256 === metadata.sha256 &&
       existing.ownerProfileId === scope.ownerProfileId && existing.conversationId === scope.conversationId &&
       existing.taskId === scope.taskId && existing.audience === scope.audience &&
-      existing.kind === metadata.kind && existing.mimeType === metadata.mimeType && existing.filename === metadata.filename;
+      existing.parentArtifactId === metadata.parentArtifactId && existing.kind === metadata.kind && existing.mimeType === metadata.mimeType && existing.filename === metadata.filename;
     try {
       const existing = await this.metadata(id);
       if (!same(existing)) throw new PlatformError("artifact_operation_conflict", 409);
@@ -272,18 +299,18 @@ export class ArtifactStore {
     }
   }
 
-  async list(principal: ArtifactPrincipal, filter: { conversationId: string; taskId?: string; limit?: number }) {
+  async list(principal: ArtifactPrincipal, filter: { conversationId?: string; taskId?: string; limit?: number }) {
     if (!this.root) throw new PlatformError("artifact_storage_unavailable", 503);
-    if (!scopePattern.test(filter.conversationId) || (filter.taskId && !scopePattern.test(filter.taskId))) throw new PlatformError("artifact_scope_invalid", 400);
+    if (filter.conversationId !== undefined && !scopePattern.test(filter.conversationId) || (filter.taskId && !scopePattern.test(filter.taskId))) throw new PlatformError("artifact_scope_invalid", 400);
     if (filter.limit !== undefined && (!Number.isSafeInteger(filter.limit) || filter.limit < 1)) throw new PlatformError("artifact_limit_invalid", 400);
-    const limit = Math.min(filter.limit ?? 100, 200);
+    const limit = filter.limit ?? 100;
     const entries = await opendir(path.join(this.root, "objects"));
     const items: ArtifactMetadata[] = [];
     for await (const entry of entries) {
       if (!entry.isDirectory() || !idPattern.test(entry.name)) continue;
       const metadata = await this.metadata(entry.name);
       try { authorize(metadata, principal); } catch { continue; }
-      if (metadata.conversationId === filter.conversationId && (!filter.taskId || metadata.taskId === filter.taskId)) items.push(metadata);
+      if ((!filter.conversationId || metadata.conversationId === filter.conversationId) && (!filter.taskId || metadata.taskId === filter.taskId)) items.push(metadata);
     }
     items.sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id));
     return { items: items.slice(0, limit), truncated: items.length > limit };

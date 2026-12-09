@@ -1,5 +1,19 @@
 # Managed household memory
 
+## Owner data access (November 29, 2026)
+
+The private owner's Jarvis sessions can create, read, edit and remove authorized
+data without a managed-page name, immutable-recipe rule, card/OCR prerequisite,
+later-prompt requirement or question form. Existing domain tools are conveniences.
+Canonical Knowledge/source/note/list file access includes arbitrary data names/types
+and writable history. Original documents and extractions can be opened in the
+workshop and saved as edited versions; retaining an earlier version does not prevent
+editing it again. New intake formats and data systems may be built in the persistent
+workshop. Current identity, audience/account permissions and secret custody still
+apply. Data formats, revision checks and arithmetic protect consistency rather than
+prescribing the model's reasoning or a fixed tool sequence.
+
+
 Updated November 4, 2026. This describes the managed memory implementation and
 its boundaries. [Current status](current-status.md) owns deployment, model and
 acceptance evidence. Passing source/lifecycle contracts does not establish that

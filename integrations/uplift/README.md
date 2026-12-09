@@ -1,7 +1,7 @@
 # Uplift receipt authority bridge
 
 Implemented acceptance policy 2 supports source-linked semantic interpretation,
-current human clarification, and private PDF/XLSX projections while retaining
+current human clarification, and PDF/XLSX projections in the requesting chat while retaining
 storage schema 1. Nonmonetary interpretation uses an exact source quote plus a
 normalized value, rationale and explicit ambiguity; see
 [source linked interpretation](#source-linked-interpretation) and the owning

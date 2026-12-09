@@ -1,6 +1,6 @@
 # Scheduled notice authorization
 
-Implemented source boundary, November 4, 2026. Scheduling remains disabled and historical jobs remain retained and disabled. Provider and owner delivery acceptance is still open.
+Implemented source boundary, November 4, 2026. The scheduler uses the existing native engine and durable queue. The 11 historical jobs remain retained and disabled. The app channel appends idempotent native transcript messages and maintains a small delivery index for signed, reconnectable phone notification reads. Each scheduled run keeps current owner/account/audience access; private owner work may use the persistent workshop and optional skills.
 
 The native scheduler owns jobs, execution, announcements and its durable outbound queue. The household adapter uses an opaque delivery-only native session key derived from each existing declaration key. The native job owner keeps the originating conversation session unchanged. No second queue, identity store, scheduler or message ledger is introduced. Native job listing is filtered by the existing owner after native pagination because delivery sessions differ from conversation sessions.
 
@@ -13,3 +13,6 @@ The installed OpenClaw 2026.9.8 reuses a saved `preparedBatch` on retries and do
 The preparation guard reuses the existing protected configuration loader and native scheduler lookup. It does not fetch provider URLs, accept model-authored recipients or create message-content routing heuristics. Route failures and policy lookup failures suppress preparation. Unknown sends remain unknown and must be reconciled through existing native delivery state rather than blindly replayed.
 
 A provider-free installed-SDK contract test uses a scoped fake channel registry and the actual native hook runner/preparation implementation. It verifies that current authorization permits preparation and route revocation produces a suppressed entry before any provider send. It does not claim actual provider delivery or retry cancellation. Broader native workflow acceptance and any schedule activation remain separate work.
+
+
+Android 0.8.0 adds a visible remote-messaging foreground service for this household message connection. It uses the enrolled device signature, long-polls notification metadata without inference, catches up from a durable device cursor and opens the originating conversation from an alert. Notification permission and a connection to the home server are needed. Pause stops the listener; reopening the app can resume it through the notification control. Android force-stop prevents background operation until the app is opened again. No hosted push service or new provider credential is introduced. The foreground service type follows https://developer.android.com/develop/background-work/services/fgs/service-types .

@@ -2,6 +2,7 @@ export function createSidebar({ api, element, context, select, changed, removed,
   const $ = id => document.getElementById(id);
   const rail = $('conversation-sidebar');
   const mobile = matchMedia('(max-width: 720px)');
+  const usesDrawer = () => mobile.matches || context().profile?.webLayout === 'simple';
   let folders = [];
   let foldersReady = false;
   let active = false;
@@ -25,18 +26,18 @@ export function createSidebar({ api, element, context, select, changed, removed,
     return node;
   };
   function drawer(open, restore = true) {
-    const visible = active && mobile.matches && open;
+    const visible = active && usesDrawer() && open;
     $('workspace').dataset.sidebarOpen = String(visible);
-    $('sidebar-toggle').hidden = !active || !mobile.matches;
+    $('sidebar-toggle').hidden = !active || !usesDrawer();
     $('sidebar-toggle').setAttribute('aria-expanded', String(visible));
-    $('sidebar-close').hidden = !mobile.matches;
+    $('sidebar-close').hidden = !usesDrawer();
     $('sidebar-backdrop').hidden = !visible;
-    rail.inert = mobile.matches && !visible;
-    rail.setAttribute('aria-hidden', String(mobile.matches && !visible));
+    rail.inert = usesDrawer() && !visible;
+    rail.setAttribute('aria-hidden', String(usesDrawer() && !visible));
     $('chat-area').inert = visible;
     $('library').inert = visible;
     if (visible) $('sidebar-close').focus();
-    else if (restore && active && mobile.matches) $('sidebar-toggle').focus();
+    else if (restore && active && usesDrawer()) $('sidebar-toggle').focus();
   }
   function edit(kind, id, value = '') {
     if (busy) return;
@@ -186,7 +187,7 @@ export function createSidebar({ api, element, context, select, changed, removed,
       if (busy) return;
       menu = editor = undefined;
       select(chat.id);
-      if (mobile.matches) { drawer(false, false); $('chat-title').focus(); }
+      if (usesDrawer()) { drawer(false, false); $('chat-title').focus(); }
     }, 'chat-open-' + chat.id);
     open.className = 'conversation';
     open.setAttribute('aria-current', String(chat.id === context().selectedId));
@@ -293,6 +294,14 @@ export function createSidebar({ api, element, context, select, changed, removed,
     const selection = focused?.selectionStart === undefined ? null : [focused.selectionStart,focused.selectionEnd];
     const query = $('filter').value.trim().toLowerCase();
     const chats = context().conversations.filter(chat => [chat.title,...(chat.tags ?? [])].some(value => value.toLowerCase().includes(query)));
+    if (context().profile?.webLayout === 'simple') {
+      const ordinary = chats.filter(chat => !(chat.ownerProfileId === context().profile.id && chat.tags?.includes('hardy-home-tasks')));
+      $('conversations').replaceChildren(...ordinary.map(chatRow));
+      if (!ordinary.length && query) $('conversations').append(element('p','No matching conversations.','empty'));
+      $('folder-controls').replaceChildren();
+      $('sidebar-status').textContent = '';
+      return;
+    }
     const ordered = [...folders].sort((a,b) => a.name.localeCompare(b.name));
     const known = new Set(folders.map(folder => folder.id));
     const groups = [...ordered.map(folder => ({folder,chats:chats.filter(chat => chat.folderId===folder.id)})),{folder:null,chats:chats.filter(chat => !known.has(chat.folderId))}];
@@ -314,6 +323,7 @@ export function createSidebar({ api, element, context, select, changed, removed,
     }
   }
   async function load() {
+    if (context().profile?.webLayout === 'simple') return;
     const current=generation,revision=++loadRevision;
     try {
       const result=await api('GET',folderPath());
@@ -335,21 +345,21 @@ export function createSidebar({ api, element, context, select, changed, removed,
       event.preventDefault();
       if (editor) cancelEditor();
       else if (menu) { const key=(menu.kind==='chat'?'chat-actions-':'folder-actions-')+menu.id;menu=undefined;render(key); }
-      else if (mobile.matches) drawer(false);
+      else if (usesDrawer()) drawer(false);
     }
-    if (event.key==='Tab' && mobile.matches && $('workspace').dataset.sidebarOpen==='true') {
+    if (event.key==='Tab' && usesDrawer() && $('workspace').dataset.sidebarOpen==='true') {
       const nodes=[...rail.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),summary')].filter(node => node.getClientRects().length);
       if (event.shiftKey && document.activeElement===nodes[0]) { event.preventDefault();nodes.at(-1)?.focus(); }
       else if (!event.shiftKey && document.activeElement===nodes.at(-1)) { event.preventDefault();nodes[0]?.focus(); }
     }
   });
   $('library-tabs').addEventListener('click',event => {
-    if (mobile.matches && event.target.closest('button') && !$('library').hidden) {
+    if (usesDrawer() && event.target.closest('button') && !$('library').hidden) {
       drawer(false,false);
       $('library-title').focus();
     }
   });
-  $('connections-open').addEventListener('click',() => { if (mobile.matches) drawer(false,false); });
+  $('connections-open').addEventListener('click',() => { if (usesDrawer()) drawer(false,false); });
   mobile.addEventListener('change',() => drawer(false,false));
   return {
     render,load,

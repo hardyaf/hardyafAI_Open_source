@@ -7,7 +7,9 @@
     "onStartup": true
   },
   "contracts": {
+    "imageGenerationProviders": ["hardy-local"],
     "tools": [
+      "household_image_controls",
       "household_analysis_publish_output",
       "household_analysis_publish_report",
       "household_analysis_result",
@@ -27,27 +29,22 @@
       "household_contacts_operation_status",
       "household_contacts_revise",
       "household_contacts_revisions",
+      "household_contacts_save",
       "household_contacts_search",
       "household_diagnostics_evidence",
       "household_diagnostics_system_status",
       "household_display_publish",
       "household_documents_extract",
+      "household_documents_files_read",
+      "household_documents_files_write",
       "household_documents_read_extraction",
       "household_effects_inspect",
       "household_email_connections",
-      "household_email_draft_delete",
       "household_email_draft_get",
-      "household_email_draft_save",
-      "household_email_draft_send",
       "household_email_drafts",
-      "household_email_label_delete",
-      "household_email_label_save",
       "household_email_labels",
-      "household_email_modify",
       "household_email_read",
       "household_email_search",
-      "household_email_send",
-      "household_email_trash",
       "household_lists_capture",
       "household_lists_complete",
       "household_lists_display",
@@ -58,10 +55,13 @@
       "household_lists_search_notes",
       "household_memory_annotate",
       "household_memory_compile",
+      "household_memory_files_read",
+      "household_memory_files_write",
       "household_memory_get",
       "household_memory_remember",
       "household_memory_save_recipe",
       "household_memory_search",
+      "household_memory_search_chats",
       "household_memory_source_forget",
       "household_memory_source_list",
       "household_memory_source_read",
@@ -79,6 +79,8 @@
       "household_receipts_evidence_add",
       "household_receipts_evidence_list",
       "household_receipts_evidence_read",
+      "household_receipts_household_read",
+      "household_receipts_household_write",
       "household_receipts_operation_get",
       "household_receipts_project_context",
       "household_receipts_project_list",
@@ -110,13 +112,17 @@
       "household_task_finish",
       "household_task_select_domains",
       "household_task_stop",
-      "household_task_verify_outcome"
+      "household_task_verify_outcome",
+      "household_bank"
     ],
     "trustedToolPolicies": [
       "hardy-household-task-boundary"
     ]
   },
   "toolMetadata": {
+    "household_image_controls": {
+      "optional": true
+    },
     "household_analysis_publish_output": {
       "optional": true
     },
@@ -198,43 +204,19 @@
     "household_email_connections": {
       "optional": true
     },
-    "household_email_draft_delete": {
-      "optional": true
-    },
     "household_email_draft_get": {
-      "optional": true
-    },
-    "household_email_draft_save": {
-      "optional": true
-    },
-    "household_email_draft_send": {
       "optional": true
     },
     "household_email_drafts": {
       "optional": true
     },
-    "household_email_label_delete": {
-      "optional": true
-    },
-    "household_email_label_save": {
-      "optional": true
-    },
     "household_email_labels": {
-      "optional": true
-    },
-    "household_email_modify": {
       "optional": true
     },
     "household_email_read": {
       "optional": true
     },
     "household_email_search": {
-      "optional": true
-    },
-    "household_email_send": {
-      "optional": true
-    },
-    "household_email_trash": {
       "optional": true
     },
     "household_lists_capture": {
@@ -277,6 +259,9 @@
       "optional": true
     },
     "household_memory_search": {
+      "optional": true
+    },
+    "household_memory_search_chats": {
       "optional": true
     },
     "household_memory_source_forget": {
@@ -425,6 +410,30 @@
     },
     "household_task_verify_outcome": {
       "optional": true
+    },
+    "household_memory_files_read": {
+      "optional": true
+    },
+    "household_memory_files_write": {
+      "optional": true
+    },
+    "household_documents_files_read": {
+      "optional": true
+    },
+    "household_documents_files_write": {
+      "optional": true
+    },
+    "household_contacts_save": {
+      "optional": true
+    },
+    "household_receipts_household_read": {
+      "optional": true
+    },
+    "household_receipts_household_write": {
+      "optional": true
+    },
+    "household_bank": {
+      "optional": true
     }
   },
   "configSchema": {
@@ -442,6 +451,22 @@
       "domainConfigurationPath": {
         "type": "string",
         "minLength": 1
+      }
+    }
+  },
+  "channels": [
+    "hardy-home"
+  ],
+  "channelConfigs": {
+    "hardy-home": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       }
     }
   }

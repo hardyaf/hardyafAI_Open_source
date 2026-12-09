@@ -11,7 +11,7 @@ Slice 3 source includes conversation media capture/import/upload, linked clarifi
 explicit action approval buttons, native task progress and goal controls, Rolodex lookup
 with history and card sources, personal/shared lists and knowledge, receipt review, and
 safe output previews. Available views and actions follow current server authorization;
-children remain conversation-only. No model picker, terminal or raw tool controls appear
+the released child profiles have a conversation-only path. The [household architecture](../../docs/household-jarvis.md) governs migration to one shared agent for every signed member. No model picker, terminal or raw tool controls appear
 in the household interface.
 
 These features are implemented source, not a functionality certification. Build and startup
@@ -35,6 +35,14 @@ The development-signed APK is `app/build/outputs/apk/debug/app-debug.apk`. Build
 retain its hash and a separate copy with the integration-slice evidence. No Android
 emulator, instrumentation test, business workflow or provider call is part of this build
 command. Functionality testing remains a separate final campaign.
+
+For an in-place update, verify the signing certificate against a known working installer
+from the actual target phone. Comparing successive build outputs is insufficient:
+different build hosts can use different development keys. Use the existing approved
+release-signing procedure, keep key material outside source/staging, and verify the
+package identity, increasing version code and unchanged application payload after
+re-signing. A Gradle debug output is a build artifact until this compatibility check
+passes. The original signing identity preserves the enrolled app and Keystore data.
 
 On first launch, enter the household service address and your own one-time phone
 invitation. The debug build supports a private LAN address; release builds require HTTPS.
@@ -107,3 +115,24 @@ Install the new APK as an update to the existing Hardy Home app. Its package
 and signing identity must match the previous installer so Android preserves the
 device enrollment, Keystore identity and private app data. Phone installation
 and real account-entry acceptance remain explicit user steps after build checks.
+## Shared client behavior (0.7.1-alpha)
+
+Version 0.7.0 repairs the screen-to-ViewModel context-selection path; the real Android UI and signed request metadata are tested together. Main's Reasoning menu offers Fast (low), Middle (medium) and High. All three use the same Qwen model and 128K context. The phone saves the preference and captures it with each message before queueing. Start a fresh conversation for each controlled comparison so the prompts have comparable history.
+
+Sent prompts appear immediately after saving to the existing outbox, with Sending/Queued/Starting status before native history arrives. Exact existing submission IDs still own retries. App restart restores the same display identity; canonical history replaces the local echo, including repeated identical prompts. Live events coalesce into affected-view reads; older history responses cannot replace newer ones.
+
+Install the original-key signed APK as an update. The raw Gradle debug artifact is not the phone installer until its signing identity is verified against the working phone release. Physical-device responsiveness and representative task speed/accuracy remain owner acceptance; synthetic context checks establish allocation and delivery, not comparative task quality.
+
+The drawer now provides conversation name/tag search, personal folders, moves,
+retained conversation deletion, and enabled-profile Fitbit session controls.
+New chat offers title, audience and prompt flavor. The toolbar defaults to Chat
+and applies mode/context to the next message. Diagnosis is shown only in an
+authorized private owner conversation.
+
+Unsent text and file drafts stay with their conversation and survive recreation.
+Saved recordings can be recovered after a controller/app restart. Explicitly
+disconnecting clears local drafts/identity; canonical history/effects remain with
+the service. New transcripts render supported Markdown, and output previews offer
+Save a copy in addition to compatible viewers. See [shared behavior and acceptance](../../docs/client-parity.md).
+
+The combined reliability update retains the parity features and repairs long-conversation history loading. A temporary history failure keeps navigation available; refresh can restore that conversation. See docs/email-reliability.md for Gmail projections and native recovery limits.

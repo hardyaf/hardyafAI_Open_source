@@ -1,7 +1,107 @@
+## Scheduler and app reminders active — November 29, 2026
+
+Household 0.17.0 is deployed and independently verified with HTTP contract 0.10.0.
+The native scheduler and household scheduling are enabled; all 11 historical jobs
+remain disabled. Scheduled private owner work uses the existing workshop, optional
+skills and current permissions. Native app announcements preserve original-conversation
+history and existing file/artifact downloads. The local Android reminder connection
+uses the enrolled device identity, notification permission and durable reconnect cursors.
+Android 0.8.0-alpha/code18 is signed with the original phone key; physical installation
+and physical-phone notification acceptance remain owner steps.
+
+The initial activation installed every reviewed file and setting but its immediate
+post-restart scheduler observation failed. Independent installed-state verification
+passed all 114 promoted files, four configurations, 533 source files per tree, 19 web
+assets, native overlays, serial Ollama identity and all 877 prior artifacts. The native
+scheduler subsequently reported enabled with all historical jobs disabled. The original
+root failure receipt is retained; a separate completion record documents verified live
+state. No second service restart or software/configuration promotion was needed.
+
+A disposable live one-off job executed and delivered into both app notifications and
+the original native transcript. Its job was removed, test conversations retained/hidden,
+and temporary maintenance device revoked. No Google write occurred. The optional
+scheduling guide is active and owner-writable in Main's existing skill folder. Native
+code pins, local model/context/reasoning defaults and serial inference are unchanged.
+
 # Current household assistant status
 
-As of November 27, 2026. **Pre-production. Household control 0.14.0, the independent workshop and protected Connections are deployed; household web access is restored after the local address reservation took effect. One child profile’s Fitbit session control is enabled. Additional browser enrollment and pairing remain pending.**
+As of November 29, 2026. **Pre-production. Household control 0.16.3, the independent workshop and protected Connections are deployed; household web access is restored after the local address reservation took effect. One child profile’s Fitbit session control is enabled. Additional browser enrollment and pairing remain pending.**
 Complete household functional acceptance remains open.
+
+## November29 bills skill and editable register active
+
+The owner-authorized household-bills skill is active in Main's existing writable
+skill source and is eligible/model-visible in native discovery. Its initial register
+lives on the persistent workshop drive. Bill status, source/OCR references, labels,
+Calendar links, optional history and preferences are writable and extensible by
+Jarvis. The owner chose an initial reminder default of three days before the due
+date at09:00 America/New_York and explicitly authorizes Jarvis to change the global
+default directly. No fixed intake pipeline, payment execution, provider stub, new
+application screen or service restart was introduced. Existing chat photo uploads,
+local OCR, files/execution and connected Calendar tools are available for Jarvis to
+compose. Nine schema checks, native skill discovery and a synthetic image through
+the actual Docling/RapidOCR reader passed. Backend remains0.16.3 ready/connected.
+
+## November 29 connected Calendar and owner data access deployed (0.16.3)
+
+The Calendar adapter now uses Connections exclusively and requires the intended
+connection ID; the old executable fallback is removed. Current domain descriptions
+permit granted Google writes. Guide loading, describe calls and coordination setup
+are optional. Recipe saves update existing titles and support exact line changes;
+search identifiers round-trip directly. Owner file access covers canonical Knowledge,
+sources, notes, lists, cross-chat documents and writable history. Contacts can be
+created without cards and corrected during the same task. Current owner receipt
+statements can bind directly to the selected revision. The existing native stores,
+credential service and operation receipts remain the authorities. No new task engine,
+provider grant, inference topology, scheduler or bills pipeline is introduced.
+
+Both0.16.2 and0.16.3 activation and independent verification passed on November29.
+The0.16.3 promotion verified162 file updates,523 source files in each deployed tree,
+seven optional tool registrations and two Main allowlist updates. All other config
+settings,861 prior artifact objects, native code overlays and serial inference were
+retained. The services are ready/connected.734 backend tests,229 source/import checks,
+23 credential audit and11 installer tests passed. Actual Fast/128K Calendar and recipe
+requests and a31MiB document export/edit/import passed in isolated acceptance.
+The existing app household-finance ledger is now accessible to owner tool calls;
+this does not implement the deferred bills workflow.
+
+## November 29 reasoning presets deployed (0.16.2 / Android 0.7.2)
+
+The owner replaced context-size comparisons with reasoning-effort choices. Main's Reasoning menu offers Fast (low), Middle (medium) and High (high), all on the same existing model with 131072 context tokens. Each admitted message retains its selection in the existing preference/submission field. Dispatch restores the full model before applying the reasoning level, including older clients that omit the field, so sessions previously using a 16K/64K alias recover on their next message. The original context-size rollout remains historical evidence below.
+
+The Fast-mode investigation confirmed three native context-overflow failures after tools loaded. The app received failed status without its cause. A typed context failure now passes through the existing receipt and is explained in Android and web. Native ownership, cancellation, Google authority, model weights and serial inference remain unchanged. Activation and independent verification passed on November29; all reasoning modes retain128K context.
+
+## November 28 combined client and email reliability update deployed (0.16.1 / Android 0.7.1)
+
+This candidate supersedes the unapplied 0.16.0 parity package and includes all its features. Connected Gmail reads default to useful headers, with full original headers available through optional `headerMode: "all"`; full bodies/windows, files and attachments remain accessible. Native history paging now follows the actual installed selector contract, retains stable IDs and detects session rollover. Android keeps other chats/navigation usable during a history failure. Optional batch-reconciliation guidance/helper reuses existing saved classifications instead of imposing a workflow. A separately pinned one-module native overlay makes compaction inherit explicitly unlimited run time while retaining Stop, caller cancellation, finite explicit deadlines and all writer ownership checks.
+
+The combined backend suite passed 715 tests with zero skips. Six direct native timeout/cancellation checks and the optional reconciliation tests passed; additional client/installer acceptance is recorded in the private release evidence. The independent writer-ownership race observed during recovery has not been claimed fully solved by the timeout repair. This update requires a Gateway refresh for the tool schema/helper as well as app-service restarts. Configurations, dependencies, original native overlays, model weights/high reasoning, serial Ollama, private skill forks and live email results remain unchanged during preparation. See [email/history behavior and limits](email-reliability.md). Activation and independent live verification passed; physical phone installation remains unconfirmed.
+
+## November 28 client parity repair prepared (0.16.0 / Android 0.7.0)
+
+The bidirectional comparison found missing controls and an Android context selector that inherited an empty default method. The prepared update makes that method mandatory and forwards the actual ViewModel path, aligns Chat defaults and explicit per-message context, isolates persistent conversation drafts/media, and prevents an uncertain retry from resurrecting an already observed echo. Android gains folder/search/move/removal, named/audience/preset chat creation and enabled-profile Fitbit controls. Web gains context selection, immediate outbox display, long prompts, dedicated receipts/finances/Uplift routing, sustained local transcription and basic diagnostics. Both render supported Markdown and can save complete outputs; web HTML/SVG preview is inert. Existing accounts, scopes, provider effects, native overlays and serial model serving remain unchanged.
+
+The candidate passed 708 backend/native checks with zero skips, five actual Android emulator interaction tests, 21 Android unit tests, lint/assembly, 15 signed Chrome parity/recovery checks, four browser unit checks and 17 browser organization/layout checks. Actual browser WebM and Android AAC recordings passed decoding and offline CPU transcription with the existing model. Signed Google/provider writes, real finances and Fitbit radios were not used. Activation, original-key APK delivery and physical installation are tracked separately. See [implementation, ownership and acceptance](client-parity.md).
+
+## November 28 Android installer signing repair (0.6.4-alpha)
+
+The distributed 0.6.4 debug build used the Ubuntu development certificate, while the original known phone installer used another signing identity. Earlier checks compared successive builds rather than the actual phone's known working installer. The same version-code-14 application was re-signed with the original development identity through the existing memory-only signing transport. Every non-signature archive payload matches the accepted build; signature, package/version, archive integrity, alignment and complete LAN download checks passed. The mismatched download was replaced with the corrected APK. Backend/configuration and app code are unchanged. The owner confirmed successful installation on the physical phone on November 28.
+
+## November 28 approved skill authoring deployed (0.15.1)
+
+An approved skill update stopped because the native synchronized skills view was read-only and the stock Workshop updater was unavailable to the sandboxed app session. The candidate adds a writable bind of Main's existing workspace skill source at `/workspace/agent-skills`. Explicit owner chat requests or affirmative replies approve the described update; there is no extra button or registry. Native discovery and synchronization retain ownership, while private skill changes survive future deployment refreshes. Protected application/runtime source and credentials keep their existing boundaries.
+
+The candidate passed 705 installed-SDK backend tests with zero skips, 224 source/import checks, 23 credential-audit checks, actual native write/edit and host-boundary checks, and two real local-model turns: edit a skill after explicit approval, then read its updated marker from the synchronized view in a fresh conversation. An unrelated reference file was retained. Protected activation and independent verification passed 38 file updates, four configs and all metadata, full credential isolation, 37 policy/pin checks, all three active services and current Gateway attestation. All 621 prior artifacts are intact. The live Main container has a writable authoring mount and read-only synchronized view; no skill files were mutated during deployment verification. Android is unchanged. See [approval and ownership](approved-skill-updates.md).
+
+## November 27 responsiveness/context deployed (0.15.0)
+
+The Android 0.6.4-alpha candidate displays pending/queued prompts from the existing outbox, reconciles them against native history, fences stale history responses and coalesces live refresh events. Native final chat events now clear the exact run's reconciliation backoff while authoritative native observations still decide completion. Main's context selector offers 16K, 64K and 128K with the same weights, high reasoning and serial serving. A concise private-owner prompt is identical across modes; full stock startup prose overflowed a fresh 16K session. Source, identity, audience, secrets, effects and cancellation continue through existing owners.
+
+All three modes completed fresh signed app/API/native/local-model turns with independently observed provider allocations. The candidate passed 704 installed-SDK backend tests with no skips; generated-client and managed-guide checks passed. Android 16 unit tests, lint and assembly passed; the final installable APK signing identity was corrected against the original working phone installer on November 28. Protected activation is recorded separately. Workspace audit found four stale managed guide types across Main, Natasha and the retained Main sandbox, including the old Google CLI/routing-latch guide. Deployment refreshes recognized managed copies and records their provenance while preserving agent-created or locally edited skills. No scheduling, parallel-model, provider-grant or database change is included. See [implementation and acceptance](responsiveness-context.md). Protected activation and independent verification passed all 120 file updates, two configs, preserved metadata, 37 policy/pin checks and 586 prior artifact objects. All three services are active, readiness is connected and the current Gateway PID/config is attested.
+
+## November 27 OAuth upgrade persistence fix deployed (0.14.1)
+
+The existing-connection OAuth upgrade now uses the vault's credential-replacement operation rather than create/replay, repairing the conflict observed after Google consent. The same connection and secret IDs are retained. Strict adapter/bridge regression, uncertain-receipt retry and downgrade invalidation tests passed as part of 697 backend tests with zero skips. Protected activation and live verification passed all 29 changed files and metadata, full credential isolation, all three active services and current Gateway attestation. Configuration, dependencies, model serving and all 566 prior artifacts are unchanged. Fresh owner consent completed successfully for both existing Gmail and Calendar connections; each now reports connected with its write preset and required provider scope. See [repair details](google-connection-write.md).
 
 ## November 27 Google write-access option deployed (0.14.0)
 

@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-export type GooglePreset = "gmail_read" | "gmail_manage" | "calendar_read" | "calendar_manage" | "household_calendar_manage";
+export type GooglePreset = "gmail_read" | "gmail_manage" | "calendar_read" | "calendar_manage" | "household_calendar_manage" | "household_calendar_read";
 export type ConnectionStatus = "connected" | "disconnected" | "needs_reauthorization" | "unknown";
 export type ConnectionRecord = {
   id: string; ownerProfileId: string; label: string; kind: "password" | "google" | "google_client";
@@ -29,7 +29,7 @@ export type GoogleGrant = { refreshToken: string; email: string; accountId: stri
 export type GoogleReadOperation = "gmail.search" | "gmail.get" | "gmail.drafts.list" | "gmail.drafts.get" | "gmail.labels.list" | "calendar.list" | "calendar.get" | "calendar.calendars" | "calendar.find_operation";
 import type {GoogleWriteOperation} from '../domains/google/write-input.ts';
 export type {GoogleWriteOperation} from '../domains/google/write-input.ts';
-export type GoogleWriteContext = {from:string;operationKey:string;signal?:AbortSignal};
+export type GoogleWriteContext = {from:string;operationKey:string;signal?:AbortSignal;calendarAttendeeAllowlist?:readonly string[]};
 /** Trusted credential-service context; never accepted from tool or IPC input. */
 export type GoogleReadContext = { messageScope: string; operationKey?:string; signal?:AbortSignal };
 export interface GoogleProvider {
@@ -51,12 +51,14 @@ export const presets: Record<GooglePreset, string[]> = {
   gmail_manage: ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.modify"],
   calendar_manage: ["https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events"],
   calendar_read: ["https://www.googleapis.com/auth/calendar.readonly"],
+  household_calendar_read: ["https://www.googleapis.com/auth/calendar.readonly"],
   household_calendar_manage: ["https://www.googleapis.com/auth/calendar.events"],
 };
+export function householdCalendarPreset(preset:unknown){return preset==="household_calendar_manage" || preset==="household_calendar_read";}
 export function googleService(preset:unknown):"gmail"|"calendar"|undefined {
-  return typeof preset==='string'&&preset.startsWith('gmail_')?'gmail':typeof preset==='string'&&(preset.startsWith('calendar_')||preset==='household_calendar_manage')?'calendar':undefined;
+  return typeof preset==='string'&&preset.startsWith('gmail_')?'gmail':typeof preset==='string'&&(preset.startsWith('calendar_')||householdCalendarPreset(preset))?'calendar':undefined;
 }
-export function googleAccess(record:Pick<ConnectionRecord,'scopes'|'preset'>):'read'|'write'{if(record.preset==='gmail_read'||record.preset==='calendar_read')return 'read';return record.scopes.some(x=>[...presets.gmail_manage.filter(x=>!presets.gmail_read.includes(x)),...presets.household_calendar_manage].includes(x))?'write':'read';}
+export function googleAccess(record:Pick<ConnectionRecord,'scopes'|'preset'>):'read'|'write'{if(googleService(record.preset)==='gmail'||record.preset==='calendar_read'||record.preset==='household_calendar_read')return 'read';return record.scopes.some(x=>[...presets.gmail_manage.filter(x=>!presets.gmail_read.includes(x)),...presets.household_calendar_manage].includes(x))?'write':'read';}
 export const readScopes:Record<GoogleReadOperation,string[]>={
  'gmail.search':presets.gmail_manage,'gmail.get':presets.gmail_manage,'gmail.drafts.list':presets.gmail_manage,'gmail.drafts.get':presets.gmail_manage,'gmail.labels.list':presets.gmail_manage,
  'calendar.find_operation':presets.calendar_manage,'calendar.list':presets.calendar_manage,'calendar.get':presets.calendar_manage,'calendar.calendars':presets.calendar_read,

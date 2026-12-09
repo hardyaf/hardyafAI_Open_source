@@ -126,8 +126,10 @@ test("a signed metadata edit updates SQLite and preserves the native session bin
     method: "PUT", body: JSON.stringify({ title: "After editing", tags: ["House", "Repairs"] }),
   });
   assert.equal(saved.status, 200);
+  const { canReply, ...createdRecord } = conversation;
+  assert.equal(canReply, true);
   assert.deepEqual(database.getConversation(conversation.id), {
-    ...conversation, title: "After editing", tags: ["House", "Repairs"],
+    ...createdRecord, title: "After editing", tags: ["House", "Repairs"],
   });
   const listed = await signedRequest("/v1/conversations");
   assert.deepEqual((await listed.json()).conversations.find((row: { id: string }) => row.id === conversation.id),

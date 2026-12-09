@@ -72,6 +72,13 @@ async function writeCalendar(accessToken:string,operation:GoogleWriteOperation,i
    id=providerId(matches[0].id);before=matches[0];
   }
  }
+ if(context.calendarAttendeeAllowlist&&(updates==='all'||input.attendees!==undefined)&&operation!=='calendar.create'){
+  const existing=before?.attendees??[];
+  if(!Array.isArray(existing)||existing.some((entry:unknown)=>{
+   const email=entry&&typeof entry==='object'&&'email' in entry?entry.email:null;
+   return typeof email!=='string'||!context.calendarAttendeeAllowlist!.includes(email.toLowerCase());
+  }))throw new ConnectionsError('attendee_not_authorized',403);
+ }
  if(input.timeZone&&input.start===undefined&&operation==='calendar.update'){
   if(!before?.start?.dateTime||!before?.end?.dateTime)throw new ConnectionsError('calendar_interval_required',400);
   event.start={dateTime:before.start.dateTime,timeZone:input.timeZone};event.end={dateTime:before.end.dateTime,timeZone:input.timeZone};

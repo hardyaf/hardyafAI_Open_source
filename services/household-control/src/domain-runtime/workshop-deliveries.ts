@@ -39,7 +39,7 @@ export async function captureWorkshopDeliverables(options:{configuration:Worksho
   return captureWorkshopFiles({...options,files:workshopFileLinks(options.message)});
 }
 export async function captureWorkshopFiles(options:{configuration:WorkshopConfiguration;artifacts:ArtifactStore;
-  scope:ArtifactScope;principal:ArtifactPrincipal;sourceId:string;files:string[];assertCurrent():void}){
+  scope:ArtifactScope;principal:ArtifactPrincipal;sourceId:string;parentArtifactId?:string;files:string[];assertCurrent():void}){
   const files=options.files;if(!files.length)return[];
   if(files.some(file=>!path.posix.isAbsolute(file)||file.includes('\0')))throw new DomainError('workshop_file_path_invalid');
   options.assertCurrent();
@@ -52,7 +52,7 @@ export async function captureWorkshopFiles(options:{configuration:WorkshopConfig
     const filename=path.posix.basename(file),extension=path.posix.extname(file).toLowerCase();
     const mimeType=extension===".pdf"?"application/pdf":extension===".json"?"application/json":extension===".csv"?"text/csv":
       [".txt",".md",".patch",".diff",".py",".js",".mjs",".ts",".toml",".yaml",".yml",".log"].includes(extension)?"text/plain":"application/octet-stream";
-    outputs.push(await options.artifacts.importOutput(options.scope,options.principal,{filename,mimeType,
+    outputs.push(await options.artifacts.importOutput(options.scope,options.principal,{filename,mimeType,parentArtifactId:options.parentArtifactId,
       idempotencyKey:"workshop:"+createHash("sha256").update(options.sourceId+"\0"+file).digest("hex")},async destination=>{
         // docker cp resolves paths inside this container. It does not follow a final symlink.
         await run("/usr/bin/docker",["cp",container+":"+file,destination],{maxBuffer:1024*1024});

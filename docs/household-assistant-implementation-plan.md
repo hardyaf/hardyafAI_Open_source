@@ -33,7 +33,7 @@ OAuth repair is deferred from the immediate continuation package. Current provid
 | Queued app delivery | Adapt | Existing ledger now retains payloads, admission/recovery and per-request domain authorization snapshots. Per-tool effect receipts share its migration authority without becoming a queue. |
 | Lists/notes | Reuse | household-capture already has stable IDs and verified mutations. |
 | Scheduling | Reuse | Native OpenClaw scheduler/task infrastructure; no new daemon. |
-| Calendar/Gmail | Adapt | Maintained gog/provider functionality plus deterministic scope, account and receipts. |
+| Calendar/Gmail | Adapt | Approved Google Connections and protected provider operations with current account permissions and receipts. |
 | Python analysis | Reuse/adapt | Supported native execution facilities plus a maintained environment and artifact publishing; validate isolation/resources. |
 | Knowledge wiki | Reuse/adapt | Bundled memory-wiki and memory-core; add curation/routing, not another index service. |
 | Business-card extraction | Adapt | Reuse the local OCR stack and historical field/evidence/correction contracts; add supported image intake. |

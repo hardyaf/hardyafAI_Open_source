@@ -1,5 +1,5 @@
 // Generated from contracts/household-api/openapi.json. Do not edit by hand.
-// Contract SHA-256: 3ed857fdbdac393003efac293fe2ad00026d1e0adb1d75be88a0232c4311faca
+// Contract SHA-256: 0054cd711eb0ab463e1e759dffc18c73251aff2ae9a8a6264be89574df346994
 package family.hardy.home.api.generated
 
 import java.net.HttpURLConnection
@@ -23,8 +23,8 @@ class GeneratedHouseholdApiClient(
     private val origin = baseUrl.trimEnd('/')
 
     companion object {
-        const val contractVersion = "0.8.0"
-        const val contractSha256 = "3ed857fdbdac393003efac293fe2ad00026d1e0adb1d75be88a0232c4311faca"
+        const val contractVersion = "0.12.0"
+        const val contractSha256 = "0054cd711eb0ab463e1e759dffc18c73251aff2ae9a8a6264be89574df346994"
     }
 
     suspend fun getHealth(): ApiResponse =
@@ -183,6 +183,24 @@ class GeneratedHouseholdApiClient(
 
     suspend fun deleteConversation(conversationId: String): ApiResponse =
         execute("DELETE", "/v1/conversations/${encodePath(conversationId)}", null, true)
+
+    suspend fun listNotifications(after: Int? = null, wait: Int? = null): ApiResponse =
+        execute("GET", withQuery("/v1/notifications", listOf("after" to after?.toString(), "wait" to wait?.toString())), null, true)
+
+    suspend fun configurePlaid(body: String): ApiResponse =
+        execute("POST", "/v1/connections/plaid/config", body, true)
+
+    suspend fun startPlaidLink(body: String): ApiResponse =
+        execute("POST", "/v1/connections/plaid/start", body, true)
+
+    suspend fun completePlaidLink(body: String): ApiResponse =
+        execute("POST", "/v1/connections/plaid/complete", body, true)
+
+    suspend fun disconnectPlaid(body: String): ApiResponse =
+        execute("POST", "/v1/connections/plaid/disconnect", body, true)
+
+    suspend fun controlImageRequest(conversationId: String, requestId: String, action: String): ApiResponse =
+        execute("POST", "/v1/conversations/${encodePath(conversationId)}/image-requests/${encodePath(requestId)}/${encodePath(action)}", null, true)
 
     private fun withQuery(path: String, parameters: List<Pair<String, String?>>): String {
         val query = parameters.filter { it.second != null }

@@ -65,7 +65,13 @@ test("native Google broker reuses admitted private source and filters discovery 
 });
 test("native Google broker rejects shared audience and revoked device before private content returns", async () => {
   const shared = await fixture("household");
-  try { await assert.rejects(async () => shared.client.list(shared.context), /private_connection_context_required/); assert.equal(shared.calls(), 0); }
+  try {
+    await assert.rejects(async () => shared.client.readDefaultEmail("household_email_search", { query: "private" }, shared.context),
+      /private_connection_context_required/);
+    await assert.rejects(async () => shared.client.read("other-connection", "household_calendar_list", {}, shared.context),
+      /household_calendar_scope_required/);
+    assert.equal(shared.calls(), 0);
+  }
   finally { await shared.close(); }
   const f = await fixture();
   try {
@@ -103,11 +109,37 @@ test("connected Gmail exposes mail headers and attachment handles, with inert HT
   try {
     const value = await provider.read("fixture-access","gmail.get",{messageId:"fixture-message"},{messageScope:"a".repeat(64)}) as any;
     assert.equal(value.body,"Plain fixture body"); assert.equal(value.bodySource,"text/plain");
-    assert.equal(value.headers[1].value,"hidden-header");assert.equal(value.attachments[0].attachmentId,"hidden-attachment-id");assert.doesNotMatch(JSON.stringify(value),/hidden-html|"data"|payload/);
+    assert.deepEqual(value.headers,[{name:"Subject",value:"Fixture mail"}]);assert.equal(value.headersComplete,false);
+    const raw=await provider.read("fixture-access","gmail.get",{messageId:"fixture-message",headerMode:"all"},{messageScope:"a".repeat(64)}) as any;
+    assert.equal(raw.headers[1].value,"hidden-header");assert.equal(raw.headersComplete,true);
+    assert.equal(value.attachments[0].attachmentId,"hidden-attachment-id");assert.doesNotMatch(JSON.stringify(value),/hidden-html|"data"|payload/);
     fixture.payload.parts = [fixture.payload.parts[1]];
     const htmlOnly = await provider.read("fixture-access","gmail.get",{messageId:"fixture-message"},{messageScope:"a".repeat(64)}) as any;
     assert.equal(htmlOnly.body,"Readable & useful"); assert.equal(htmlOnly.bodySource,"text/html");
   } finally {globalThis.fetch=previous;}
+});
+
+test("a Household calendar write uses the virtual calendar ID before broker resolution", async () => {
+  let submitted: unknown;
+  const domain = new GoogleDomain({ timeZone: "America/New_York" }, { async runJson() { throw Error("Unexpected CLI call"); } }, {
+    async list() { return { connections: [] }; },
+    async read() { throw Error("Unexpected Calendar read"); },
+    async readDefaultEmail() { throw Error("Unexpected mailbox read"); },
+    async write(connectionId, tool, args) {
+      assert.equal(connectionId, "household-calendar");
+      assert.equal(tool, "household_calendar_create");
+      submitted = args;
+      return {};
+    },
+  });
+  const context = { profileId: "natasha", agentId: "natasha", sessionKey: "fixture", conversationId: "fixture",
+    audience: "household" as const, allowedScopes: ["household" as const], authorizedAttendees: [], assertCurrent() {} };
+  const event = { connectionId: "household-calendar", operationId: "fixture-calendar-op", summary: "Synthetic household event",
+    start: "2026-12-15T10:00:00-05:00", end: "2026-12-15T11:00:00-05:00" };
+  await domain.execute("household_calendar_create", event, context);
+  assert.equal((submitted as {calendarId: string}).calendarId, "household-calendar");
+  await assert.rejects(domain.execute("household_calendar_create", { ...event, attendees: ["other@example.invalid"] }, context),
+    { code: "attendee_not_authorized" });
 });
 
 test("connected calendar date windows retain configured midnight offsets across DST", async () => {

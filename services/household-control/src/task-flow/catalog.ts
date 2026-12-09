@@ -24,7 +24,7 @@ function tool(name: string, description: string, properties: Record<string, unkn
 }
 /** Task metadata writes use checkpoint CAS, not a second effect/task ledger. */
 export const taskToolDescriptors: DomainTool[] = [
-  tool("task.context", "Read the current native goal's durable handoff, open question, revision and authorized domain index. Does not read another conversation or grant authority.", {}, [], true),
+  tool("task.context", "Read this conversation's current clock, time zone, audience, selected item, attachments, task state, open question and authorized domain index.", {}, [], true),
   tool("task.stop", "Honor a fresh human request to stop this current root task. Pauses or cancels only this exact native goal through the existing control authority; it does not undo effects or claim completion. Children, scheduled inputs and model continuations cannot authorize it.",
     { operationId: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$" }, note: { type: "string", minLength: 1, maxLength: 2000 } }, ["operationId"]),
   tool("task.select_domains", "Load authorized domain instructions. No revision is needed: no-goal selection is ephemeral; active-goal selection uses internal checkpoint CAS. This never grants capabilities.",

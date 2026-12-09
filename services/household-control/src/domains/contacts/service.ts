@@ -29,7 +29,7 @@ export class ContactsService {
     catch(error){try{this.db.exec('ROLLBACK');}catch{}throw error;}
   }
   private readable(principal:ContactPrincipal,row:Row):boolean{
-    if(principal.audience==='household')return row.audience==='household'&&principal.canReadHousehold;
+    if(!principal.requesterStores&&principal.audience==='household')return row.audience==='household'&&principal.canReadHousehold;
     return row.owner_profile_id===principal.profileId||row.audience==='household'&&principal.canReadHousehold;
   }
   private contactRow(principal:ContactPrincipal,id:string,write=false):Row{
@@ -56,7 +56,7 @@ export class ContactsService {
     assertPrincipal(principal);
     if(!artifactIdPattern.test(artifactId))return false;
     return Boolean(this.db.prepare(`SELECT c.id FROM contact_card_sources s JOIN contacts c ON c.card_id=s.card_id
-      WHERE s.artifact_id=? AND (c.owner_profile_id=? OR (c.audience='household' AND ?=1)) AND (?=0 OR c.audience='household') LIMIT 1`).get(artifactId,principal.profileId,principal.canReadHousehold?1:0,principal.audience==='household'?1:0));
+      WHERE s.artifact_id=? AND (c.owner_profile_id=? OR (c.audience='household' AND ?=1)) AND (?=0 OR c.audience='household') LIMIT 1`).get(artifactId,principal.profileId,principal.canReadHousehold?1:0,!principal.requesterStores&&principal.audience==='household'?1:0));
   }
 
   operationStatus(principal:ContactPrincipal,operationId:string):{state:'committed';receipt:ContactMutationResult['receipt'];currentRevision:number;currentAudience:ContactAudience}|null{
@@ -65,7 +65,7 @@ export class ContactsService {
     if(!operation)return null;
     const current=this.contactRow(principal,String(operation.contact_id));
     const saved=JSON.parse(String(operation.response_json)) as ContactMutationResult;
-    if(principal.audience==='household'&&saved.receipt.audience!=='household')throw new ContactsError('contact_operation_private_context_required',403);
+    if(!principal.requesterStores&&principal.audience==='household'&&saved.receipt.audience!=='household')throw new ContactsError('contact_operation_private_context_required',403);
     return {state:'committed',receipt:saved.receipt,currentRevision:Number(current.current_revision),currentAudience:current.audience as ContactAudience};
   }
 
@@ -78,14 +78,14 @@ export class ContactsService {
     const term='%'+input.query.trim().replace(/[\\%_]/g,'\\$&')+'%';
     const rows=this.db.prepare(`SELECT c.* FROM contacts c JOIN contact_revisions r ON r.contact_id=c.id AND r.revision=c.current_revision
       WHERE (c.owner_profile_id=? OR (c.audience='household' AND ?=1)) AND (?=0 OR c.audience='household') AND r.fields_json LIKE ? ESCAPE '\\'
-      ORDER BY c.updated_at DESC,c.id LIMIT ? OFFSET ?`).all(principal.profileId,principal.canReadHousehold?1:0,principal.audience==='household'?1:0,term,(input.limit??20)+1,input.offset??0) as Row[];
+      ORDER BY c.updated_at DESC,c.id LIMIT ? OFFSET ?`).all(principal.profileId,principal.canReadHousehold?1:0,!principal.requesterStores&&principal.audience==='household'?1:0,term,(input.limit??20)+1,input.offset??0) as Row[];
     const limit=input.limit??20;return {items:rows.slice(0,limit).map(row=>this.current(row)),hasMore:rows.length>limit,nextOffset:rows.length>limit?(input.offset??0)+limit:null};
   }
 
   revisions(principal:ContactPrincipal,id:string,limit=30):{items:ContactRevision[];truncated:boolean}{
     const contact=this.contactRow(principal,id);
     if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new ContactsError('contact_limit_invalid',400);
-    const rows=this.db.prepare("SELECT * FROM contact_revisions WHERE contact_id=? AND (?=1 OR audience='household') ORDER BY revision DESC LIMIT ?").all(id,contact.owner_profile_id===principal.profileId&&principal.audience==='private'?1:0,limit+1) as Row[];
+    const rows=this.db.prepare("SELECT * FROM contact_revisions WHERE contact_id=? AND (?=1 OR audience='household') ORDER BY revision DESC LIMIT ?").all(id,contact.owner_profile_id===principal.profileId&&(principal.requesterStores||principal.audience==='private')?1:0,limit+1) as Row[];
     return {items:rows.slice(0,limit).map(row=>({revision:Number(row.revision),fields:JSON.parse(String(row.fields_json)),observations:JSON.parse(String(row.observations_json)),
       uncertainties:JSON.parse(String(row.uncertainties_json)),reason:row.reason as ContactRevision['reason'],actorProfileId:String(row.actor_profile_id),
       promptId:principal.audience==='private'&&row.actor_profile_id===principal.profileId&&row.prompt_id!==null?String(row.prompt_id):null,createdAt:String(row.created_at)})),truncated:rows.length>limit};
@@ -113,6 +113,27 @@ export class ContactsService {
       .run(contactId,revision,JSON.stringify(content.fields),JSON.stringify(content.observations),JSON.stringify(content.uncertainties),reason,audience,principal.profileId,principal.sourcePromptId??null,at);
   }
 
+  save(principal:ContactPrincipal,input:{operationId:string;contactId?:string;expectedRevision?:number;audience?:ContactAudience;fields:ContactFields;uncertainties?:string[]}):ContactMutationResult{
+    assertPrincipal(principal,true);if(!principal.ownerAutonomy)throw new ContactsError('owner_data_access_required',403);
+    assertKeys(input,['operationId','contactId','expectedRevision','audience','fields','uncertainties']);assertOperation(input.operationId);
+    if(input.contactId){
+      const current=this.get(principal,input.contactId);
+      if(input.audience!==undefined&&input.audience!==current.audience)throw new ContactsError('contact_use_change_audience',400);
+      return this.revise(principal,{operationId:input.operationId,contactId:input.contactId,expectedRevision:input.expectedRevision,fields:input.fields,uncertainties:input.uncertainties,reason:'correction'});
+    }
+    const audience=input.audience??(principal.requesterStores?'household':principal.audience);assertPrincipal(principal,true,audience);
+    if(!['private','household'].includes(audience))throw new ContactsError('contact_audience_invalid',400);
+    const values=fields(input.fields),issues=uncertainties(input.uncertainties),fingerprint=this.fingerprint(principal,'manual',input);
+    return this.transaction(()=>{
+      const replay=this.replay(principal,input.operationId,fingerprint);if(replay)return replay;
+      const suffix=hash(principal.profileId+'\n'+input.operationId).slice(0,32),cardId='card-'+suffix,contactId='contact-'+suffix,at=new Date().toISOString();
+      this.db.prepare('INSERT INTO contact_cards(id,owner_profile_id,audience,origin_conversation_id,origin_task_id,origin_prompt_id,created_at) VALUES(?,?,?,?,?,?,?)').run(cardId,principal.profileId,audience,principal.conversationId,principal.taskId,principal.sourcePromptId??input.operationId,at);
+      this.db.prepare('INSERT INTO contacts(id,card_id,owner_profile_id,audience,current_revision,created_at,updated_at) VALUES(?,?,?,?,1,?,?)').run(contactId,cardId,principal.profileId,audience,at,at);
+      this.revision(contactId,1,{fields:values,observations:[],uncertainties:issues},'manual',audience,principal,at);
+      return this.recordOperation(principal,input.operationId,fingerprint,this.get(principal,contactId),issues);
+    });
+  }
+
   async captureCard(principal:ContactPrincipal,input:CaptureCardInput):Promise<ContactMutationResult>{
     assertKeys(input,['operationId','sourceArtifactIds','audience','fields','observations','uncertainties','extractionArtifactIds']);assertOperation(input.operationId);
     const audience=input.audience??'household';
@@ -127,7 +148,9 @@ export class ContactsService {
     const fingerprint=this.fingerprint(principal,'capture',input),existing=this.replay(principal,input.operationId,fingerprint);if(existing)return existing;
     const originals=[];
     for(const id of input.sourceArtifactIds)originals.push(await this.sources.inspect(principal,id));
-    const grounded=await groundCardFields(principal,input.operationId,originals,proposed,originalObservations,input.extractionArtifactIds??[],this.extractions);
+    const grounded=principal.ownerAutonomy&&countFields(proposed)>0&&!originalObservations.length&&!input.extractionArtifactIds?.length
+      ?{fields:proposed,observations:[],warnings:[],extraction:[]}
+      :await groundCardFields(principal,input.operationId,originals,proposed,originalObservations,input.extractionArtifactIds??[],this.extractions);
     const initialFields=grounded.fields;
     warnings.push(...grounded.warnings);
     if(!countFields(initialFields))warnings.push('No readable fields saved; original card sources are retained.');
@@ -167,7 +190,7 @@ export class ContactsService {
 
   async redo(principal:ContactPrincipal,input:ReviseContactInput):Promise<ContactMutationResult>{
     assertPrincipal(principal,true);assertOperation(input.operationId);
-    const expectedRevision=input.expectedRevision??principal.userPromptBinding?.expectedRevision;assertRevision(expectedRevision);
+    const expectedRevision=input.expectedRevision??principal.userPromptBinding?.expectedRevision??(principal.ownerAutonomy?this.get(principal,input.contactId).currentRevision:undefined);assertRevision(expectedRevision);
     assertPrompt(principal,input.contactId,expectedRevision,'ocr_redo');
     const fingerprint=this.fingerprint(principal,'revise',{...input,expectedRevision}),replayed=this.replay(principal,input.operationId,fingerprint);if(replayed)return replayed;
     const current=this.get(principal,input.contactId);
@@ -186,7 +209,7 @@ export class ContactsService {
 
   private reviseOwned(principal:ContactPrincipal,input:ReviseContactInput,requestFingerprint?:string,extraction?:ContactExtractionSummary[]):ContactMutationResult{
     assertKeys(input,['operationId','contactId','expectedRevision','fields','patch','observations','uncertainties','extractionArtifactIds','reason']);assertOperation(input.operationId);
-    const expectedRevision=input.expectedRevision??principal.userPromptBinding?.expectedRevision;assertRevision(expectedRevision);
+    const expectedRevision=input.expectedRevision??principal.userPromptBinding?.expectedRevision??(principal.ownerAutonomy?this.get(principal,input.contactId).currentRevision:undefined);assertRevision(expectedRevision);
     if((input.fields===undefined)===(input.patch===undefined))throw new ContactsError('contact_fields_or_patch_required',400);
     if(!['correction','ocr_redo','enrichment'].includes(input.reason))throw new ContactsError('contact_revision_reason_invalid',400);
     assertPrincipal(principal,true);assertPrompt(principal,input.contactId,expectedRevision,input.reason==='ocr_redo'?'ocr_redo':'revise');
@@ -196,7 +219,7 @@ export class ContactsService {
       const row=this.contactRow(principal,input.contactId,true),current=this.current(row);
       if(current.currentRevision!==expectedRevision)throw new ContactsError('contact_revision_conflict',409);
       const card=this.db.prepare('SELECT origin_prompt_id FROM contact_cards WHERE id=?').get(current.cardId) as Row;
-      if(card.origin_prompt_id===principal.userPromptBinding!.promptId)throw new ContactsError('contact_followup_prompt_required',403);
+      if(!principal.ownerAutonomy&&card.origin_prompt_id===principal.userPromptBinding!.promptId)throw new ContactsError('contact_followup_prompt_required',403);
       const changedFields=new Set<keyof ContactFields>();
       let revisedFields:ContactFields;
       if(input.patch!==undefined){
@@ -232,7 +255,7 @@ export class ContactsService {
     if(current.ownerProfileId!==principal.profileId)throw new ContactsError('contact_scope_owner_required',403);
     if(current.currentRevision!==input.expectedRevision)throw new ContactsError('contact_revision_conflict',409);
     const card=this.db.prepare('SELECT origin_prompt_id FROM contact_cards WHERE id=?').get(current.cardId) as Row;
-    if(card.origin_prompt_id===principal.userPromptBinding!.promptId)throw new ContactsError('contact_followup_prompt_required',403);
+    if(!principal.ownerAutonomy&&card.origin_prompt_id===principal.userPromptBinding!.promptId)throw new ContactsError('contact_followup_prompt_required',403);
     const published=[];
     for(const item of current.sources){
       const source=await this.sources.inspect({...principal,allowedArtifactIds:[...(principal.allowedArtifactIds??[]),item.artifactId]},item.artifactId);

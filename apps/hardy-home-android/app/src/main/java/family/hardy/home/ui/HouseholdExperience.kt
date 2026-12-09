@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import family.hardy.home.data.HouseholdRepository
+import family.hardy.home.data.HouseholdRules
 import family.hardy.home.model.*
 import family.hardy.home.ui.theme.AppCanvas
 import kotlinx.coroutines.launch
@@ -36,9 +37,6 @@ fun HouseholdExperience(
     onEnroll: () -> Unit,
     dictation: DictationState = DictationState(),
     onDiscardDictation: () -> Unit = {},
-    onNewReceipt: () -> Unit = {},
-    onHouseholdFinances: () -> Unit = {},
-    onConnections: () -> Unit = {},
 ) {
     var attachmentMenu by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
@@ -62,6 +60,8 @@ fun HouseholdExperience(
             onRefresh = repository::refresh,
             loadThumbnail = repository::loadArtifactThumbnail,
             onOpenArtifact = repository::openArtifact,
+            onImageControl = repository::controlImage,
+            onImageRefresh = repository::refreshImageChat,
         )
     }
 
@@ -73,6 +73,7 @@ fun HouseholdExperience(
                     onNavigation = { detailsOpen = false; repository.setDrawerOpen(true) },
                     onDetails = { repository.setDrawerOpen(false); detailsOpen = true },
                 )
+                if (isChat) ChatChoices(state, repository)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (isChat) chat() else HouseholdLibraryScreen(state, repository)
                 }
@@ -88,51 +89,8 @@ fun HouseholdExperience(
         }
     } else if (connected && state.drawerOpen) {
         HouseholdDrawer("Hardy Home", atEnd = false, onClose = { repository.setDrawerOpen(false) }) {
-            WorkspaceTab.entries.filter { it == WorkspaceTab.Chat || it.wire in state.availableViews }.forEach { tab ->
-                NavigationDrawerItem(
-                    label = { Text(tab.label) },
-                    selected = state.workspaceTab == tab,
-                    onClick = { repository.setWorkspaceTab(tab); repository.setDrawerOpen(false) },
-                )
-            }
+            ConversationOrganizer(state, repository, edit = { editingConversationId = it }, close = { repository.setDrawerOpen(false) })
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
-            if (state.currentProfile.id in setOf("alex", "natasha") && HouseholdCapability.Chat in state.capabilities) {
-                Button(
-                    onClick = { repository.setDrawerOpen(false); onNewReceipt() },
-                    enabled = !dictation.blocksSend,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("New receipt") }
-                TextButton(
-                    onClick = { repository.setDrawerOpen(false); onHouseholdFinances() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Household finances") }
-            }
-            if (state.currentProfile.role == "admin" && HouseholdCapability.ManageAccess in state.capabilities) {
-                TextButton(onClick = { repository.setDrawerOpen(false); onConnections() }, modifier = Modifier.fillMaxWidth()) { Text("Connections") }
-            }
-            ConversationDrawerContent(
-                state = state,
-                onNewConversation = {
-                    repository.setWorkspaceTab(WorkspaceTab.Chat)
-                    repository.setDrawerOpen(false)
-                    repository.createConversation()
-                },
-                onNewSharedConversation = {
-                    repository.setWorkspaceTab(WorkspaceTab.Chat)
-                    repository.setDrawerOpen(false)
-                    repository.createSharedConversation()
-                },
-                onConversationSelected = { conversationId ->
-                    repository.setWorkspaceTab(WorkspaceTab.Chat)
-                    repository.setDrawerOpen(false)
-                    repository.selectConversation(conversationId)
-                },
-                onPresetSelected = repository::selectPreset,
-                onEditConversation = { editingConversationId = it },
-            )
-            HorizontalDivider(Modifier.padding(vertical = 10.dp))
-            Text("Household status", style = MaterialTheme.typography.titleSmall)
-            PersonStatusStrip(state)
             TextButton(onClick = { repository.setDrawerOpen(false); repository.refresh() }) { Text("Refresh") }
             TextButton(onClick = { repository.setDrawerOpen(false); confirm = "disconnect" }) { Text("Disconnect phone") }
         }
@@ -243,9 +201,15 @@ private fun ConversationMetadataDialog(
 @Composable
 private fun HouseholdToolbar(state: HouseholdUiState, onNavigation: () -> Unit, onDetails: () -> Unit) {
     val conversation = state.conversations.firstOrNull { it.id == state.selectedConversationId }
+    val audience = when {
+        conversation != null -> if (conversation.isShared) "Household" else "Private"
+        state.selectedConversationId.isEmpty() && HouseholdCapability.Chat in state.capabilities ->
+            if (HouseholdRules.implicitConversationAudience(state) == "household") "Household" else "Private"
+        else -> null
+    }
     val isChat = state.workspaceTab == WorkspaceTab.Chat
     val subtitle = if (isChat) listOfNotNull(
-        conversation?.let { if (it.isShared) "Household" else "Private" },
+        audience,
         state.interactionMode.takeIf { it != InteractionMode.Conversation }?.label,
     ).joinToString(" · ").ifBlank { "Hardy Home" } else "Hardy Home"
     val detailNotice = when {
@@ -271,7 +235,11 @@ private fun HouseholdToolbar(state: HouseholdUiState, onNavigation: () -> Unit, 
                 }
                 Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                     Text(
-                        if (isChat) conversation?.title ?: "Hardy Home" else state.workspaceTab.label,
+                        when {
+                            !isChat -> state.workspaceTab.label
+                            state.selectedConversationId == state.tasksConversationId -> "Tasks"
+                            else -> conversation?.title ?: "Hardy Home"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -366,8 +334,7 @@ private fun WorkspacePanel(state: HouseholdUiState, repository: HouseholdReposit
     Text("Message mode", style = MaterialTheme.typography.titleSmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         InteractionMode.entries.filter { mode ->
-            (adult || mode == InteractionMode.Conversation) &&
-                (mode != InteractionMode.Diagnostic || diagnosticsAllowed)
+            HouseholdRules.canUseInteractionMode(mode, state.currentProfile.role, state.capabilities, shared)
         }.forEach { mode ->
             FilterChip(
                 selected = state.interactionMode == mode,
@@ -379,7 +346,7 @@ private fun WorkspacePanel(state: HouseholdUiState, repository: HouseholdReposit
     }
     when (state.interactionMode) {
         InteractionMode.BrainDump -> Text(
-            "Jarvis can carry out clear items and ask about uncertain details. ${if (shared) "This conversation is shared." else "This conversation is private."}",
+            "Jarvis can carry out clear items and ask about uncertain details. This is a private mode.",
             style = MaterialTheme.typography.bodySmall,
         )
         InteractionMode.Diagnostic -> Text("Jarvis can explain logs and suggest repairs.", style = MaterialTheme.typography.bodySmall)
@@ -389,7 +356,7 @@ private fun WorkspacePanel(state: HouseholdUiState, repository: HouseholdReposit
     if (task.status.isNotBlank()) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         TextButton(onClick = { progressExpanded = !progressExpanded }) {
-            Text("Task: ${task.status.replace('_', ' ')} ${if (progressExpanded) "▴" else "▾"}")
+            Text("Task: ${task.status.replace('_', ' ')} ${if (progressExpanded) "â–´" else "â–¾"}")
         }
     }
     if (progressExpanded) {
@@ -445,3 +412,5 @@ private fun WorkspacePanel(state: HouseholdUiState, repository: HouseholdReposit
         if (state.diagnosticsVisible) DiagnosticsPanel(state)
     }
 }
+
+

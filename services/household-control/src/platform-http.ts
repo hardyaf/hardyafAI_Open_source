@@ -4,6 +4,7 @@ import type { AuthenticatedDevice } from "./device-auth.ts";
 import type { HouseholdStoreApi } from "./household-store.ts";
 import { sendJson, parseJson, requireCapability } from "./http-codec.ts";
 import { ArtifactStore, NativeExecutionPolicies, inspectPlatformDependencies, artifactResponseHeaders, PlatformError } from "./platform/index.ts";
+import { canSpeak } from "./family-routing.ts";
 import { pipeline } from "node:stream/promises";
 
 export type PlatformHttp = {
@@ -69,7 +70,7 @@ export function createPlatformRoutes(store: HouseholdStoreApi, platform: Platfor
       }
       if (list && request.method === "POST") {
         if (!requireCapability(response, context, "attachImages")) return true;
-        if (conversation.ownerProfileId !== context.profile.id || conversation.agentId !== context.profile.agentId) {
+        if (!canSpeak(context.profile,conversation)) {
           sendJson(response, 404, { error: "conversation_not_found" }); return true;
         }
         const body = parseJson(bytes);
@@ -81,14 +82,15 @@ export function createPlatformRoutes(store: HouseholdStoreApi, platform: Platfor
           body.audience !== undefined && body.audience !== "private" && body.audience !== "household") {
           sendJson(response, 400, { error: "invalid_artifact_request" }); return true;
         }
-        if (body.audience === "household" && !principal.canReadHousehold) {
+        if ((body.audience !== undefined && body.audience !== conversation.audience) ||
+          (conversation.audience === "household" && !principal.canReadHousehold)) {
           sendJson(response, 403, { error: "artifact_audience_not_allowed" }); return true;
         }
         // Stage inputs in an explicit conversation namespace until an admitted native task binds them.
         // Client input cannot claim another owner/task or publish a generated output.
         const metadata = await platform.artifacts.put({
           ownerProfileId: context.profile.id, conversationId, taskId: "conversation:" + conversationId,
-          audience: body.audience === "household" ? "household" : "private",
+          audience: conversation.audience,
         }, principal, { bytes: Buffer.from(body.contentBase64, "base64"), filename: body.filename, mimeType: body.mimeType, kind: "input", idempotencyKey: body.idempotencyKey });
         sendJson(response, 201, { artifact: metadata }); return true;
       }

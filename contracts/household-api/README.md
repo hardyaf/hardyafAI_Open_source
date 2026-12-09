@@ -1,6 +1,6 @@
 # Household API contract
 
-`openapi.json` describes API contract 0.7.0 for household service 0.9.0. The HTTP handlers remain authoritative for current identity, device kind, profile capability, audience, resource revision and native task admission. The ordinary application API excludes raw tool dispatch, native Gateway tokens and caller-chosen host paths. Owner-only Connections requests carry write-only credential fields directly to the isolated HTTPS service and bypass chat and saved submissions.
+`openapi.json` describes API contract 0.10.0 for household service 0.17.0. The HTTP handlers remain authoritative for current identity, device kind, profile capability, audience, resource revision and native task admission. The ordinary application API excludes raw tool dispatch, native Gateway tokens and caller-chosen host paths. Owner-only Connections requests carry write-only credential fields directly to the isolated HTTPS service and bypass chat and saved submissions.
 
 Protected requests use all four `X-Hardy-*` headers. Sign exact UTF-8 bytes with the enrolled ECDSA P-256 key and SHA-256. The canonical text is five LF-separated lines: uppercase method; exact encoded path including query; timestamp; nonce; lowercase SHA-256 hex of exact body bytes. Empty bodies hash zero bytes. The timestamp is Unix milliseconds within five minutes and each 16–128 character nonce is consumed once per device. Query encoding/order must match the path sent after signing.
 
@@ -24,3 +24,5 @@ canonical household database. The protected HTTPS ingress owns `/v1/connections`
 and proxies ordinary application routes to the existing control service. The
 provider callback uses one-time state, PKCE and the initiating device's current
 authority. No credential value or secret ID is returned by the public API.
+
+`GET /v1/notifications` reads the current device owner's accessible app reminder deliveries. Persist `cursor` per enrolled device; use `after` to catch up and `wait` (up to 25 seconds) to hold an empty read until a native app delivery changes a conversation. The native transcript remains the message source of truth; this endpoint supplies the notification index.

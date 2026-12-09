@@ -107,7 +107,7 @@ export class AnalysisFlowService {
         agentId: "household-analysis", runtime: "subagent", mode: "run", cleanup: "keep", sandbox: "require", context: "isolated",
         completionTarget: "parent", visible: false, thread: false, expectsCompletionMessage: true, attachments });
       return { admission, requestArtifactId: requestArtifact.id,
-        nextAction: admission.state === "accepted" ? "Call the visible native sessions_yield function directly with {} while this exact child is pending. Omit waitFor and do not wrap it in tool_call. After native completion verify its announced outputManifestIds with household_analysis_result." : admission.state === "rejected" ?
+        nextAction: admission.state === "accepted" ? "Call the visible native sessions_yield function directly with {} while this exact child is pending. Omit waitFor and do not wrap it in dispatch_action. After native completion verify its announced outputManifestIds with household_analysis_result." : admission.state === "rejected" ?
           "No analysis child was accepted. Report the safe rejectionCode and configuration blocker; do not substitute raw spawn, a new goal or a host script. A retry needs a resolved blocker and a new authorized attempt." :
           "Admission is uncertain. Inspect retained exact child identity and owning receipts before retrying; never spawn a duplicate or manufacture a native goal." };
     }

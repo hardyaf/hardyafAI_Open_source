@@ -7,9 +7,10 @@ import type {ListDomain,MemoryDomain,NativeDomainContext} from "../domains/nativ
 import {isManagedKnowledgePath} from "../domains/memory/recipes.ts";
 
 type ClientView="contacts"|"lists"|"wiki"|"receipts";
-type ReadAuthority={profile:{id:string;agentId:string;role:"admin"|"adult"|"child";capabilities:readonly string[]};grant:ProfileDomainGrant};
+type ReadAuthority={listAccess?:boolean;profile:{id:string;agentId:string;role:"admin"|"adult"|"child";capabilities:readonly string[]};grant:ProfileDomainGrant};
 export type ClientReceiptReadPrincipal={profileId:string;projectCodes:readonly string[];canReviewReceipts:boolean;assertCurrent():void;signal?:AbortSignal};
 export type HouseholdClientQueryPorts={
+  ownerProfileId?:string;
   authority:{read(profileId:string):ReadAuthority|null};
   contacts:Pick<ContactsService,"search"|"get"|"revisions"|"authorizeSource">;
   lists:Pick<ListDomain,"execute">;
@@ -36,7 +37,7 @@ export class HouseholdClientQueries implements ClientReadonlyQueries {
   private authority(profileId:string,assertCurrent:()=>void):ReadAuthority{
     assertCurrent();if(!profileIdPattern.test(profileId))throw new DomainError("client_profile_not_authorized",{httpStatus:403});
     const authority=this.ports.authority.read(profileId);
-    if(!authority||authority.profile.id!==profileId||authority.profile.role==="child"||!authority.profile.capabilities.includes("chat")||!authority.grant.enabled)
+    if(!authority||authority.profile.id!==profileId||authority.profile.role==="child"&&!authority.listAccess||!authority.profile.capabilities.includes("chat")||!authority.grant.enabled&&!authority.listAccess)
       throw new DomainError("client_profile_not_authorized",{httpStatus:403});
     return authority;
   }
@@ -45,9 +46,9 @@ export class HouseholdClientQueries implements ClientReadonlyQueries {
   availableViews(profileId:string,assertCurrent:()=>void):readonly ClientView[]{
     const authority=this.authority(profileId,assertCurrent),views:ClientView[]=[];
     for(const [view,domain] of [["contacts","contacts"],["lists","lists"],["wiki","memory"]] as const){
-      if(authority.grant.domains.includes(domain)&&(this.personal(authority)||this.shared(authority,domain)))views.push(view);
+      if(view==="lists"&&authority.listAccess || authority.grant.enabled&&authority.profile.role!=="child"&&authority.grant.domains.includes(domain)&&(this.personal(authority)||this.shared(authority,domain)))views.push(view);
     }
-    if(authority.grant.domains.includes("receipts")&&this.personal(authority))views.push("receipts");
+    if(authority.grant.enabled&&authority.profile.role!=="child"&&authority.grant.domains.includes("receipts")&&this.personal(authority))views.push("receipts");
     assertCurrent();return views;
   }
   private binding(profileId:string,assertCurrent:()=>void,signal?:AbortSignal){
@@ -56,10 +57,10 @@ export class HouseholdClientQueries implements ClientReadonlyQueries {
       if(fingerprint(this.authority(profileId,assertCurrent))!==snapshot)throw new DomainError("client_query_authority_changed",{httpStatus:403});};
     const anchor="client-read-"+createHash("sha256").update(profileId).digest("hex");
     const native=(domain:string,scope:"personal"|"household"):NativeDomainContext=>{
-      if(!authority.grant.domains.includes(domain)||scope==="personal"&&!this.personal(authority)||scope==="household"&&!this.shared(authority,domain))
+      if(!(domain==="lists"&&authority.listAccess) && (!authority.grant.enabled||authority.profile.role==="child"||!authority.grant.domains.includes(domain)||scope==="personal"&&!this.personal(authority)||scope==="household"&&!this.shared(authority,domain)))
         throw new DomainError("client_query_scope_not_authorized",{httpStatus:403});
-      return {profileId,agentId:authority.profile.agentId,sessionKey:anchor,conversationId:anchor,audience:scope==="personal"?"private":"household",
-        allowedScopes:[scope],authorizedAttendees:[],assertCurrent:current,signal};
+      return {profileId,requesterStores:domain==="lists"&&authority.listAccess,agentId:authority.profile.agentId,sessionKey:anchor,conversationId:anchor,audience:scope==="personal"?"private":"household",
+        allowedScopes:[scope],authorizedAttendees:[],ownerAutonomy:profileId===this.ports.ownerProfileId&&authority.profile.role==="admin",assertCurrent:current,signal};
     };
     const contact=():ContactPrincipal=>{
       if(!authority.grant.domains.includes("contacts")||!this.personal(authority)&&!this.shared(authority,"contacts"))throw new DomainError("client_query_scope_not_authorized",{httpStatus:403});
@@ -70,6 +71,7 @@ export class HouseholdClientQueries implements ClientReadonlyQueries {
   }
   async query(profileId:string,request:ClientReadQuery,assertCurrent:()=>void,signal?:AbortSignal):Promise<unknown>{
     const bound=this.binding(profileId,assertCurrent,signal);bound.current();
+    if(request?.kind!=="lists.read"&&(!bound.authority.grant.enabled||bound.authority.profile.role==="child"))throw new DomainError("client_profile_not_authorized",{httpStatus:403});
     let result:unknown;
     switch(request?.kind){
       case "contacts.search":{
@@ -98,7 +100,7 @@ export class HouseholdClientQueries implements ClientReadonlyQueries {
       case "wiki.get":{
         const input=closed(request,["kind","scope","lookup"]);if(input.scope!=="personal"&&input.scope!=="household")throw new DomainError("client_query_invalid");
         const lookup=boundedText(input.lookup,240);
-        if(!isManagedKnowledgePath(lookup))throw new DomainError("client_managed_wiki_lookup_required",{httpStatus:403});
+        if(!(profileId===this.ports.ownerProfileId&&bound.authority.profile.role==="admin")&&!isManagedKnowledgePath(lookup))throw new DomainError("client_managed_wiki_lookup_required",{httpStatus:403});
         result=await this.ports.memory.execute("household_memory_get",{scope:input.scope,lookup,fromLine:1,lineCount:400},bound.native("memory",input.scope));break;
       }
       case "receipts.review":{

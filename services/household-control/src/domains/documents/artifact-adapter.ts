@@ -8,9 +8,9 @@ import {assertDocumentPrincipal} from "./service.ts";
 export class ArtifactDocumentAccess implements DocumentArtifacts{
   private readonly artifacts:ArtifactStore;
   constructor(artifacts:ArtifactStore){this.artifacts=artifacts;}
-  private principal(context:DocumentPrincipal){return {profileId:context.profileId,canReadHousehold:context.canReadHousehold};}
+  private principal(context:DocumentPrincipal){return {profileId:context.profileId,canReadHousehold:context.canReadHousehold,familyFiles:context.familyFiles};}
   private scope(context:DocumentPrincipal,metadata:ArtifactMetadata){
-    if(context.audience==='household'&&metadata.audience!=='household')throw new DocumentsError('document_private_context_required',403);
+    if(!context.familyFiles&&!context.requesterStores&&context.audience==='household'&&metadata.audience!=='household')throw new DocumentsError('document_private_context_required',403);
     const bound=metadata.ownerProfileId===context.profileId&&metadata.conversationId===context.conversationId&&[context.taskId,'conversation:'+context.conversationId].includes(metadata.taskId);
     if(!bound&&!context.allowedArtifactIds?.includes(metadata.id))throw new DocumentsError('document_artifact_scope_mismatch',403);
   }
@@ -46,8 +46,8 @@ export class ArtifactDocumentAccess implements DocumentArtifacts{
     const source=await this.artifacts.get(result.sourceArtifactId,this.principal(context));this.scope(context,source);
     if(source.sha256!==result.sourceSha256)throw new DocumentsError('document_source_changed',409);
     assertDocumentPrincipal(context);
-    const metadata=await this.artifacts.put({ownerProfileId:context.profileId,conversationId:context.conversationId,taskId:context.taskId,audience:context.audience},this.principal(context),{
-      bytes:Buffer.from(JSON.stringify(result)),filename:'document-extraction.json',mimeType:'application/json',kind:'evidence',idempotencyKey:'documents-extraction:'+operationId,
+    const metadata=await this.artifacts.put({ownerProfileId:context.profileId,conversationId:context.conversationId,taskId:context.taskId,audience:source.audience==="private"?"private":context.audience},this.principal(context),{
+      bytes:Buffer.from(JSON.stringify(result)),filename:'document-extraction.json',mimeType:'application/json',kind:'evidence',parentArtifactId:source.id,idempotencyKey:'documents-extraction:'+operationId,
     });
     return {artifactId:metadata.id,result};
   }

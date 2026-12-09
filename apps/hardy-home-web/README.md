@@ -1,7 +1,8 @@
 # Hardy Home for Chrome
 
-Android is the primary client. Update the Chrome companion on demand against the
-current Android workflows and household API. Each browser enrolls separately
+Android and the browser share the household API and current workflows. Check
+client-facing changes in both directions; the implementation record is
+[Android/browser parity](../../docs/client-parity.md). Each browser enrolls separately
 under its existing household profile.
 
 Chrome supports private and household chat, history, Eastern timestamps, names
@@ -19,10 +20,10 @@ An uncertain send keeps its submission ID. A proven pre-dispatch failure
 allows an explicit retry with a new ID. Disconnect clears the browser's key
 and local draft and delivery buffers.
 
-Camera capture uses Chrome's camera permission. Dictation uses Chrome's
-on-device recognition and requires a supported local language pack. Preview
-of PDFs opens Chrome's PDF viewer. Plain text, including SVG source, is shown
-as text.
+Camera capture uses Chrome's camera permission. Dictation uses sustained microphone recording and the same signed, offline CPU
+transcription service as Android; saved clips remain bound to their conversation. Preview
+of PDFs opens Chrome's PDF viewer. Text outputs have previews and downloads. HTML/SVG outputs render as inert
+documents without scripts/network access, and full original bytes can be downloaded.
 
 ## Sidebar and browser layout
 
@@ -68,3 +69,19 @@ canonical state with their current owners.
 ## Fitbit sync
 
 An explicitly configured personal profile sees a self-scoped Sync my Fitbit card. It starts a bounded session through the existing signed API and opens the official app in that person's Android guest. It does not expose the emulator or Google credentials. Session state is separate from verified tracker/cloud sync. See [Fitbit control](../../docs/fitbit-sync.md) and [Google Health data access](../../docs/fitbit-health-data.md).
+
+## Shared controls and recovery
+
+Main offers Fast (low), Middle (medium) and High reasoning with the same
+Qwen model and 128K context. The browser saves the choice and captures it with
+every message. Chat is the default interaction mode. Both clients keep exact submission IDs through uncertain delivery,
+show pending prompts immediately and reconcile them against native history.
+
+Text/file drafts and saved recordings are device/conversation-local and recover
+after reload. Ordinary text no longer has the former 20,000-character UI limit.
+Supported Markdown renders in messages. New receipt and Household finances reuse
+the existing capture, OCR, summary-review and Uplift routing API. Diagnostics opens
+the existing service-state summary. Protected Connections and provider scopes are
+unchanged; secret fields remain outside ordinary drafts and retry storage.
+
+The combined reliability update retains the parity features and repairs long-conversation history loading. A temporary history failure keeps navigation available; refresh can restore that conversation. See docs/email-reliability.md for Gmail projections and native recovery limits.

@@ -32,6 +32,7 @@ data class PersonSummary(
     val status: PersonStatus,
     val statusDetail: String,
     val role: String = "adult",
+    val agentId: String = "",
 )
 
 data class ConversationSummary(
@@ -41,7 +42,27 @@ data class ConversationSummary(
     val isShared: Boolean,
     val canWrite: Boolean = true,
     val tags: List<String> = emptyList(),
+    val folderId: String? = null,
+    val canReply: Boolean = canWrite,
+    val agentId: String? = null,
+    val ownerProfileId: String? = null,
 )
+
+internal const val TASKS_TITLE = "Tasks"
+internal const val TASKS_SETUP_TITLE = "Tasks · Hardy Home setup"
+internal const val TASKS_TAG = "hardy-home-tasks"
+
+internal fun List<ConversationSummary>.findTasksConversation(): ConversationSummary? {
+    val owned = filter { it.canWrite }
+    val existingBeforeShared = compareBy<ConversationSummary> { it.isShared }.thenBy { it.id }
+    return owned.filter { TASKS_TAG in it.tags }.minWithOrNull(existingBeforeShared)
+        ?: owned.filter { it.title == TASKS_SETUP_TITLE && it.tags.isEmpty() && it.folderId == null }
+            .minWithOrNull(existingBeforeShared)
+}
+
+data class ConversationFolder(val id: String, val name: String)
+
+data class FitbitState(val available: Boolean = false, val busy: Boolean = false, val phase: String = "idle", val proximity: String = "", val endsAt: String = "", val notice: String = "")
 
 data class PromptPreset(
     val id: String,
@@ -59,6 +80,7 @@ data class ChatMessage(
     val role: MessageRole,
     val text: String,
     val timeLabel: String,
+    val delivery: String? = null,
 )
 
 data class DiagnosticsSummary(
@@ -67,6 +89,8 @@ data class DiagnosticsSummary(
     val gpu: String,
     val memory: String,
 )
+
+data class ImageRequest(val id: String, val state: String, val stopping: Boolean)
 
 data class HouseholdUiState(
     val currentProfile: PersonSummary,
@@ -83,13 +107,19 @@ data class HouseholdUiState(
     val drawerOpen: Boolean = false,
     val diagnosticsVisible: Boolean = false,
     val statusNotice: String? = null,
+    val imageRequests: List<ImageRequest> = emptyList(),
     val connectionMode: ConnectionMode = ConnectionMode.Connected,
     val serverUrl: String = "",
     val enrollmentCode: String = "",
     val sending: Boolean = false,
+    val contextMode: ContextMode = ContextMode.Fast,
+    val folders: List<ConversationFolder> = emptyList(),
+    val conversationQuery: String = "",
+    val organizationBusy: Boolean = false,
+    val fitbit: FitbitState = FitbitState(),
     val deliveryNotices: List<DeliveryNotice> = emptyList(),
     val workspaceTab: WorkspaceTab = WorkspaceTab.Chat,
-    val interactionMode: InteractionMode = InteractionMode.Task,
+    val interactionMode: InteractionMode = InteractionMode.Conversation,
     val availableViews: Set<String> = emptySet(),
     val taskWorkspace: TaskWorkspace = TaskWorkspace(),
     val replyingToQuestionId: String? = null,
@@ -108,4 +138,7 @@ data class HouseholdUiState(
     val wikiCards: List<WikiCard> = emptyList(),
     val wikiPage: WikiPage? = null,
     val receiptReviews: List<ReceiptReviewCard> = emptyList(),
-)
+) {
+    val tasksConversationId: String?
+        get() = conversations.findTasksConversation()?.id
+}

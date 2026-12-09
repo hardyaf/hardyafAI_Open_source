@@ -1,0 +1,25 @@
+[Unit]
+Description=Hardy Home local CPU image worker
+RequiresMountsFor=/mnt/hardyai-documents/jarvis-workshop
+
+[Service]
+User=codex
+Group=codex
+UMask=0077
+Nice=12
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+PrivateDevices=true
+PrivateNetwork=true
+PrivateTmp=true
+NoNewPrivileges=true
+Environment=PYTHONNOUSERSITE=1
+Environment=HF_HUB_OFFLINE=1
+StateDirectory=hardy-image-worker
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/hardy-image-worker
+ExecStart=/mnt/hardyai-documents/jarvis-workshop/image-runtime/venv/bin/python -B /opt/hardy-home-credentials/source/services/household-control/image-shift/worker.py --runtime /mnt/hardyai-documents/jarvis-workshop/image-runtime --state /var/lib/hardy-image-worker --window /mnt/hardyai-documents/jarvis-workshop/system/opt/jarvis-data/family/image-hours.json
+
+[Install]
+WantedBy=multi-user.target

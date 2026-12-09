@@ -25,7 +25,7 @@ function journalDate(at:string,timeZone:string):string{
 
 /** One application operation over existing scoped sources, managed pages and
  * native wiki mutations. Main supplies meaning; this helper owns projection,
- * source association, hashes and idempotent topic/journal append mechanics. */
+ * source association, hashes and idempotent topic/private journal appends. */
 export async function rememberMemory(args:unknown,context:NativeDomainContext,ports:Ports){
   const input=closed(args,["operationId","scope","topic","sourceQuote","claims","sourceId"],["operationId","scope","topic","sourceQuote","claims"]);
   const op=operation(input.operationId),topic=text(input.topic,150),quote=text(input.sourceQuote,20_000);
@@ -49,11 +49,13 @@ export async function rememberMemory(args:unknown,context:NativeDomainContext,po
       throw new NativeDomainError("memory_existing_source_not_current",403);
   }else source=await ports.sources.save(ports.agentId,ports.scope,{operationId:op,title:topic,text:quote,sourceIds,certainty:"fact"},context);
   const incoming=claims.map(claim=>claimFor(source,claim,ports.scope)),date=journalDate(source.recordedAt,ports.timeZone??"UTC");
-  const titles=["Household topic "+topic,"Household topic Daily journal "+date];
+  const titles=["Household topic "+topic];
+  if(ports.scope==="personal")titles.push("Household topic Daily journal "+date);
   const saved:Awaited<ReturnType<typeof appendManagedMemory>>[]=[];
   try{
     for(const title of titles)saved.push(await appendManagedMemory({agentId:ports.agentId,title,topic,date,sourceId:source.id,claims:incoming},context,{pages:ports.pages,rpc:ports.rpc}));
-  return {state:"committed",sourceId:source.id,sourceReused:input.sourceId!==undefined,sourceCertainty:source.certainty,scope:ports.scope,topic:saved[0],journal:saved[1],journalDate:date,journalTimeZone:ports.timeZone??"UTC",
+  return {state:"committed",sourceId:source.id,sourceReused:input.sourceId!==undefined,sourceCertainty:source.certainty,scope:ports.scope,topic:saved[0],
+    ...(ports.scope==="personal"?{journal:saved[1],journalDate:date,journalTimeZone:ports.timeZone??"UTC"}:{}),
     supportedClaimCount:incoming.filter(claim=>claim.status==="supported").length,candidateClaimCount:incoming.filter(claim=>claim.status!=="supported").length,
     supportCheck:"verified_source_quote_with_model_interpretation",detailsTool:"household_memory_get",concurrency:"managed_adapter_serialization_and_preimage_check"};
   }catch(error){

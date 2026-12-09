@@ -19,10 +19,10 @@ function fixture(options:{createGate?:Promise<void>;initializationError?:Error;e
     async taskPrompt(){return {prependSystemContext:'Owned conductor instructions',appendContext:'Scoped task data',toolsAllow:['household_lists_capture']};},
     async taskGuard(_binding:unknown,event:{toolName:string}){guarded.push(event.toolName);return {allow:true};},async taskFinalize(){return undefined;},bootstrapAccess:()=> 'unknown',async nativeEnd(_event:unknown,context:{runId:string}){
       if(context.runId==='run-a')await options.endGate;calls.push('settled');}};
-  const api={id:'hardy-household',config:{plugins:{entries:{'hardy-household':{hooks:{allowConversationAccess:true,allowPromptInjection:true}}}}},pluginConfig:{controlEnvironmentPath:'/private/control.env',domainConfigurationPath:'/private/domains.json'},
+  const api={id:'hardy-household',config:{plugins:{entries:{'hardy-household':{hooks:{allowConversationAccess:true,allowPromptModification:true}}}}},pluginConfig:{controlEnvironmentPath:'/private/control.env',domainConfigurationPath:'/private/domains.json'},
     runtime:{config:{current:()=>({})}},logger:{error(value:string){logs.push(value);}},
     on(name:string,handler:Function){hooks.set(name,handler);},registerHook(){},registerTool(value:{create:Function}){factory=value;},
-    registerTrustedToolPolicy(value:{evaluate:Function}){policy=value;},registerService(value:{id:string;start:Function;stop:Function}){services.set(value.id,value);},registerGatewayMethod(){}};
+    registerTrustedToolPolicy(value:{evaluate:Function}){policy=value;},registerService(value:{id:string;start:Function;stop:Function}){services.set(value.id,value);},registerChannel(){},registerGatewayMethod(){}};
   registerHouseholdRuntime(api,{descriptors:[descriptor],async createOwned(){created++;await options.createGate;if(options.initializationError)throw options.initializationError;
     return {runtime,async close(){closed++;}};},async spawnNativeAnalysis(){throw Error('unexpected_spawn');},resolveSandboxRuntimeStatus(){throw Error('unexpected_sandbox_read');}});
   const context=(runId='run-a')=>({agentId:'main',sessionKey:'conversation-a',sessionId:'session-a',runId,assertInvocationCurrent(){},hookInvocation:{assertActive(){}}});
@@ -103,11 +103,14 @@ test('overlapping discovery call leases close only after the last invocation ret
 
 test('completion recovery context accepts only the exact direct or deferred completion target',async()=>{
   const allowed=[
+    {toolName:'dispatch_action',params:{id:'openclaw:hardy-household:household_task_complete',args:{summary:'Verified result'}}},
     {toolName:'household_task_complete',params:{summary:'Verified result'}},
     {toolName:'tool_call',params:{id:'household_task_complete',args:{summary:'Verified result'}}},
     {toolName:'tool_call',params:{id:'openclaw:hardy-household:household_task_complete',args:{summary:'Verified result'}}},
   ];
   const denied=[
+    {toolName:'dispatch_action',params:{id:'openclaw:another-plugin:household_task_complete',args:{}}},
+    {toolName:'dispatch_action',params:{id:'household_lists_capture',args:{completionRecovery:true}}},
     {toolName:'tool_search',params:{query:'household_task_complete',completionRecovery:true}},
     {toolName:'tool_describe',params:{id:'household_task_complete',completionRecovery:true}},
     {toolName:'tool_call',params:{id:'household_lists_capture',args:{completionRecovery:true}}},
@@ -135,6 +138,7 @@ test('installed SDK outer dispatcher reaches completion recovery and still guard
   const require=createRequire(path.join(process.env.OPENCLAW_TEST_PACKAGE_ROOT!,'package.json'));
   const {initializeGlobalHookRunner,resetGlobalHookRunner}=await import(pathToFileURL(require.resolve('openclaw/plugin-sdk/hook-runtime')).href);
   const {wrapToolWithBeforeToolCallHook}=await import(pathToFileURL(require.resolve('openclaw/plugin-sdk/agent-harness-runtime')).href);
+  const dispatcher=require(path.join(process.env.OPENCLAW_TEST_PACKAGE_ROOT!,'package.json')).version==='2026.9.8'?'tool_call':'dispatch_action';
   for(const selector of ['household_task_complete','openclaw:hardy-household:household_task_complete','openclaw:another-plugin:household_task_complete']){
     const f=fixture({completionOnly:true}),context=f.context();let outerExecutions=0;
     try{
@@ -143,7 +147,7 @@ test('installed SDK outer dispatcher reaches completion recovery and still guard
       const [raw]=f.factory().create(context),inner=wrapToolWithBeforeToolCallHook(raw,context);
       // Real installed wrappers run both trusted policy calls. The small executor
       // supplies only dispatch, without replacing context projection or inner policy.
-      const outer=wrapToolWithBeforeToolCallHook({name:'tool_call',label:'Tool Call',description:'Fixture exact dispatcher',
+      const outer=wrapToolWithBeforeToolCallHook({name:dispatcher,label:'Tool Call',description:'Fixture exact dispatcher',
         parameters:{type:'object',properties:{id:{type:'string'},args:{type:'object'}},required:['id'],additionalProperties:false},
         async execute(_toolCallId:string,params:{id:string;args?:object}){outerExecutions++;return inner.execute('tool_call:outer:household_task_complete:1',params.args??{});}},context);
       const result=await outer.execute('outer-completion-call',{id:selector,args:{summary:'Verified result'}});
@@ -152,7 +156,7 @@ test('installed SDK outer dispatcher reaches completion recovery and still guard
         assert.equal(f.contexts.at(-1)!.completionRecovery,false);
       }else{
         assert.equal(result.details.ok,true);assert.equal(outerExecutions,1);assert.equal(f.counts().executed,1);
-        assert.deepEqual(f.guarded,['tool_call','household_task_complete']);
+        assert.deepEqual(f.guarded,[dispatcher,'household_task_complete']);
         assert.deepEqual(f.contexts.slice(-2).map(value=>value.completionRecovery),[true,true]);
       }
     }finally{resetGlobalHookRunner();await f.hooks.get('agent_end')!({runId:context.runId},context);}

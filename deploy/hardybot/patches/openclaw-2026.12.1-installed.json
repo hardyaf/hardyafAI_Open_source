@@ -1,0 +1,183 @@
+{
+  "node": "24.22.1",
+  "nodeSha256": "e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb",
+  "openclaw": "2026.12.1",
+  "packageSha256": "336ddd2aaf4705de7859f48bc66a332ecc0200ad170d732e489f10dfbe2534b7",
+  "pinnedFiles": [
+    {
+      "path": "dist/agent-core-BP7hO9fI.mjs",
+      "root": "openclaw",
+      "sha256": "f4cd0a448cc25cc390872002cd88a685a4887115f5d1698a3e2415f9f73ed9dc"
+    },
+    {
+      "path": "dist/agent-tools.before-tool-call.wrapper-0frLyuJ8.mjs",
+      "root": "openclaw",
+      "sha256": "0b8c7cab52ef83ec8f3e395cba3066a37155c6128e478beb2888cc121ecb5b54"
+    },
+    {
+      "path": "dist/attempt-BPZIhDRk.mjs",
+      "root": "openclaw",
+      "sha256": "8ca1ea95490bbe896d51904be2fb9a52637c46efedd1dcb0c562a48f4bd00f15"
+    },
+    {
+      "path": "dist/compaction-safety-timeout-BnvorGSI.mjs",
+      "root": "openclaw",
+      "sha256": "0a69874570d3e7e4944e88047e5b890c7bb7e436cbee897213caf26bc24f8023"
+    },
+    {
+      "path": "dist/embedded-agent.runtime-iskRAyH9.mjs",
+      "root": "openclaw",
+      "sha256": "38166341381dfb4023e3317c931b2b45b60d996e1104c7ec90cf636a9fa5069e"
+    },
+    {
+      "path": "dist/exec-tool-timeout-LyLAQUsM.mjs",
+      "root": "openclaw",
+      "sha256": "bc49280e7e6d3389de82ba1734f6ed8c4bdd5d0223123d828b47e1f888d538ae"
+    },
+    {
+      "path": "dist/fs-bridge-BX-meNq_.mjs",
+      "root": "openclaw",
+      "sha256": "5e7afc02d6ea393d452f1b67d4901f2169ff28678be7e37c9d030760e072e4df"
+    },
+    {
+      "path": "dist/hardy-gmail-continuation.mjs",
+      "root": "openclaw",
+      "sha256": "73b898876d4af83f0c541ff3f678b773e9ba5b4af00318d5cdc825c710c1d1be"
+    },
+    {
+      "path": "dist/hardy-gmail-replay.mjs",
+      "root": "openclaw",
+      "sha256": "c6ad602c2ed729d7ff636c45ba5b6a27b9ccc734f021376e7c91acdc68e57af4"
+    },
+    {
+      "path": "dist/hardy-workshop-bridge-20261201.mjs",
+      "root": "openclaw",
+      "sha256": "db46a51964cd4fc9d1870230dda9ddbcaf40e46a2082155c5dc13eedb48549b1"
+    },
+    {
+      "path": "dist/index.js",
+      "root": "openclaw",
+      "sha256": "d674c7b9edd5687118d5c33efc39f0a3365e2daf5a5f2f660ee4a8c63b651e63"
+    },
+    {
+      "path": "dist/infra/shared-worker-host-session-Da2m3v-I.mjs",
+      "root": "openclaw",
+      "sha256": "427b2b17dfa948d2b77b9415c123a02f90a2cf95baea7036612d32ea7f6ba259"
+    },
+    {
+      "path": "dist/infra/shared-worker-host-session-accessor.sqlite-model-context-C-cTGUnW.mjs",
+      "root": "openclaw",
+      "sha256": "213f91b9f6fe03c37add0857e9bf5d9e87051c7c556353fcbc4ae7c6fc2a9051"
+    },
+    {
+      "path": "dist/infra/shared-worker-host-session-compaction-prepared.worker-CsZU3kJO.mjs",
+      "root": "openclaw",
+      "sha256": "26ec79f431ff3c034a0df1990decf7a352ae955f9326dbf0f354e7563bdca3a4"
+    },
+    {
+      "path": "dist/infra/shared-worker-host-session-model-context-read-BoiAgif1.mjs",
+      "root": "openclaw",
+      "sha256": "6e1d71d3a211bfb00f3fef9c77054a47202d8f272ec2ff24a052ee4580f655e3"
+    },
+    {
+      "path": "dist/infra/shared-worker-host-transcript-payload-DbO4i2fv.mjs",
+      "root": "openclaw",
+      "sha256": "e840d3bb672b677b1813ebd586ca527ccab5ff3d89372fc502ee7777fc010a94"
+    },
+    {
+      "path": "dist/model-context-message-BoKwT3jI.mjs",
+      "root": "openclaw",
+      "sha256": "f1dcde7ae2ef4c38df9dbb2f4624786755ad304204783e060917638f8e572be8"
+    },
+    {
+      "path": "dist/session-Bn9SSeOu.mjs",
+      "root": "openclaw",
+      "sha256": "c74b42c817ba28807ea8332d6884a268ec02e7c34f85e63ac0a906d01f5bfd33"
+    },
+    {
+      "path": "dist/session-accessor.sqlite-model-context-Ba4McXH9.mjs",
+      "root": "openclaw",
+      "sha256": "346aa54a4bd2aee64eb2eebe872a9150651f1089e682c37d1604e6a88a192e96"
+    },
+    {
+      "path": "dist/session-manager-codec-CbGm-_si.mjs",
+      "root": "openclaw",
+      "sha256": "3b4fea1143f843f665e058d8a9914e5779b31b5a78738f854b3b6555f56b0938"
+    },
+    {
+      "path": "dist/session-model-context-read-N816Euga.mjs",
+      "root": "openclaw",
+      "sha256": "169e4a773bbc80d255bda7b7ef2e3c63387af8279a1aa75fca4b2c1a22fa7bdb"
+    },
+    {
+      "path": "dist/session-tool-result-guard-wrapper-CFv29AhH.mjs",
+      "root": "openclaw",
+      "sha256": "753b52f98097c1f094618b5339b0f2cd56c5f6be0c52d2bd43b35eeb4b1fb293"
+    },
+    {
+      "path": "dist/spawn-plan-BYjVAiIH.mjs",
+      "root": "openclaw",
+      "sha256": "49cbf59fb0a2f0be6b707aceb7510a02702268e02b8d3241af8089af7f480ec8"
+    },
+    {
+      "path": "dist/tool-search-DitqYwlf.mjs",
+      "root": "openclaw",
+      "sha256": "4155276f3371a0eabeed3c6640151a37022387bf6ac8c63e38eb85bfbe3bb55d"
+    },
+    {
+      "path": "dist/validation-core-pSGGOzy_.mjs",
+      "root": "openclaw",
+      "sha256": "b29ee76db2d018bd323db77597d0c024470624b6ccfa0559660c6fe31c957b37"
+    },
+    {
+      "path": "dist/web-fetch-C9UF7vJm.mjs",
+      "root": "openclaw",
+      "sha256": "637038ef01d1a41aa5e998950bc6a81f152f69f83c80ebe5677703e6350e4dba"
+    },
+    {
+      "path": "dist/zod-schema-C7sFMh7S.mjs",
+      "root": "openclaw",
+      "sha256": "34e9bcdf9e69a2bec9c13ff5f9e561df81791432101d73228814f0613f6f0af3"
+    },
+    {
+      "path": "dist/zod-schema.agent-runtime-DHlI7QUb.mjs",
+      "root": "openclaw",
+      "sha256": "d42c248621556ac7202f655a0f636709b11297193938c5ccbcc88aee42d460c7"
+    },
+    {
+      "path": "openclaw.mjs",
+      "root": "openclaw",
+      "sha256": "f59773629d9546b5c06aca6e97a566861b0ca976d07aa339af98b0331ce1936e"
+    },
+    {
+      "path": "dist/.setup/searxng-client-CCvLNRZf.mjs",
+      "root": "searxng",
+      "sha256": "ccd6737a7ddcbf1fe9197034489cbb0f7fad9f2a9b128bf5718c31c9ea4fdfd2"
+    },
+    {
+      "path": "dist/.setup/searxng-search-provider-DA-9J6V6.mjs",
+      "root": "searxng",
+      "sha256": "7d6debe7faf27f26e4806a2d08a328abb2e806b5dfb4e721d57992e3dc3c1bfd"
+    },
+    {
+      "path": "dist/index.js",
+      "root": "searxng",
+      "sha256": "701ec8527e6137a5f197a473b80b96bd29834032abccfdbfef96d88e84af03ad"
+    },
+    {
+      "path": "package.json",
+      "root": "searxng",
+      "sha256": "9640b1fd206ac913223b8945caa4ca3626a135bfa129ced569d45ee9e7aeaba0"
+    },
+    {
+      "path": "services/household-control/package-lock.json",
+      "root": "application",
+      "sha256": "3bdad8331eb42c6dfd80289e66bbcbf9f281ad43784ee0a9b4e52ff79a1bee82"
+    },
+    {
+      "path": "plugins/household-domains/native-task-hooks.mjs",
+      "root": "application",
+      "sha256": "36ea92e565ec89409b9f8658e3b203c7e6aa02d5f4c636a2cecd2738477842be"
+    }
+  ]
+}

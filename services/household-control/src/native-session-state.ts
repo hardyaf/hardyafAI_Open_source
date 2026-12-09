@@ -105,7 +105,8 @@ export function stateFromRow(row: JsonRecord, expectedRunId?: string, expectedGo
   const status: HouseholdAgentRunState["status"] = row.status === "done" ? "complete" :
     row.status === "failed" || row.status === "timeout" ? "failed" :
       row.status === "interrupted" || row.status === "killed" ? "cancelled" : "unknown";
-  return { ...metadata, status, runId: observedRun, updatedAt };
+  return { ...metadata, status, runId: observedRun, updatedAt,
+    ...(status === "failed" ? nativeFailureCode(row.lastRunError) : {}) };
 }
 
 export function terminalFromExactObservation(value: unknown): HouseholdAgentRunState["status"] {
@@ -125,4 +126,10 @@ export function stateFromExactObservation(value: unknown): HouseholdAgentRunStat
   if (observation.yielded === true && observation.livenessState === "paused") return "running";
   if (observation.status === "pending" && observation.timeoutPhase === "queue") return "queued";
   return terminalFromExactObservation(observation);
+}
+
+/** Project only a known native failure classification; never expose raw internal errors. */
+export function nativeFailureCode(error: unknown): Pick<HouseholdAgentRunState, "failureCode"> {
+  return typeof error === "string" && /^Context overflow: prompt too large for the model(?:[.(]|$)/.test(error)
+    ? { failureCode: "native_context_overflow" } : {};
 }

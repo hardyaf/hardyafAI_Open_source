@@ -18,37 +18,28 @@ test("equivalent instants do not verify a missing or different stored time zone"
   for(const zone of [undefined,"UTC","America/Chicago"]){const value=event();value.start={dateTime:"2026-11-08T15:00:00Z",...(zone?{timeZone:zone}:{})};assert.equal(matchesCalendarEvent(value,input),false);}
   assert.equal(matchesCalendarEvent({start:{date:"2026-11-08"},end:{date:"2026-11-09"}},{start:"2026-11-08",end:"2026-11-09",allDay:true}),true);
 });
-test("the provider create path verifies the effective configured zone and requested reminders",async()=>{
-  const context:NativeDomainContext={profileId:"adult",agentId:"main",sessionKey:"session",conversationId:"conversation",audience:"private",allowedScopes:["household"],authorizedAttendees:[],assertCurrent(){}};
-  for(const broken of [false,true]){
-    const runner:NativeJsonRunner={async runJson(_binary,args){if(args.includes("events"))return {events:[]};if(args.includes("create"))return {event:{id:"event-one"}};return {event:broken?{...event(),reminders:{useDefault:true}}:event()};}};
-    const domain=new GoogleDomain({gogBinary:"/trusted/gog",account:"bot@example.test",client:"house",calendarId:"house@example.test",timeZone:"America/New_York"},runner);
-    const {timeZone,...requested}=input;
-    const result=await domain.execute("household_calendar_create",{...requested,operationId:"calendar-verification-test"},context) as {verified:boolean};
-    assert.equal(result.verified,!broken);
-  }
+test("connected create forwards the effective zone and requested reminders without a mandatory readback",async()=>{
+ const context:any={audience:"private",ownerAutonomy:true,authorizedAttendees:[],assertCurrent(){}};let writes=0,reads=0,received:any;
+ const port:any={list:async()=>({connections:[]}),read:async()=>{reads++;throw Error("extra_read_not_needed");},write:async(id:string,tool:string,args:any)=>{writes++;assert.equal(id,"personal");assert.equal(tool,"household_calendar_create");received=args;return {state:"committed",event:event()};}};
+ const domain=new GoogleDomain({timeZone:"America/New_York"},{runJson:async()=>{throw Error("command_not_available");}},port);
+ const {timeZone,...requested}=input;
+ const result:any=await domain.execute("household_calendar_create",{...requested,connectionId:"personal",operationId:"connected-create"},context);
+ assert.equal(result.state,"committed");assert.equal(received.timeZone,"America/New_York");assert.deepEqual(received.reminders,input.reminders);assert.equal(writes,1);assert.equal(reads,0);
 });
 
-
-test("explicitly empty reminders disables provider defaults on create and update",async()=>{
-  const context:NativeDomainContext={profileId:"adult",agentId:"main",sessionKey:"session",conversationId:"conversation",audience:"private",allowedScopes:["household"],authorizedAttendees:[],assertCurrent(){}};
-  for(const action of ["create","update"]){
-    const calls:string[][]=[];
-    const runner:NativeJsonRunner={async runJson(_binary,args){calls.push([...args]);if(args.includes("events"))return {events:[]};return {event:{...event(),reminders:{useDefault:false}}};}};
-    const domain=new GoogleDomain({gogBinary:"/trusted/gog",account:"bot@example.test",client:"house",calendarId:"house@example.test",timeZone:"America/New_York"},runner);
-    const result=await domain.execute("household_calendar_"+action,{...input,reminders:[],operationId:"calendar-no-reminders",...(action==="update"?{eventId:"event-one",scope:"all"}:{})},context) as {verified:boolean};
-    assert.equal(result.verified,true);assert.ok(calls.some(args=>args.includes(action)&&args.includes("--no-reminders")));
-  }
+test("connected empty reminders remain an explicit request to disable provider defaults",async()=>{
+ const context:any={audience:"private",ownerAutonomy:true,authorizedAttendees:[],assertCurrent(){}};
+ for(const action of ["create","update"]){let received:any;const port:any={write:async(_id:string,_tool:string,args:any)=>{received=args;return {state:"committed"};}};
+  const domain=new GoogleDomain({timeZone:"America/New_York"},{runJson:async()=>{throw Error("command_not_available");}},port);
+  await domain.execute("household_calendar_"+action,{...input,connectionId:"personal",reminders:[],operationId:"no-reminders",...(action==="update"?{eventId:"event-one",scope:"all"}:{})},context);
+  assert.deepEqual(received.reminders,[]);
+ }
 });
 
-
-test("timezone-only edits send the zone and cannot verify an unchanged provider zone",async()=>{
-  const context:NativeDomainContext={profileId:"adult",agentId:"main",sessionKey:"session",conversationId:"conversation",audience:"private",allowedScopes:["household"],authorizedAttendees:[],assertCurrent(){}};
-  const calls:string[][]=[];
-  const runner:NativeJsonRunner={async runJson(_binary,args){calls.push([...args]);return {event:event()};}};
-  const domain=new GoogleDomain({gogBinary:"/trusted/gog",account:"bot@example.test",client:"house",calendarId:"house@example.test",timeZone:"America/New_York"},runner);
-  const result=await domain.execute("household_calendar_update",{eventId:"event-one",scope:"all",timeZone:"America/Chicago",operationId:"calendar-zone-only"},context) as {verified:boolean};
-  assert.equal(result.verified,false);assert.ok(calls.some(args=>args.includes("update")&&args.includes("--timezone=America/Chicago")));
-  assert.equal(matchesCalendarEvent(event(),{timeZone:"America/New_York"}),true);
-  await assert.rejects(()=>domain.execute("household_calendar_update",{eventId:"event-one",scope:"all",allDay:true,operationId:"calendar-type-only"},context),{code:"all_day_change_requires_interval"});
+test("connected timezone-only edits retain their requested zone and reject interval-less all-day changes",async()=>{
+ const context:any={audience:"private",ownerAutonomy:true,authorizedAttendees:[],assertCurrent(){}};let received:any;
+ const domain=new GoogleDomain({timeZone:"America/New_York"},{runJson:async()=>{throw Error("command_not_available");}},{write:async(_id:string,_tool:string,args:any)=>{received=args;return {state:"committed"};}} as any);
+ await domain.execute("household_calendar_update",{connectionId:"personal",eventId:"event-one",scope:"all",timeZone:"America/Chicago",operationId:"zone-only"},context);
+ assert.equal(received.timeZone,"America/Chicago");assert.equal(matchesCalendarEvent(event(),{timeZone:"America/Chicago"}),false);
+ await assert.rejects(domain.execute("household_calendar_update",{connectionId:"personal",eventId:"event-one",scope:"all",allDay:true,operationId:"type-only"},context),/invalid_google_write/);
 });

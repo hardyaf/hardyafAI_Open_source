@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { GatewayClientRequestError } from "@openclaw/gateway-client";
+import { validateSessionsPatchParams } from "@openclaw/gateway-protocol";
 import { OpenClawAgentAdapter } from "../src/openclaw-adapter.ts";
 import { profiles } from "../src/mock-data.ts";
 import type { Conversation } from "../src/domain.ts";
@@ -8,6 +9,7 @@ import type { NativeGoalMutation } from "../src/native-session-state.ts";
 import { createHash } from "node:crypto";
 import { HouseholdDatabase } from "../src/database.ts";
 import { SqliteHouseholdStore } from "../src/sqlite-household-store.ts";
+import { HOUSEHOLD_VERSION } from "../src/version.ts";
 
 // Exercise the actual adapter against a correlated native RPC transport fixture.
 // No network/model/provider is called; native goal/session wire semantics remain real.
@@ -20,8 +22,16 @@ function fixture(rejection?: Error, goalResponse?: unknown, rowPatch: Record<str
   const client = { async request(method: string, params: Record<string, unknown>) {
     calls.push({ method, params });
     if (method === "sessions.describe") return { session: { ...session } };
+    if (method === "sessions.patch") return { ok: true };
+    if (method === "hardy_household.status") return { initialized: true, taskBoundaryRegistered: true, version: HOUSEHOLD_VERSION };
+    if (method === "sessions.messages.subscribe") return { subscribed: true, key: params.key, agentId: params.agentId };
+    if (method === "sessions.messages.unsubscribe") return { unsubscribed: true };
     if (method === "agent.wait") return waitResult;
-    if (method === "chat.history") return typeof history==='function'?history(params):history;
+    if (method === "chat.history") {
+      if(params.sessionId!==undefined&&params.messageId===undefined)throw new GatewayClientRequestError({code:"INVALID_REQUEST",message:"sessionId requires messageId"});
+      if(params.offset!==undefined&&params.messageId!==undefined)throw new GatewayClientRequestError({code:"INVALID_REQUEST",message:"offset and messageId cannot be used together"});
+      return typeof history==='function'?history(params):history;
+    }
     if (["sessions.goal.update", "sessions.goal.clear"].includes(method)) return goalResponse;
     assert.equal(method, "chat.send");
     if (rejection) throw rejection;
@@ -36,12 +46,21 @@ function fixture(rejection?: Error, goalResponse?: unknown, rowPatch: Record<str
   return { adapter, args, calls, session };
 }
 
-test("Hardy Home shows final chat text and excludes tool preambles and typed reasoning", async () => {
+test("Hardy Home shows marked progress and final replies while excluding unmarked tool text and reasoning", async () => {
   const text = (value: string) => ({ type: "text", text: value });
   const history = { messages: [
     { role: "user", content: "Check the list", __openclaw: { id: "user" } },
     { role: "assistant", stopReason: "toolUse", content: [text("I found it")] },
     { role: "assistant", content: [text("Checking again"), { type: "toolCall" }] },
+    { role: "assistant", stopReason: "toolUse", content: [
+      { type: "thinking", text: "Private reasoning" }, text("Progress update: I'll check the list first."),
+      { type: "toolCall", arguments: { query: "Private tool arguments" } }, text("Trailing tool narration"),
+    ], __openclaw: { id: "progress" } },
+    { role: "assistant", content: [text("Progress update:"), { type: "toolCall", text: "Private tool data" }] },
+    { role: "assistant", content: [
+      { type: "thinking", text: "Progress update: Private reasoning" }, { type: "toolCall" },
+    ] },
+    { role: "toolResult", content: [text("Progress update: Private tool result")] },
     { role: "assistant", content: [{ type: "thinking", text: "Private reasoning" }] },
     { role: "assistant", stopReason: "stop", content: [{ type: "thinking", text: "Private reasoning" }, text("I found it")], __openclaw: { id: "final" } },
     { role: "assistant", content: "I found it", __openclaw: { id: "later" } },
@@ -50,8 +69,94 @@ test("Hardy Home shows final chat text and excludes tool preambles and typed rea
   try {
     const messages = await f.adapter.listMessages(f.args.conversation);
     assert.deepEqual(messages.map(({ id, text }) => [id, text]), [
-      ["user", "Check the list"], ["final", "I found it"], ["later", "I found it"],
+      ["user", "Check the list"], ["progress", "I'll check the list first."], ["final", "I found it"], ["later", "I found it"],
     ]);
+  } finally { await f.adapter.close(); }
+});
+
+test("only the opening natural plan is shown after each user row, including across history pages", async () => {
+  const user = (id: string) => ({ role: "user", content: "Check the list", __openclaw: { id } });
+  const toolTurn = (id: string, preamble: string) => ({
+    role: "assistant", stopReason: "toolUse", __openclaw: { id },
+    content: [
+      { type: "thinking", text: "I will expose private thought" },
+      { type: "text", text: preamble },
+      { type: "toolCall", arguments: { query: "Private arguments" } },
+      { type: "text", text: "I will expose trailing narration" },
+    ],
+  });
+  const history = (params: { offset?: number }) => params.offset === 200 ? {
+    sessionId: "native-protocol-session", messages: [
+      toolTurn("no-user", "I will ignore this detached history row."),
+      user("first-request"),
+    ],
+    hasMore: false,
+  } : {
+    sessionId: "native-protocol-session", messages: [
+      toolTurn("first-plan", "I'll check the list."),
+      user("first-request"),
+      toolTurn("later-natural", "I’ll check the list again."),
+      toolTurn("marked-later", "**PROGRESS UPDATE:** I’ve narrowed down the list."),
+      user("second-request"),
+      toolTurn("second-plan", "I will check the next list."),
+      user("third-request"),
+      toolTurn("first-without-visible-text", ""),
+      toolTurn("later-after-empty", "I will check again."),
+      user("fourth-request"),
+      toolTurn("fourth-plan", "I’ll check one more list."),
+    ],
+    hasMore: true, nextOffset: 200,
+  };
+  const f = fixture(undefined, undefined, {}, undefined, history);
+  try {
+    const messages = await f.adapter.listMessages(f.args.conversation);
+    assert.deepEqual(messages.map(({ id, text }) => [id, text]), [
+      ["first-request", "Check the list"], ["first-plan", "I'll check the list."],
+      ["marked-later", "I’ve narrowed down the list."],
+      ["second-request", "Check the list"], ["second-plan", "I will check the next list."],
+      ["third-request", "Check the list"],
+      ["fourth-request", "Check the list"], ["fourth-plan", "I’ll check one more list."],
+    ]);
+  } finally { await f.adapter.close(); }
+});
+
+test("native transcript notices refresh only the tracked Main chat and carry no message content", async () => {
+  const f = fixture(undefined, undefined, { status: "done", lastRunId: "native-protocol-run" });
+  Object.defineProperty(f.adapter, "requireHouseholdBoundary", { value: true });
+  const events: unknown[] = [];
+  f.adapter.onEvent(event => events.push(event));
+  const receive = f.adapter as unknown as { handleEvent(name: string, payload: unknown): void };
+  try {
+    await f.adapter.submitMessage(f.args);
+    const subscribe = f.calls.find(call => call.method === "sessions.messages.subscribe")!;
+    const send = f.calls.find(call => call.method === "chat.send")!;
+    assert.ok(f.calls.indexOf(subscribe) < f.calls.indexOf(send));
+    assert.equal(subscribe.params.key, f.args.conversation.sessionKey);
+    assert.equal(subscribe.params.agentId, f.args.conversation.agentId);
+    assert.match(String(subscribe.params.subscriptionId), /^[a-f0-9-]{36}$/);
+    const notice = {
+      sessionKey: "agent:main:" + f.args.conversation.sessionKey, agentId: "main",
+      message: { role: "assistant", stopReason: "toolUse", content: [
+        { type: "text", text: "Progress update: I'll check the list." },
+        { type: "toolCall", arguments: { query: "Private tool argument" } },
+      ] },
+    };
+    receive.handleEvent("session.message", { ...notice, sessionKey: notice.sessionKey + "-other" });
+    receive.handleEvent("session.message", { ...notice, agentId: "other" });
+    receive.handleEvent("session.message", { ...notice, runId: "other-run" });
+    const naturalNotice = { ...notice, message: { ...notice.message, content: [
+      { type: "text", text: "I'll check the list." }, ...notice.message.content.slice(1),
+    ] } };
+    receive.handleEvent("session.message", naturalNotice);
+    receive.handleEvent("session.message", naturalNotice);
+    receive.handleEvent("session.message", { ...notice, message: { ...notice.message, content: [{ type: "text", text: "Unmarked narration" }] } });
+    receive.handleEvent("session.message", notice);
+    const changed = { sessionKey: f.args.conversation.sessionKey, runId: "native-protocol-run", phase: "changed" };
+    assert.deepEqual(events, [changed, changed]);
+    assert.equal((await f.adapter.getRunState(f.args.conversation, "native-protocol-run")).status, "complete");
+    assert.deepEqual(f.calls.find(call => call.method === "sessions.messages.unsubscribe")!.params, subscribe.params);
+    receive.handleEvent("session.message", notice);
+    assert.equal(events.length, 2);
   } finally { await f.adapter.close(); }
 });
 
@@ -71,7 +176,7 @@ test("atomic native goal start omits ordinary working context while preserving i
 test('history follows native page offsets instead of imposing a 200-message conversation ceiling',async()=>{
   const history=(params:any)=>params.offset===200?{sessionId:'native-protocol-session',messages:[{role:'user',content:'Older',__openclaw:{id:'older'}}],hasMore:false}:{sessionId:'native-protocol-session',messages:[{role:'assistant',content:'Newer',__openclaw:{id:'newer'}}],hasMore:true,nextOffset:200};
   const f=fixture(undefined,undefined,{},undefined,history);
-  try{const result=await f.adapter.listMessages(f.args.conversation);assert.deepEqual(result.map(x=>x.id),['older','newer']);assert.equal(f.calls.filter(x=>x.method==='chat.history').length,2);assert.equal(f.calls.at(-1)!.params.sessionId,'native-protocol-session');}finally{await f.adapter.close();}
+  try{const result=await f.adapter.listMessages(f.args.conversation);assert.deepEqual(result.map(x=>x.id),['older','newer']);assert.equal(f.calls.filter(x=>x.method==='chat.history').length,2);assert.equal(Object.hasOwn(f.calls.at(-1)!.params,'sessionId'),false);}finally{await f.adapter.close();}
 });
 
 test('large human text enters native chat without the former 16K/20K admission cap',async()=>{
@@ -272,4 +377,87 @@ test("native analysis observes the admitted session and exact run when the child
     await assert.rejects(() => complete.adapter.observeAnalysisChild({ ...identity, expectedSessionId: "another-session" }), /analysis_child_binding_invalid/);
     await assert.rejects(() => complete.adapter.observeAnalysisChild({ ...identity, runId: "unrelated-run" }), /analysis_child_binding_invalid/);
   } finally { await complete.adapter.close(); }
+});
+
+for (const [contextMode, thinkingLevel, model] of [
+  ["fast", "low", "strata/qwen4-35b-a3b"],
+  ["middle", "medium", "strata/qwen4-35b-a3b"],
+  ["high", "high", "strata/qwen4-35b-a3b-256k"],
+] as const) {
+  test("selected " + contextMode + " reasoning patches the expected Main model before sending in the same chat", async () => {
+    const f = fixture();
+    try {
+      await f.adapter.submitMessage({
+        ...f.args, submissionId: "earlier-extra-high", taskContext: { mode: "conversation", artifactIds: [], contextMode: "high" },
+      });
+      await f.adapter.submitMessage({
+        ...f.args, taskContext: { mode: "conversation", artifactIds: [], contextMode },
+      });
+      assert.deepEqual(f.calls.map(call => call.method), ["sessions.patch", "chat.send", "sessions.patch", "chat.send"]);
+      assert.deepEqual(f.calls[0].params, {
+        key: f.args.conversation.sessionKey,
+        agentId: "main",
+        model: "strata/qwen4-35b-a3b-256k",
+        thinkingLevel: "high",
+      });
+      assert(validateSessionsPatchParams(f.calls[2].params));
+      assert.deepEqual(f.calls[2].params, {
+        key: f.args.conversation.sessionKey,
+        agentId: "main",
+        model,
+        thinkingLevel,
+      });
+      assert.equal(f.calls[3].params.idempotencyKey, f.args.submissionId);
+    } finally {
+      await f.adapter.close();
+    }
+  });
+}
+
+test('long internal histories retain user replies across native pages and deduplicate overlapping stable IDs',async()=>{
+ const newest={role:'assistant',content:'Complete review',__openclaw:{id:'final'}};
+ const boundary={role:'assistant',content:'Earlier update',__openclaw:{id:'boundary'}};
+ const history=(p:any)=>p.offset===200?{sessionId:'same',messages:[{role:'user',content:'Review my emails',__openclaw:{id:'request'}},boundary],hasMore:false}:{sessionId:'same',messages:[boundary,...Array.from({length:198},()=>({role:'toolResult',content:'Internal data'})),newest],hasMore:true,nextOffset:200};
+ const f=fixture(undefined,undefined,{},undefined,history);
+ try{const messages=await f.adapter.listMessages(f.args.conversation);assert.deepEqual(messages.map(m=>m.id),['request','boundary','final']);}
+ finally{await f.adapter.close();}
+});
+test('a native session rollover during paging returns a recoverable error instead of mixed history',async()=>{
+ const f=fixture(undefined,undefined,{},undefined,(p:any)=>({sessionId:p.offset?'successor':'predecessor',messages:[],hasMore:!p.offset,nextOffset:200}));
+ try{await assert.rejects(f.adapter.listMessages(f.args.conversation),{code:'history_session_changed',retryable:true});}
+ finally{await f.adapter.close();}
+});
+test('history detects invalid native continuation offsets',async()=>{
+ for(const nextOffset of [undefined,-1,1.5,200]){
+  const f=fixture(undefined,undefined,{},undefined,()=>({sessionId:'same',messages:[],hasMore:true,nextOffset}));
+  try{await assert.rejects(f.adapter.listMessages(f.args.conversation),{code:'history_pagination_invalid'});}
+  finally{await f.adapter.close();}
+ }
+});
+
+test("an omitted selection restores the 128K Main model and keeps legacy high reasoning", async () => {
+  const f=fixture(undefined,undefined,{model:"qwen3.8:27b-q4_K_M-256k",thinkingLevel:"high"});
+  try {
+    await f.adapter.submitMessage(f.args);
+    const patch=f.calls.find(call=>call.method==="sessions.patch")!;
+    assert.deepEqual(patch.params,{key:f.args.conversation.sessionKey,agentId:"main",model:"strata/qwen4-35b-a3b",thinkingLevel:"high"});
+    assert(f.calls.indexOf(patch)<f.calls.findIndex(call=>call.method==="chat.send"));
+  } finally {await f.adapter.close();}
+});
+
+test("the native context failure reaches the durable app receipt without raw error text or resending",async()=>{
+  const f=fixture(undefined,undefined,{status:"failed",lastRunId:"context-run",lastRunError:"Context overflow: prompt too large for the model. Private diagnostic suffix.",updatedAt:Date.now()+10000});
+  const database=new HouseholdDatabase(":memory:"),store=new SqliteHouseholdStore(database,f.adapter);
+  try {
+    database.insertConversation(f.args.conversation);
+    const hash=createHash("sha256").update("Synthetic request").digest("hex");
+    database.submissions.enqueue({submissionId:"context-source",conversationId:f.args.conversation.id,profileId:"alex",agentId:"main",textHash:hash,requestHash:hash,payload:{kind:"message",text:"Synthetic request"},taskContext:{mode:"conversation",artifactIds:[]}});
+    const claim=database.submissions.claimNext(2,60000)!;
+    database.submissions.accepted(claim.receipt.submissionId,claim.leaseToken!,{...claim.receipt,status:"running",runId:"context-run"});
+    await store.reconcileRuns();
+    const receipt=database.submissions.get("context-source")!.receipt;
+    assert.equal(receipt.status,"failed");assert.equal(receipt.failureCode,"native_context_overflow");
+    assert(!JSON.stringify(receipt).includes("Private diagnostic"));
+    assert(f.calls.every(call=>call.method==="sessions.describe"));
+  } finally {await store.close();}
 });

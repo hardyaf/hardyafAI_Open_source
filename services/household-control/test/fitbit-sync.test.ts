@@ -120,7 +120,7 @@ test("device receipts survive SQLite reopen and are not rebound to another devic
     const reopened=new HouseholdDatabase(path),next=new DeviceEffectStore(reopened.domainConnection());
     assert.deepEqual(next.begin("belle",device.deviceId,id,"fitbit.start",{guestId:"guest1"}),{replayed:true,result:{accepted:true}});
     assert.throws(()=>next.begin("belle","another-device",id,"fitbit.start",{guestId:"guest1"}),/conflict/);
-    assert.equal(reopened.schemaVersion,8);reopened.close();
+    assert.equal(reopened.schemaVersion,9);reopened.close();
   }finally{await rm(root,{recursive:true,force:true});}
 });
 

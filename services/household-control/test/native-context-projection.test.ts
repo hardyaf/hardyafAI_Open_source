@@ -18,7 +18,7 @@ const get=(value:any,path:string[])=>path.reduce((v,k)=>v[k],value);
 function assign(value:any,path:string[],replacement:unknown){const parent=get(value,path.slice(0,-1));parent[path.at(-1)!]=replacement;}
 function bridge(nativeName:string,value:unknown,executeError?:Error){
  let factory:any,executions=0,checks=0;
- const api:any={id:"hardy-household",config:{plugins:{entries:{"hardy-household":{hooks:{allowConversationAccess:true,allowPromptInjection:true}}}}},
+ const api:any={id:"hardy-household",config:{plugins:{entries:{"hardy-household":{hooks:{allowConversationAccess:true,allowPromptModification:true}}}}},
   on(){},registerHook(){},registerTrustedToolPolicy(){},registerTool(v:any){factory=v;},logger:{info(){},error(){}}};
  registerNativeTaskBridge(api,{isManagedAgent:()=>true,catalog:()=>[{nativeName,description:"Fixture",inputSchema:{type:"object"}}],execute:async()=>{executions++;if(executeError)throw executeError;return value;}});
  const context={agentId:"main",sessionKey:"fixture-session",sessionId:"fixture-sid",runId:"fixture-run",assertInvocationCurrent(){checks++;}};
@@ -89,21 +89,30 @@ test("native failures and a revoked invocation cannot obtain a projection or exe
  const denied=await revoked.tool.execute("fixture-call",args());assert.equal(revoked.executions(),0);assert.equal(denied.details.error.code,"trusted_native_invocation_required");assert.equal(Object.hasOwn(denied.details,nativeContextProjectionKey),false);
 });
 
-test("pinned stock deferred serializer wraps trusted inner text and raw details without projecting them",{
+test("stock dispatch_action preserves the trusted receipt and exposes one model-facing copy",{
  skip:!process.env.OPENCLAW_TEST_PACKAGE_ROOT&&"Set OPENCLAW_TEST_PACKAGE_ROOT to verify the installed stock native serializer",
 },async()=>{
- const value=fixture(),inner=await bridge("household_email_read",value).tool.execute("fixture-call",args());
- const {a:formatToolSearchControlResult}=await import(pathToFileURL(path.join(process.env.OPENCLAW_TEST_PACKAGE_ROOT!,"dist/tool-search-n_DuQ-T8.mjs")).href);
- const callResult={tool:{id:"openclaw:hardy-household:household_email_read",name:"household_email_read",source:"openclaw"},result:inner};
- const formatted=formatToolSearchControlResult(callResult,{hasNetworkContent(){return false;},takeTerminalTargetBatch(){return false;}},{parentToolCallId:"fixture-parent"});
- const outer={...formatted,details:callResult},serialized=JSON.parse(outer.content[0].text);
- assert.equal(serialized.result.content[0].text,inner.content[0].text);
- assert.deepEqual(serialized.result.details[nativeContextProjectionKey],inner.details[nativeContextProjectionKey]);
- assert.equal(JSON.parse(serialized.result.content[0].text).result.result.result.body,value.result.result.body);
- assert.equal(serialized.result.details.result.result.result.body,value.result.result.body);
- assert.equal(outer.details,callResult);
- // This is the unpatched transport boundary, not a core projection acceptance claim.
- assert.equal(JSON.stringify(serialized).includes("contextDelivery"),false);
+ const value=fixture(),b=bridge("household_email_read",value);
+ const dist=path.join(process.env.OPENCLAW_TEST_PACKAGE_ROOT!,"dist");
+ const {n:createToolSearchTools}=await import(pathToFileURL(path.join(dist,"tool-search-DitqYwlf.mjs")).href);
+ const {s:compact}=await import(pathToFileURL(path.join(dist,"tool-contract-error-CZdR9k4a.mjs")).href);
+ const catalogRef:any={},config={tools:{toolSearch:true}};
+ const controls=createToolSearchTools({config,catalogRef});
+ const dispatcher=controls.find((tool:any)=>tool.name==="dispatch_action");
+ assert.ok(dispatcher,"The model-visible 12.1 dispatcher must use its canonical name");
+ const surface=compact({enabled:true,tools:[...controls,b.tool],catalogRef,config,isVisibleControlTool:(tool:any)=>controls.includes(tool)});
+ assert.equal(surface.catalogRegistered,true);
+ const [entry]=catalogRef.current.entries;
+ assert.equal(entry.name,"household_email_read");
+ const outer=await dispatcher.execute("fixture-parent",{id:entry.id,args:args()});
+ const serialized=JSON.parse(outer.content[0].text),inner=JSON.parse(serialized.result.content[0].text);
+ assert.deepEqual(inner.result.result.receipt,value.result.receipt);
+ assert.equal(inner.result.result.result.body,value.result.result.body);
+ assert.equal(b.executions(),1);
+ assert.equal(outer.content[0].text.split("fixture-receipt").length-1,1);
+ assert.equal(serialized.result.details,undefined);
+ assert.deepEqual(outer.details.result.details.result,value);
+ assert.equal(outer.details.result.details[nativeContextProjectionKey].version,1);
 });
 
 test("only the static native email-read definition opts in to trusted SDK context projection",()=>{
@@ -114,4 +123,12 @@ test("only the static native email-read definition opts in to trusted SDK contex
   const other=bridge(name,forged);
   assert.equal(Object.hasOwn(other.tool,"contextProjectionV1"),false,name+" must not opt in from returned business data");
  }
+});
+
+test("optional header inspection retains the trusted native body readback projection",()=>{
+ for(const headerMode of ['standard','all']){
+  const descriptor=createNativeContextProjection('household_email_read',fixture(),{...args(),headerMode});
+  assert.ok(descriptor);assert.equal(descriptor.blocks[0].omissions[0].readback.args.headerMode,headerMode);
+ }
+ assert.equal(createNativeContextProjection('household_email_read',fixture(),{...args(),headerMode:'forged'}),undefined);
 });

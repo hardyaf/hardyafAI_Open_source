@@ -33,6 +33,23 @@ test("reopening preserves stored display names and initials for every existing p
   finally {database.close();}
 });
 
+test("an operator-selected member role and browser layout survive enrollment and restart independently", t => {
+  const filename = persistentFixture(t);
+  let database = new HouseholdDatabase(filename);
+  database.domainConnection().prepare("UPDATE profiles SET assigned_role='adult', web_layout='simple' WHERE id='fred'").run();
+  database.close();
+  database = new HouseholdDatabase(filename);
+  try {
+    const member = database.getProfile("fred")!;
+    assert.equal(member.role, "adult");
+    assert.equal(member.webLayout, "simple");
+    assert.deepEqual(member.capabilities, database.getProfile("natasha")!.capabilities);
+    assert.equal(database.getProfile("belle")!.role, "child");
+    assert.equal(database.getProfile("natasha")!.webLayout, undefined);
+    database.createInvitation(member.id);
+  } finally { database.close(); }
+});
+
 test("preserving display metadata keeps existing policy refresh and held status behavior",t=>{
   const filename=persistentFixture(t);let database=new HouseholdDatabase(filename);
   database.domainConnection().prepare("UPDATE profiles SET display_name=?,initials=?,agent_id=?,role=?,color=?,capabilities_json=?,status=?,status_detail=? WHERE id=?")

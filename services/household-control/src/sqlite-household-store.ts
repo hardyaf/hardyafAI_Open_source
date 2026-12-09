@@ -1,3 +1,4 @@
+import { canSpeak, familyRoute, ownsChat } from "./family-routing.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { buildCancellationLineage } from "./native-cancel-lineage.ts";
 import type { NativeCancellationLineage } from "./native-cancel-lineage.ts";
@@ -154,7 +155,7 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
           if (state.runId && current.receipt.runId && state.runId !== current.receipt.runId && (current.taskContext?.independentTopicOf || !current.receipt.goalId || state.goalId!==current.receipt.goalId)) continue;
           if (state.updatedAt && Date.parse(state.updatedAt) < Date.parse(current.dispatchStartedAt ?? current.createdAt)) continue;
           let status: SubmissionReceipt["status"] = state.status === "queued" ? "running" : state.status;
-          let failureCode:string|undefined;
+          let failureCode:string|undefined = status === "failed" ? state.failureCode : undefined;
           let settlement:SourceQuestionSettlement|null=null;
           const goalExpected=!current.taskContext?.independentTopicOf&&(Boolean(current.receipt.goalId)||this.database.getSubmissionDomainBinding(current.receipt.submissionId)?.goalBound===true);
           if(status==="complete"&&goalExpected&&!this.adapter.getContext){status="failed";failureCode="native_goal_context_unavailable";}
@@ -247,8 +248,7 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
   private currentGrant(claim: StoredSubmission): { conversation: Conversation; profile: FamilyProfile } | undefined {
     const profile = this.database.getProfile(claim.receipt.profileId);
     const conversation = this.database.getConversation(claim.receipt.conversationId);
-    if (!profile || !conversation || conversation.deletedAt || conversation.ownerProfileId !== profile.id ||
-      conversation.agentId !== profile.agentId || claim.receipt.agentId !== profile.agentId ||
+    if (!profile || !conversation || !canSpeak(profile, conversation) || claim.receipt.agentId !== conversation.agentId ||
       !profile.capabilities.includes("chat")) return undefined;
     if(profile.role === "child" && (claim.payload?.kind === "goal_resume" || (claim.payload?.kind === "message" && Boolean(claim.payload.goalStart)) || claim.taskContext && (claim.taskContext.mode !== "conversation" || claim.taskContext.replyToQuestionId || claim.taskContext.focus || claim.taskContext.approval))) return undefined;
     if(claim.taskContext?.mode === "diagnostic" && (profile.role !== "admin" || !profile.capabilities.includes("viewDiagnostics"))) return undefined;
@@ -319,7 +319,7 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
         return;
       }
       if (receipt.submissionId !== claim.receipt.submissionId || receipt.conversationId !== grant.conversation.id ||
-        receipt.profileId !== grant.profile.id || receipt.agentId !== grant.profile.agentId ||
+        receipt.profileId !== grant.profile.id || receipt.agentId !== grant.conversation.agentId ||
         !["running","complete","failed","cancelled"].includes(receipt.status)) {
         this.database.submissions.markUnknown(claim.receipt.submissionId,token,"gateway_receipt_invalid");
       } else {
@@ -362,7 +362,7 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
   private ownedConversation(profile: FamilyProfile, conversationId: string): Conversation | undefined {
     const current = this.database.getProfile(profile.id);
     const conversation = this.database.getConversation(conversationId);
-    return current?.capabilities.includes("chat") && !conversation?.deletedAt && conversation?.ownerProfileId === current.id && conversation.agentId === current.agentId ? conversation : undefined;
+    return current?.capabilities.includes("chat") && conversation && !conversation.deletedAt && ownsChat(current, conversation) ? conversation : undefined;
   }
 
   async createConversation(profile: FamilyProfile, title: string, presetId: string | null, audience: "private" | "household" = "private"): Promise<Conversation> {
@@ -371,7 +371,7 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
     if (presetId !== null && !this.listPresets(current).some(preset => preset.id === presetId)) throw new Error("preset_not_allowed");
     const id = `conv-${randomUUID()}`;
     const conversation: Conversation = {
-      id,ownerProfileId:current.id,agentId:current.agentId,folderId:null,deletedAt:null,sessionKey:`hardy-home:${id}`,title,tags:[],presetId,
+      id,ownerProfileId:current.id,...familyRoute(id),folderId:null,deletedAt:null,title,tags:[],presetId,
       audience,updatedAt:new Date().toISOString(),
     };
     await this.adapter.ensureConversation(conversation);
@@ -402,11 +402,11 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
   }
   async deleteConversation(profile:FamilyProfile,id:string,originDeviceId?:string):Promise<boolean>{
     const current=this.organizationProfile(profile),before=this.database.getConversation(id);
-    if(!before||before.ownerProfileId!==current.id||before.agentId!==current.agentId)return false;
+    if(!before||!ownsChat(current,before))return false;
     const assertCurrent=()=>{
       const actor=this.organizationProfile(profile),conversation=this.database.getConversation(id);
       const device=originDeviceId?this.database.getDevice(originDeviceId):null;
-      if(!conversation||conversation.ownerProfileId!==actor.id||conversation.agentId!==actor.agentId||
+      if(!conversation||!ownsChat(actor,conversation)||
         originDeviceId&&(!device||device.status!=="active"||device.deviceKind!=="personal"||device.profileId!==actor.id))
         throw new ConversationOrganizationError("conversation_not_allowed",403);
       return conversation;
@@ -423,7 +423,7 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
     if(native.continuationPending||native.goal?.status==="active"||this.organization.hasUnsettled(id))
       throw new ConversationOrganizationError("conversation_active",409);
     // Canonical source insertion and this tombstone are mutually fenced in SQLite.
-    if(!this.organization.tombstone(id,current.id,current.agentId))throw new ConversationOrganizationError("conversation_active",409);
+    if(!this.organization.tombstone(id,current.id,before.agentId))throw new ConversationOrganizationError("conversation_active",409);
     return true;
   }
 
@@ -431,7 +431,9 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
     const conversation = this.getConversation(profile,conversationId);
     if(!conversation)return;
     const messages=await this.adapter.listMessages(conversation);
-    return this.getConversation(profile,conversationId)?messages:undefined;
+    const historical = this.database.retainedHistory(conversation);
+    const previous = historical ? await this.adapter.listMessages(historical) : [];
+    return this.getConversation(profile,conversationId) ? [...previous.map(message=>({...message,id:"retained:"+message.id})),...messages] : undefined;
   }
 
   private enqueue(profile: FamilyProfile, conversation: Conversation, submissionId: string, payload: SubmissionPayload, originDeviceId?: string): SubmissionReceipt {
@@ -439,11 +441,13 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
       const device = this.database.getDevice(originDeviceId);
       if (!device || device.status !== "active" || device.profileId !== profile.id) throw new Error("delivery_authorization_revoked");
     }
-    const current=this.ownedConversation(profile,conversation.id);
-    if(!current)throw admissionError("conversation_not_found",404);
+    const current=this.database.getConversation(conversation.id);
+    if(!current || !canSpeak(profile,current) || payload.kind !== "message" && !ownsChat(profile,current))throw admissionError("conversation_not_found",404);
+    const prior = this.database.submissions.get(submissionId);
+    if (!prior && (current.agentId !== conversation.agentId || current.sessionKey !== conversation.sessionKey)) throw admissionError("conversation_changed");
     const canonical = canonicalJson(payload);
     const result = this.database.submissions.enqueue({
-      submissionId,conversationId:conversation.id,profileId:profile.id,agentId:profile.agentId,
+      submissionId,conversationId:conversation.id,profileId:profile.id,agentId:prior?.receipt.agentId??conversation.agentId,
       textHash:hash(payload.kind === "message" ? payload.text : canonical),requestHash:hash(canonical),payload,originDeviceId,
       legacyCompatible:payload.kind === "message" && !payload.nativeContext && !payload.goalStart && !payload.taskContext,
     });
@@ -454,10 +458,25 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
   }
 
   async submitMessage(args: HouseholdSubmissionArgs): Promise<SubmissionReceipt | undefined> {
-    const conversation = this.ownedConversation(args.profile,args.conversationId);
+    let conversation = this.database.getConversation(args.conversationId);
     const profile = this.database.getProfile(args.profile.id);
-    if (!conversation || !profile) return undefined;
+    if (!conversation || !profile || !canSpeak(profile, conversation)) return undefined;
     const existing=this.database.submissions.get(args.submissionId);
+    if (args.originDeviceId && !existing && conversation.sessionKey === "hardy-home:"+conversation.id &&
+        !args.taskContext?.replyToQuestionId && !this.organization.hasUnsettled(conversation.id) && this.adapter.getContext) {
+      const device = this.database.getDevice(args.originDeviceId);
+      if (device?.status !== "active" || device.profileId !== profile.id || device.deviceKind !== "personal") throw admissionError("device_authority_revoked",403);
+      const watermark = this.database.getGoalControlIssuedAt(conversation.id);
+      const oldContext = await this.adapter.getContext(conversation);
+      if (!oldContext.continuationPending && (!oldContext.goal || oldContext.goal.status === "complete")) {
+        const next = {...conversation,...familyRoute(conversation.id)};
+        try { await this.adapter.ensureConversation(next); }
+        catch (error) { if (!(await this.adapter.getContext(next)).sessionId) throw error; }
+        const currentDevice = this.database.getDevice(device.id);
+        if (currentDevice?.status !== "active" || currentDevice.profileId !== profile.id) throw admissionError("device_authority_revoked",403);
+        conversation = this.database.adoptFamilyRoute(conversation,watermark);
+      }
+    }
     let taskContext=args.taskContext?structuredClone(args.taskContext):undefined;
     let goalStart=args.goalStart;
     if(profile.role === "child" && (goalStart || taskContext && (taskContext.mode!=="conversation" || taskContext.replyToQuestionId || taskContext.focus || taskContext.approval)))throw admissionError("child_conversation_only",403);
@@ -680,7 +699,15 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
       this.refreshProfile(conversation.ownerProfileId);
     }
     for (const listener of this.agentListeners) { try { listener(event); } catch {} }
-    this.wake();
+    // A final chat event invalidates observation backoff; authoritative native
+    // state and existing settlement still decide completion. Token deltas need
+    // no queue reconciliation: periodic polling covers liveness.
+    if(event.phase!=="changed"||event.terminalHint){
+      if(conversation&&event.runId)for(const item of this.database.submissions.listForConversation(conversation.id)){
+        if(item.receipt.runId===event.runId)this.probeBackoff.delete(item.receipt.submissionId);
+      }
+      this.wake();
+    }
   }
 
   async diagnostics() {

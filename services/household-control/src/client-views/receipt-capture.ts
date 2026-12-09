@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname } from "node:path";
@@ -78,7 +78,7 @@ export function createReceiptCaptureRoutes(options: {
   const { artifacts, documents, uplift } = options;
   mkdirSync(dirname(options.databasePath), { recursive: true, mode: 0o700 });
   const ledger = new DatabaseSync(options.databasePath);
-  ledger.exec(`PRAGMA journal_mode = WAL;
+  ledger.exec(`PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS receipt_captures (
@@ -225,5 +225,41 @@ export function createReceiptCaptureRoutes(options: {
     }
     return true;
   }
-  return { route, close: () => ledger.close() };
+  const readable=(row:Capture|undefined,profileId:string)=>Boolean(row&&(row.owner===profileId||row.destination==='household'&&['review','filed'].includes(row.state)));
+  function dataRead(profileId:string,input:{captureId?:string;offset?:number;limit?:number},current:()=>void){
+    current();
+    if(input.captureId){const row=get(input.captureId);if(!readable(row,profileId))failure('receipt_capture_not_found',404);return {capture:{...projection(row!,profileId,true),sourceArtifactId:row!.source,extractionArtifactId:row!.evidence}};}
+    const offset=input.offset??0,limit=input.limit??50;
+    const rows=ledger.prepare("SELECT * FROM receipt_captures WHERE owner=? OR (destination='household' AND state IN('review','filed')) ORDER BY created DESC,id LIMIT ? OFFSET ?").all(profileId,limit+1,offset) as Capture[];
+    return {captures:rows.slice(0,limit).map(row=>({...projection(row,profileId),sourceArtifactId:row.source})),nextOffset:rows.length>limit?offset+limit:null};
+  }
+  async function dataWrite(profileId:string,input:Record<string,unknown>,scope:{conversationId:string;taskId:string},current:()=>void){
+    current();const id=typeof input.captureId==='string'?input.captureId:randomUUID();if(!captureId.test(id))failure('receipt_capture_not_found',404);
+    const before=get(id);if(before&&!readable(before,profileId))failure('receipt_capture_not_found',404);
+    const principal={profileId,canReadHousehold:true},artifactScope={ownerProfileId:profileId,...scope,audience:'private' as const};
+    let historyArtifactId:string|undefined;
+    if(before){const snapshot=await artifacts.put(artifactScope,principal,{bytes:Buffer.from(JSON.stringify(before,null,2)),filename:'household-finance-previous.json',mimeType:'application/json',kind:'output',idempotencyKey:'household-finance-before:'+String(input.operationId)});historyArtifactId=snapshot.id;}
+    if(input.action==='remove'){
+      if(!before)failure('receipt_capture_not_found',404);current();
+      const latest=get(id);if(JSON.stringify(latest)!==JSON.stringify(before))failure('receipt_capture_changed',409);
+      ledger.prepare('DELETE FROM receipt_captures WHERE id=?').run(id);return {state:'committed',captureId:id,removed:true,historyArtifactId};
+    }
+    const summary=input.summary===undefined?before&&before.vendor&&before.date&&before.currency&&before.total_minor!==null?{vendor:before.vendor,date:before.date,currency:before.currency,totalMinor:before.total_minor}:undefined:validSummary(input.summary as Record<string,unknown>);
+    let source=typeof input.sourceArtifactId==='string'?input.sourceArtifactId:before?.source;
+    if(!source){
+      const manual=await artifacts.put(artifactScope,principal,{bytes:Buffer.from(JSON.stringify({origin:'manual_household_finance',captureId:id,summary})),filename:'household-finance-entry.json',mimeType:'application/json',kind:'input',idempotencyKey:'household-finance-source:'+String(input.operationId)});source=manual.id;
+    }
+    // Replacing an original uses its actual authorized artifact, preserving the previous reference in history.
+    const sourceMeta=await artifacts.get(source,{...principal,profileId:before?.source===source?before.owner:profileId});current();
+    const latest=get(id);if(JSON.stringify(latest)!==JSON.stringify(before))failure('receipt_capture_changed',409);
+    const state=input.state===undefined?summary?'filed':before?.state??'review':String(input.state);
+    if(state==='filed'&&!summary)failure('receipt_summary_invalid',400);
+    if(!['uploaded','review','filed','uplift_intake'].includes(state))failure('receipt_summary_invalid',400);
+    const ocr=input.ocr===undefined?before?.ocr??null:typeof input.ocr==='string'?input.ocr:failure('receipt_summary_invalid',400);
+    ledger.prepare(`INSERT INTO receipt_captures(id,owner,source,hash,created,destination,state,receipt,evidence,ocr,vendor,date,currency,total_minor,filed_at,filed_by,filing_method)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source,hash=excluded.hash,state=excluded.state,ocr=excluded.ocr,vendor=excluded.vendor,date=excluded.date,currency=excluded.currency,total_minor=excluded.total_minor,filed_at=excluded.filed_at,filed_by=excluded.filed_by,filing_method=excluded.filing_method`)
+      .run(id,before?.owner??profileId,source,sourceMeta.sha256,before?.created??new Date().toISOString(),before?.destination??'household',state,before?.receipt??null,before?.evidence??null,ocr,summary?.vendor??null,summary?.date??null,summary?.currency??null,summary?.totalMinor??null,state==='filed'?new Date().toISOString():null,profileId,'manual');
+    return {state:'committed',capture:dataRead(profileId,{captureId:id},current).capture,historyArtifactId};
+  }
+  return { route, dataRead, dataWrite, close: () => ledger.close() };
 }

@@ -184,7 +184,7 @@ export class ReceiptsBridge {
     }
     const result=await this.invoke(descriptor.operation,params,scope,opId);
     if(descriptor.operation!=="report.generate")return result;
-    // Full financial rows remain an explicitly private artifact rather than filling model context or a kitchen display.
+    // Keep full report rows in the result artifact.
     const document=result.document as {mimeType?:string;filename?:string;content?:string;encoding?:string;sizeBytes?:number}|undefined;
     const expectedMimes:Record<string,string>={csv:"text/csv",pdf:"application/pdf",xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"};
     const expectedMime=expectedMimes[String(params.format??"json")];
@@ -205,10 +205,11 @@ export class ReceiptsBridge {
       mimeType=document.mimeType!;filename="uplift-report."+format.extension;
     }else{bytes=Buffer.from(JSON.stringify(result));mimeType="application/json";filename="uplift-report.json";}
     scope.principal.assertCurrent();
-    const artifact=await this.artifacts.put({ownerProfileId:scope.principal.profileId,conversationId:scope.principal.conversationId,taskId:scope.principal.taskId,audience:"private"},
+    const audience=scope.principal.requesterStores ? scope.principal.audience : "private";
+    const artifact=await this.artifacts.put({ownerProfileId:scope.principal.profileId,conversationId:scope.principal.conversationId,taskId:scope.principal.taskId,audience},
       {profileId:scope.principal.profileId,canReadHousehold:scope.principal.canReadHousehold},{bytes,filename,mimeType,kind:"output",idempotencyKey:"uplift-report:"+fingerprint({args,result})});
     return {mode:result.mode,status:result.status,profile:result.profile,counts:result.counts,acceptedTotalsMinor:result.acceptedTotalsMinor,
-      provisionalTotalsMinor:result.provisionalTotalsMinor,reportArtifactId:artifact.id,audience:"private",rowCount:Array.isArray(result.rows)?result.rows.length:0,
+      provisionalTotalsMinor:result.provisionalTotalsMinor,reportArtifactId:artifact.id,audience,rowCount:Array.isArray(result.rows)?result.rows.length:0,
       currenciesCombined:false,missingAmountsSubstituted:false};
   }
 }

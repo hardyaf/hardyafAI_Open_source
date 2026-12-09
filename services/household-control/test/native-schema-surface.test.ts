@@ -15,7 +15,7 @@ function fixture(){
   ];
   let factory:{create:Function}|undefined;
   const calls:{name:string;args:unknown;context:Record<string,unknown>}[]=[];
-  const api={id:"hardy-household",config:{plugins:{entries:{"hardy-household":{hooks:{allowConversationAccess:true,allowPromptInjection:true}}}}},
+  const api={id:"hardy-household",config:{plugins:{entries:{"hardy-household":{hooks:{allowConversationAccess:true,allowPromptModification:true}}}}},
     on(){},registerHook(){},registerTrustedToolPolicy(){},registerTool(value:{create:Function}){factory=value;},logger:{info(){},error(){}}};
   const ports={isManagedAgent:()=>true,
     catalog(context?:Record<string,unknown>){
@@ -70,8 +70,8 @@ test("installed native compaction keeps the actual analysis publisher on the dir
   skip:!process.env.OPENCLAW_TEST_PACKAGE_ROOT&&"Set OPENCLAW_TEST_PACKAGE_ROOT for installed SDK compaction verification",
 },async()=>{
   const dist=path.join(process.env.OPENCLAW_TEST_PACKAGE_ROOT!,"dist");
-  // Provider-free partition from the pinned installed OpenClaw 2026.9.8 SDK.
-  const {d:compact}=await import(pathToFileURL(path.join(dist,"tool-search-n_DuQ-T8.mjs")).href);
+  // Provider-free partition from the pinned installed OpenClaw 2026.12.1 SDK.
+  const {s:compact}=await import(pathToFileURL(path.join(dist,"tool-contract-error-CZdR9k4a.mjs")).href);
   const [publisher]=fixture().create({agentId:"household-analysis",sessionKey:"fixture-child",assertInvocationCurrent(){}});
   const control={name:"tool_search"};
   function partition(tool:any){

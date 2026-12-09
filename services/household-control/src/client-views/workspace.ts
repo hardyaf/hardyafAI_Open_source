@@ -1,3 +1,4 @@
+import { isFamilyChat } from "../family-routing.ts";
 import type { Conversation, HouseholdCheckpoint, HouseholdConversationContext } from "../domain.ts";
 import type { ArtifactMetadata, ArtifactPrincipal } from "../platform/artifacts.ts";
 import { ClientViewError } from "./contracts.ts";
@@ -31,7 +32,7 @@ export async function projectWorkspace(deps: ClientViewDependencies, context: Cl
   assertCurrent();
   const conversation = deps.store.getConversation(context.profile,conversationId);
   if(!conversation) throw new ClientViewError("conversation_not_found",404);
-  const owns = conversation.ownerProfileId === context.profile.id && conversation.agentId === context.profile.agentId;
+  const owns = conversation.ownerProfileId === context.profile.id && (isFamilyChat(conversation) || conversation.agentId === context.profile.agentId);
   const principal = {profileId:context.profile.id,canReadHousehold:context.profile.capabilities.includes("viewHouseholdStatus")};
   if(conversation.audience === "household" && !principal.canReadHousehold) throw new ClientViewError("conversation_not_found",404);
   const native = owns && deps.store.getContext ? await deps.store.getContext(context.profile,conversationId) : undefined;

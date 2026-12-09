@@ -18,10 +18,15 @@ async function fixture() {
   assert.ok(path.resolve(root).startsWith(path.resolve(staging) + path.sep));
   const files = { native: path.join(root, "native-input.json"), domains: path.join(root, "domains-input.json"), rules: path.join(root, "entry-rules.json"),
     nativeOutput: path.join(root, "native-candidate.json"), domainsOutput: path.join(root, "domains-candidate.json"), control: path.join(root, "control.env") };
-  const native = { agents: { entries: { main: { workspace: path.join(root, "main") } } }, plugins: { entries: {
-    "hardy-household": { config: { controlEnvironmentPath: files.control } },
-    "memory-wiki": { enabled: true, config: { vault: { scope: "agent", path: path.join(root, "wiki") }, vaultMode: "isolated" } },
-  } } };
+  const native = { agents: { defaults: { heartbeat: { every: "0m" } },
+    entries: { main: { workspace: path.join(root, "main"), heartbeat: { every: "0m" } } } },
+    skills: { entries: { sample: { enabled: false } }, workshop: { autonomous: { mode: "off", channelNotices: true }, maxSkillBytes: 65536 } },
+    plugins: { entries: {
+      "hardy-household": { hooks: { allowPromptInjection: true }, config: { controlEnvironmentPath: files.control } },
+      "memory-wiki": { enabled: true, hooks: { allowPromptInjection: false },
+        config: { vault: { scope: "agent", path: path.join(root, "wiki") }, vaultMode: "isolated" } },
+    } },
+  };
   const domains = { version: 1, profiles: { alex: { enabled: true, domains: ["lists"], scopes: ["personal", "household"], sharedDomains: ["lists"] } },
     memory: { workspaces: { main: path.join(root, "main") } }, documents: { python: "/usr/bin/python3" }, uplift: { python: "/usr/bin/python3" } };
   const rules = { nativeEntries: [], familyProfiles: [{ profileId: "alex", agentId: "main", role: "admin" }] };
@@ -48,9 +53,46 @@ test("real Slice3 generator defaults to an isolated native/domain candidate pair
     assert.equal(native.plugins.entries["hardy-household"].config.domainConfigurationPath, f.files.domainsOutput);
     assert.equal(domains.execution.nativeConfigPath, f.files.nativeOutput);
     assert.equal(native.agents.entries.main.tools.allow.includes("web_search"), false);
+    assert.equal(native.agents.defaults.heartbeat, undefined);
+    assert.equal(native.agents.entries.main.heartbeat, undefined);
     assert.equal(native.agents.entries.main.tools.allow.includes("web_fetch"), false);
+    assert.ok(native.agents.entries.main.tools.allow.includes("dispatch_action"));
+    assert.equal(native.agents.entries.main.tools.allow.includes("tool_call"), false);
+    assert.deepEqual(native.plugins.entries["hardy-household"].hooks, { allowConversationAccess: true, allowPromptModification: true });
+    assert.deepEqual(native.plugins.entries["memory-wiki"].hooks, { allowPromptModification: false });
+    assert.deepEqual(native.skills, { entries: { sample: { enabled: false } } });
+    assert.deepEqual(native.plugins.entries["skill-workshop"].config, { maxSkillBytes: 65536, autonomous: { mode: "off", channelNotices: true } });
+    assert.equal(native.meta.migrations.skillWorkshopPlugin, true);
     assert.deepEqual(native.tools.sessions_spawn.attachments,{enabled:true,maxFiles:32,maxTotalBytes:16777216,maxFileBytes:16777216,retainOnSessionKeep:true});
     await f.unchanged();
+  } finally { await f.close(); }
+});
+
+test("Slice3 refuses to discard an active legacy heartbeat", { skip: !supported }, async () => {
+  const f = await fixture();
+  try {
+    const native = JSON.parse(await readFile(f.files.native, "utf8"));
+    native.agents.entries.main.heartbeat.every = "15m";
+    await writeFile(f.files.native, JSON.stringify(native) + "\n", { mode: 0o600 });
+    assert.throws(() => f.run(), (error: unknown) =>
+      String((error as { stderr?: Buffer }).stderr).includes("slice3_active_heartbeat_requires_explicit_migration"));
+    await assert.rejects(readFile(f.files.nativeOutput));
+    await assert.rejects(readFile(f.files.domainsOutput));
+    assert.deepEqual(JSON.parse(await readFile(f.files.native, "utf8")), native);
+  } finally { await f.close(); }
+});
+
+test("Slice3 refuses conflicting prompt-modification grants before writing candidates", { skip: !supported }, async () => {
+  const f = await fixture();
+  try {
+    const native = JSON.parse(await readFile(f.files.native, "utf8"));
+    native.plugins.entries["hardy-household"].hooks.allowPromptModification = false;
+    await writeFile(f.files.native, JSON.stringify(native) + "\n", { mode: 0o600 });
+    assert.throws(() => f.run(), (error: unknown) =>
+      String((error as { stderr?: Buffer }).stderr).includes("slice3_plugin_prompt_permission_requires_explicit_merge"));
+    await assert.rejects(readFile(f.files.nativeOutput));
+    await assert.rejects(readFile(f.files.domainsOutput));
+    assert.deepEqual(JSON.parse(await readFile(f.files.native, "utf8")), native);
   } finally { await f.close(); }
 });
 

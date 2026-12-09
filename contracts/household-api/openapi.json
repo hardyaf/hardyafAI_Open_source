@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Hardy Home Household API",
-    "version": "0.8.0",
+    "version": "0.12.0",
     "description": "Family and display device API. Protected requests use enrolled P256 device signatures. Connection management is owner-only on the isolated HTTPS ingress and bypasses chat, drafts, transcripts and model tools. Secret-bearing request fields are write-only and never returned. Current identity, audience and domain grants are rechecked server-side. Conversation folders and placements are private to the signed profile and never change chat access. Conversation deletion removes the app entry while retaining native history and audit; active or uncertain work must first be stopped."
   },
   "servers": [
@@ -145,11 +145,17 @@
     "/v1/dictation": {
       "post": {
         "summary": "Transcribe one local journal recording into draft text",
-        "description": "Signed personal devices with chat and voiceInput can submit one AAC recording in an MP4 container. The private local transcription endpoint returns text without creating a conversation or sending a message.",
+        "description": "Signed personal devices can submit MP4 or WebM audio. The service retains the exact recording before local transcription. A successful response includes the draft text and references to the recording and transcript.",
         "requestBody": {
           "required": true,
           "content": {
             "audio/mp4": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "audio/webm": {
               "schema": {
                 "type": "string",
                 "format": "binary"
@@ -165,11 +171,21 @@
                 "schema": {
                   "type": "object",
                   "required": [
-                    "text"
+                    "text",
+                    "originalArtifactId",
+                    "transcriptArtifactId"
                   ],
                   "properties": {
                     "text": {
                       "type": "string"
+                    },
+                    "originalArtifactId": {
+                      "type": "string",
+                      "pattern": "^artifact-[0-9a-f]{64}$"
+                    },
+                    "transcriptArtifactId": {
+                      "type": "string",
+                      "pattern": "^artifact-[0-9a-f]{64}$"
                     }
                   }
                 }
@@ -332,6 +348,9 @@
                       "items": {
                         "$ref": "#/components/schemas/ChatMessage"
                       }
+                    },
+                    "imageRequests": {
+                      "$ref": "#/components/schemas/LocalImageRequests"
                     }
                   }
                 }
@@ -2449,6 +2468,330 @@
           }
         }
       }
+    },
+    "/v1/notifications": {
+      "get": {
+        "operationId": "listNotifications",
+        "summary": "Read scheduled app delivery notifications after a durable cursor",
+        "description": "Uses the current enrolled device and conversation visibility. The index references native transcript messages and does not execute work. Omitting after establishes a current baseline without replaying earlier alerts.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 25
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current delivery cursor and accessible notifications",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "notifications",
+                    "cursor",
+                    "hasMore"
+                  ],
+                  "properties": {
+                    "notifications": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "sequence",
+                          "id",
+                          "conversationId",
+                          "messageId",
+                          "title",
+                          "preview",
+                          "createdAt"
+                        ],
+                        "properties": {
+                          "sequence": {
+                            "type": "integer"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "conversationId": {
+                            "type": "string"
+                          },
+                          "messageId": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "preview": {
+                            "type": "string"
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    },
+                    "cursor": {
+                      "type": "integer"
+                    },
+                    "hasMore": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/connections/plaid/config": {
+      "post": {
+        "operationId": "configurePlaid",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "clientId": {
+                    "type": "string",
+                    "writeOnly": true
+                  },
+                  "secret": {
+                    "type": "string",
+                    "writeOnly": true
+                  },
+                  "environment": {
+                    "type": "string",
+                    "enum": [
+                      "sandbox",
+                      "production"
+                    ]
+                  }
+                },
+                "required": [
+                  "clientId",
+                  "secret"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Protected Plaid connection response"
+          }
+        }
+      }
+    },
+    "/v1/connections/plaid/start": {
+      "post": {
+        "operationId": "startPlaidLink",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string"
+                  },
+                  "environment": {
+                    "type": "string",
+                    "enum": [
+                      "sandbox",
+                      "production"
+                    ]
+                  },
+                  "connectionId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operationId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Protected Plaid connection response"
+          }
+        }
+      }
+    },
+    "/v1/connections/plaid/complete": {
+      "post": {
+        "operationId": "completePlaidLink",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "flowId": {
+                    "type": "string"
+                  },
+                  "environment": {
+                    "type": "string",
+                    "enum": [
+                      "sandbox",
+                      "production"
+                    ]
+                  }
+                },
+                "required": [
+                  "flowId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Protected Plaid connection response"
+          }
+        }
+      }
+    },
+    "/v1/connections/plaid/disconnect": {
+      "post": {
+        "operationId": "disconnectPlaid",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "connectionId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "connectionId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Protected Plaid connection response"
+          }
+        }
+      }
+    },
+    "/v1/dictation/{artifactId}/content": {
+      "get": {
+        "summary": "Retrieve the signed member’s retained recording or transcript",
+        "x-response-kind": "bytes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifactId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^artifact-[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Verified original or transcript bytes",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Recording or transcript unavailable"
+          }
+        }
+      }
+    },
+    "/v1/conversations/{conversationId}/image-requests/{requestId}/{action}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ConversationId"
+        },
+        {
+          "name": "requestId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        {
+          "name": "action",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "start",
+              "stop"
+            ]
+          }
+        }
+      ],
+      "post": {
+        "operationId": "controlImageRequest",
+        "description": "Start a deferred local image now or stop your pending or active image in the signed conversation.",
+        "responses": {
+          "200": {
+            "description": "Current local image jobs for the signed speaker",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "imageRequests": {
+                      "$ref": "#/components/schemas/LocalImageRequests"
+                    }
+                  },
+                  "required": [
+                    "imageRequests"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2469,7 +2812,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-Hardy-Nonce",
-        "description": "Fresh single-use nonce, 16\u2013128 characters, consumed durably for this enrolled device."
+        "description": "Fresh single-use nonce, 16–128 characters, consumed durably for this enrolled device."
       },
       "DeviceSignature": {
         "type": "apiKey",
@@ -2603,6 +2946,13 @@
           },
           "role": {
             "$ref": "#/components/schemas/Role"
+          },
+          "webLayout": {
+            "type": "string",
+            "enum": [
+              "simple"
+            ],
+            "description": "Optional browser presentation preference."
           },
           "color": {
             "type": "string"
@@ -2768,6 +3118,10 @@
               "null"
             ],
             "description": "Current signed profile's private sidebar placement; other viewers have independent placement."
+          },
+          "canReply": {
+            "type": "boolean",
+            "description": "The authenticated viewer can contribute a turn to this chat."
           }
         }
       },
@@ -2888,7 +3242,7 @@
           },
           "audience": {
             "$ref": "#/components/schemas/Audience",
-            "default": "private"
+            "description": "Omission starts a household conversation for adults with household access, or a private conversation for other profiles. Use private for an explicitly private chat."
           }
         },
         "additionalProperties": false
@@ -2945,6 +3299,15 @@
           },
           "approval": {
             "$ref": "#/components/schemas/ApprovalDecision"
+          },
+          "contextMode": {
+            "type": "string",
+            "enum": [
+              "fast",
+              "middle",
+              "high"
+            ],
+            "description": "Main reasoning preset for this admitted message. Fast uses low, Middle uses medium and High uses high. All three use the same 128K model. The contextMode field name is retained for existing clients and outbox entries."
           }
         },
         "additionalProperties": false,
@@ -3216,7 +3579,7 @@
           "idempotencyKey"
         ],
         "additionalProperties": false,
-        "description": "Stages an immutable input in the current owner/conversation anchor. audience defaults to private. To admit an input into a shared task, its audience must match the shared conversation; task/owner/output-kind are never accepted from the client."
+        "description": "Stages an immutable input in the current owner/conversation anchor. The input inherits the conversation audience. An explicitly supplied audience must match the conversation. Task, owner and output kind are assigned by the server."
       },
       "Artifact": {
         "type": "object",
@@ -3280,6 +3643,10 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "parentArtifactId": {
+            "type": "string",
+            "pattern": "^artifact-[0-9a-f]{64}$"
           }
         },
         "description": "Immutable scoped metadata. Inputs use a conversation anchor until admitted into a native task; clients cannot choose owner, task, kind or filesystem paths."
@@ -4780,6 +5147,39 @@
               "null"
             ],
             "description": "Owned folder ID; null returns this viewer's conversation to Unfiled."
+          }
+        }
+      },
+      "LocalImageRequests": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "state",
+            "cancel"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "approved",
+                "rendering",
+                "restoring"
+              ]
+            },
+            "cancel": {
+              "type": "integer",
+              "enum": [
+                0,
+                1
+              ]
+            }
           }
         }
       }

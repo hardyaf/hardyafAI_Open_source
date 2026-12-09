@@ -34,6 +34,23 @@ test('an unreadable card commits a sparse shared contact and a truthful source r
   }finally{db.close();}
 });
 
+test('signed speakers can use their private contact and shared records in either audience',()=>{
+ const {db,service}=fixtures();
+ try{
+  const owner=context({requesterStores:true,ownerAutonomy:true});
+  const own=service.save(owner,{operationId:"speaker-private",audience:"private",fields:{full_name:["Private Fixture"]}});
+  const common=service.save(owner,{operationId:"speaker-default",fields:{full_name:["Household Fixture"]}});
+  assert.equal(common.contact.audience,"household");
+  for(const audience of ["private","household"] as const){
+   assert.equal(service.get({...owner,audience},own.contact.id).id,own.contact.id);
+   const other={...owner,profileId:"natasha",audience};
+   assert.equal(service.get(other,common.contact.id).id,common.contact.id);
+   assert.throws(()=>service.get(other,own.contact.id));
+   assert.doesNotMatch(JSON.stringify(service.search(other,{query:"Private Fixture"})),/Private Fixture/);
+  }
+ }finally{db.close();}
+});
+
 test('front/back remain distinct and exact replay never creates a second card',async()=>{
   const {db,source,service}=fixtures();try{
     const args={operationId:'capture-front-back',sourceArtifactIds:[source.artifactId,id('back')]};
@@ -245,4 +262,34 @@ test('OCR redo refuses a trusted adapter result that lacks the current redo-oper
     await assert.rejects(()=>f.service.redo(followup(saved.contact.id,1,'ocr_redo'),{operationId:'redo-stale-owning-evidence',contactId:saved.contact.id,expectedRevision:1,patch:{set:{email:['ocr@example.test']}},reason:'ocr_redo'}),{code:'contact_redo_evidence_required'});
     assert.equal(f.service.get(context(),saved.contact.id).currentRevision,1);
   }finally{f.db.close();}
+});
+
+test('trusted owner can revise a contact during its original task without a follow-up form',async()=>{
+ const {db,source,service}=fixtures();try{
+  const principal=context({ownerAutonomy:true});
+  const first=await service.captureCard(principal,{operationId:'owner-capture-contact',sourceArtifactIds:[source.artifactId],audience:'private'});
+  const changed=service.revise(principal,{operationId:'owner-correct-contact',contactId:first.contact.id,patch:{set:{notes:['Owner-directed correction']}},reason:'correction'});
+  assert.equal(changed.contact.currentRevision,2);assert.deepEqual(changed.contact.fields.notes,['Owner-directed correction']);
+  assert.equal(service.revisions(principal,first.contact.id).items.length,2);
+ }finally{db.close();}
+});
+
+test('owner creates a contact from ordinary data without a card or OCR',()=>{
+ const {db,service}=fixtures();try{
+  const principal=context({ownerAutonomy:true});
+  const saved=service.save(principal,{operationId:'owner-manual-contact',fields:{full_name:['New Contact'],email:['new@example.test']}});
+  assert.equal(saved.contact.sources.length,0);assert.equal(saved.contact.audience,'private');
+  const edited=service.save(principal,{operationId:'owner-manual-revision',contactId:saved.contact.id,fields:{full_name:['Edited Contact']}});
+  assert.equal(edited.contact.currentRevision,2);assert.deepEqual(edited.contact.fields,{full_name:['Edited Contact']});
+  assert.throws(()=>service.save(context(),{operationId:'no-owner-manual-contact',fields:{full_name:['No']}}),{code:'owner_data_access_required'});
+ }finally{db.close();}
+});
+
+test('owner can save explicitly supplied card fields without a mandatory OCR pass',async()=>{
+ const {db,source,port}=fixtures();let extractions=0;
+ const service=new ContactsService(db,port,{async resolve(){extractions++;throw Error('unrequested OCR');}});
+ try{
+  const saved=await service.captureCard(context({ownerAutonomy:true}),{operationId:'owner-vision-card-save',sourceArtifactIds:[source.artifactId],audience:'private',fields:{full_name:['Owner chosen value'],email:['vision@example.test']}});
+  assert.equal(extractions,0);assert.deepEqual(saved.contact.fields.email,['vision@example.test']);assert.equal(saved.contact.sources.length,1);assert.deepEqual(saved.receipt.extraction,[]);
+ }finally{db.close();}
 });

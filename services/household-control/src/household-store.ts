@@ -1,3 +1,4 @@
+import { canSpeak, familyRoute, ownsChat } from "./family-routing.ts";
 import type { MessageTaskContext } from "./request-context.ts";
 import { randomUUID } from "node:crypto";
 import type {
@@ -100,8 +101,7 @@ export class HouseholdStore {
     const conversation: Conversation = {
       id,
       ownerProfileId: profile.id,
-      agentId: profile.agentId,
-      sessionKey: `hardy-home:${id}`,
+      ...familyRoute(id),
       title,
       tags: [],
       presetId,
@@ -115,7 +115,7 @@ export class HouseholdStore {
 
   updateConversationMetadata(profile: FamilyProfile, id: string, title: string, tags?: string[]): Conversation | undefined {
     const conversation = this.getConversation(profile, id);
-    if (conversation?.ownerProfileId !== profile.id || conversation.agentId !== profile.agentId) return undefined;
+    if (!conversation || !ownsChat(profile, conversation)) return undefined;
     Object.assign(conversation, { title, ...(tags === undefined ? {} : { tags }) });
     return conversation;
   }
@@ -128,7 +128,7 @@ export class HouseholdStore {
 
   async submitMessage(args: HouseholdSubmissionArgs): Promise<SubmissionReceipt | undefined> {
     const conversation = this.getConversation(args.profile, args.conversationId);
-    if (!conversation || conversation.ownerProfileId !== args.profile.id || conversation.agentId !== args.profile.agentId) return undefined;
+    if (!conversation || !canSpeak(args.profile, conversation)) return undefined;
 
     const existing = this.submissions.get(args.submissionId);
     if (existing) {
@@ -157,7 +157,7 @@ export class HouseholdStore {
 
   async cancel(profile: FamilyProfile, conversationId: string, runId?: string): Promise<boolean> {
     const conversation = this.getConversation(profile, conversationId);
-    if (!conversation || conversation.ownerProfileId !== profile.id || conversation.agentId !== profile.agentId) return false;
+    if (!conversation || !ownsChat(profile, conversation)) return false;
     await this.adapter.cancel(conversation, runId);
     return true;
   }

@@ -37,7 +37,9 @@ export class DocumentsService{
       input.offset!==undefined&&(!Number.isSafeInteger(input.offset)||input.offset<0||input.offset>5*1024*1024)||
       input.limit!==undefined&&(!Number.isSafeInteger(input.limit)||input.limit<1||input.limit>30000))throw new DocumentsError('document_read_arguments_invalid',400);
     const result=await this.artifacts.result(principal,input.artifactId);
-    await this.artifacts.source(principal,result.sourceArtifactId);
+    const source=await this.artifacts.source(principal,result.sourceArtifactId);
+    if(source.sha256!==result.sourceSha256)throw new DocumentsError('document_source_changed',409);
+    assertDocumentPrincipal(principal);
     const offset=input.offset??0,limit=input.limit??12000;
     return {extractionArtifactId:input.artifactId,sourceArtifactId:result.sourceArtifactId,sourceSha256:result.sourceSha256,engine:result.engine,pageCount:result.pageCount,
       text:result.text.slice(offset,offset+limit),offset,nextOffset:offset+limit<result.text.length?offset+limit:null,totalCharacters:result.text.length,warnings:result.warnings,trust:result.trust};

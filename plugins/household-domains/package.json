@@ -4,19 +4,19 @@
   "private": true,
   "type": "module",
   "peerDependencies": {
-    "openclaw": "2026.9.8"
+    "openclaw": "2026.12.1"
   },
   "openclaw": {
     "extensions": [
       "./index.mjs"
     ],
     "compat": {
-      "pluginApi": "2026.9.8",
-      "minGatewayVersion": "2026.9.8"
+      "pluginApi": "2026.12.1",
+      "minGatewayVersion": "2026.12.1"
     },
     "build": {
-      "openclawVersion": "2026.9.8",
-      "pluginSdkVersion": "2026.9.8"
+      "openclawVersion": "2026.12.1",
+      "pluginSdkVersion": "2026.12.1"
     }
   }
 }

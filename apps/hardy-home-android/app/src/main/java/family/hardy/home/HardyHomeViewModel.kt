@@ -1,6 +1,8 @@
 package family.hardy.home
 
 import android.app.Application
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import family.hardy.home.data.Connections
@@ -32,8 +34,39 @@ class HardyHomeViewModel(
     internal fun checkDictationDestination() = dictation.destinationChanged()
     internal fun discardDictation() = dictation.discard()
 
+
+    override fun setConversationQuery(value: String) = repository.setConversationQuery(value)
+    override fun openTasks() = repository.openTasks()
+    override suspend fun createNamedConversation(title: String, audience: String, presetId: String?) = repository.createNamedConversation(title, audience, presetId)
+    override suspend fun createFolder(name: String, folderId: String) = repository.createFolder(name, folderId)
+    override suspend fun renameFolder(id: String, name: String) = repository.renameFolder(id, name)
+    override suspend fun deleteFolder(id: String) = repository.deleteFolder(id)
+    override suspend fun moveConversation(id: String, folderId: String?) = repository.moveConversation(id, folderId)
+    override suspend fun deleteConversation(id: String) = repository.deleteConversation(id)
+    override fun refreshFitbit() = repository.refreshFitbit()
+    override fun controlFitbit(start: Boolean) = repository.controlFitbit(start)
+    override fun controlImage(id: String, action: String) = repository.controlImage(id, action)
+    override fun refreshImageChat() = repository.refreshImageChat()
+
     override val state = repository.state
+    override fun setContextMode(value: family.hardy.home.model.ContextMode) = repository.setContextMode(value)
     override fun setDraft(value: String) = repository.setDraft(value)
+    private var reminderOpenJob: kotlinx.coroutines.Job? = null
+    fun openReminderConversation(conversationId: String?) {
+        if (conversationId.isNullOrBlank()) return
+        reminderOpenJob?.cancel()
+        reminderOpenJob = viewModelScope.launch {
+            state.first { it.connectionMode == family.hardy.home.model.ConnectionMode.Connected }
+            repository.setConversationQuery("")
+            repository.refresh()
+            val available = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                state.first { value -> !value.sending && value.conversations.any { it.id == conversationId } }
+            }
+            if (available == null) { setStatusNotice("That reminder's conversation is no longer available."); return@launch }
+            repository.selectConversation(conversationId)
+            repository.setWorkspaceTab(family.hardy.home.model.WorkspaceTab.Chat)
+        }
+    }
     override fun selectConversation(conversationId: String) = repository.selectConversation(conversationId)
     override fun selectPreset(presetId: String) = repository.selectPreset(presetId)
     override fun createConversation() = repository.createConversation()
@@ -82,7 +115,7 @@ class HardyHomeViewModel(
 
     override fun onCleared() {
         connections.close()
-        dictation.discard()
+        dictation.close()
         repository.close()
     }
 }

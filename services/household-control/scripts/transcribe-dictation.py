@@ -28,11 +28,12 @@ def decode_recording(data):
                 raise RecordingTooLong
             pcm.extend(frame.to_ndarray().tobytes())
 
-    with av.open(io.BytesIO(data), mode="r", format="mov", options={"enable_drefs": "0"}) as container:
+    is_mp4 = data[4:8] == b"ftyp"
+    with av.open(io.BytesIO(data), mode="r", format="mov" if is_mp4 else "matroska", options={"enable_drefs": "0", "protocol_whitelist": "file,pipe"}) as container:
         if len(container.streams.audio) != 1 or container.streams.video:
             raise ValueError
         audio = container.streams.audio[0]
-        if audio.codec_context.name != "aac":
+        if audio.codec_context.name not in ({"aac"} if is_mp4 else {"opus"}):
             raise ValueError
         for frame in container.decode(audio=0):
             append(resampler.resample(frame))
@@ -42,7 +43,7 @@ def decode_recording(data):
 
 def transcribe(model_path):
     data = sys.stdin.buffer.read(MAX_BYTES + 1)
-    if len(data) < 12 or len(data) > MAX_BYTES or data[4:8] != b"ftyp":
+    if len(data) < 12 or len(data) > MAX_BYTES or (data[4:8] != b"ftyp" and data[:4] != bytes.fromhex("1a45dfa3")):
         return {"error": "invalid_dictation_audio"}
     try:
         audio = decode_recording(data)

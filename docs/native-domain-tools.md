@@ -7,33 +7,33 @@ Status: implementation source prepared November 3, 2026. This record describes a
 | Area | Decision | Authority and boundary |
 | --- | --- | --- |
 | Lists and captured notes | Reuse | Existing household-capture Python/Markdown store, stable IDs, lock, atomic updates and readback. The wrapper does not create another list database. |
-| Household Google integration | Adapt | Existing pinned gog CLI, bot account and configured household calendar. Protected configuration selects account/client/calendar; model content cannot choose them. |
+| Household Google integration | Adapt | Approved Google Connections, current account permissions and the protected credential service. Select the intended account with connectionId; credentials stay outside the model. |
 | Dates and time zones | New narrow primitive | Provider accepts explicit instants; local wall times can be nonexistent or ambiguous at DST boundaries. The resolver returns actual candidates instead of a phrase-specific date router. No durable state. |
 | Memory sources | Adapt | Immutable explicit-source Markdown files inside each selected native memory-core workspace tree. No additional database, embedding index or background queue. |
 | Wiki | Reuse | Bundled memory-wiki owns pages, structured claims, compile state and native search. Agent-scoped vaults preserve private agents; a non-conversational household-knowledge scope owns shared knowledge. |
 | Scheduling | Reuse | Native cron owns job identity, declaration convergence, revisions, runtime and history. Wrapper owns no timer/worker/queue. |
 | Operation receipts and authorization | Reuse | Injected application effect authority and current invocation grant. Domain adapters never accept credentials or arbitrary provider payloads. |
 
-Each adapter receives explicit ports. The native RPC port requires the original trusted invocation context on every request so authority can be checked after connection waits. The fixed-argv runner receives a current-authority callback, cancellation signal, effect/read distinction, timeout and output bound. No shell, arbitrary binary, calendar selector, account, agent selector or filesystem path appears in the model schemas.
+Each adapter receives explicit ports. The native RPC port requires the original trusted invocation context on every request so authority can be checked after connection waits. The fixed-argv runner receives a current-authority callback, cancellation signal, effect/read distinction, timeout and output bound. Tool schemas expose scoped resource selectors, not credentials or arbitrary host execution.
 
 ## Implemented tools
 
 `domains/native-domains.ts` exports the four domain classes, their descriptors and narrow contracts. Metadata remains domain-owned rather than accumulating behavior in the router.
 
 - Lists: read, capture, complete, restore, remove, captured-note search/recent and display projection. Personal reads are unavailable in a household-audience invocation. Exact removal requires trusted destructive approval. Display output is a snapshot, not another list store.
-- Email: search and sanitized message read through the configured bot account. Commands enforce read-only and Gmail-no-send. No mailbox read-state change, send, auth-repair or attachment-file path operation is exposed.
-- Calendar: local time resolution, arbitrary explicit date-window search, event read, operation-marker lookup, create, edit and delete. Writes use the single configured household destination. Attendees must each belong to the trusted current recipient grant; no default family invitation. Recurrence edit/delete scope is explicit. Create/update perform provider readback; mismatches remain visible. Delete returns provider acknowledgment without inventing readback verification.
+- Email: connected Gmail search, full messages/attachments and current write capabilities, including drafts, sending, labels and trash. Current account permission determines access; setup and consent use Connections.
+- Calendar: connected-account discovery, calendar selection, local time resolution, explicit date-window search, event read, operation-marker lookup, create, edit and delete. Select the intended approved account. Current recipient permission and explicit recurring-event scope remain authoritative. Use provider-confirmed saved fields or receipts; additional readback is optional when those fields are sufficient.
 - Memory: exact-quote source save, source read, wiki status/search/get, managed synthesis/annotation and native compile. A current source ID alone cannot promote model text to user-confirmed: its saved text must be an exact quote in the trusted verified source. Paraphrase and inference remain candidates at source capture. Main can synthesize grounded claims from retained evidence.
 - Scheduling: scoped native job list/get, declaration, revision-bound update/cancel and approved removal. Declaration keys bind profile, conversation and logical operation. Default creation is disabled, uses no scheduled tools and has no output delivery. Activation is unavailable until the composition provides real scheduled-run authorization; a saved disabled declaration is not a working reminder.
 
-The bot may invite personal email recipients under a granted request while the canonical event remains on the household calendar. This tool surface does not write directly to personal calendars or synchronize Google Contacts.
+Approved personal and household Calendar connections can support writes according to their current access. Google Contacts synchronization is not part of this tool surface.
 
 ## Data lifecycle and projections
 
 | Datum/effect | Owner | Retention, consistency and deletion |
 | --- | --- | --- |
 | List/note content | Existing canonical scoped Markdown | Existing lock, atomic replace and read-after-write behavior. Completion/removal stay recoverable. API output derives from that source. |
-| Calendar/mail provider state | Google under configured bot grant | Reads are untrusted evidence. Application operation receipts and provider markers relate effects without becoming a second calendar. Unknown write outcomes must be reconciled; a zero marker lookup is not permission to resend. |
+| Calendar/mail provider state | Google under the selected current connected-account grant | Reads are untrusted evidence. Application operation receipts and provider markers relate effects without becoming a second calendar. Unknown write outcomes must be reconciled; a zero marker lookup is not permission to resend. |
 | Explicit knowledge source | Native memory-core Markdown source tree | Immutable operation-bound file, fsynced file/directory, fingerprint replay conflict and symlink refusal. Scope chooses either the active private agent or the shared native knowledge scope. Native indexing stays derived/rebuildable through its existing lifecycle. |
 | Topic and claims | Native memory-wiki | Sources are referenced, not replaced. Native compile owns derived SQLite state. Wrapper reads only local wiki corpus, with no transcript fallback. Raw native private-tool editing remains a separate trusted-operator compatibility surface. |
 | Schedule definition/history | Native cron | Stable declaration key and owner, exact config revision for updates. Cancel disables and retains history; physical removal requires current destructive approval. No duplicate scheduler ledger. |

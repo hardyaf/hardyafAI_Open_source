@@ -13,7 +13,7 @@ test("native owned runtime uses protected control environment consumer socket wi
   const consumer=createServer(async(request,response)=>{
     const chunks:Buffer[]=[];for await(const chunk of request)chunks.push(chunk);
     const input=JSON.parse(Buffer.concat(chunks).toString("utf8"));assert.equal(input.action,"list");calls++;
-    response.writeHead(200,{"content-type":"application/json"});response.end(JSON.stringify({connections:[{id:"fixture-connected-account"}]}));
+    response.writeHead(200,{"content-type":"application/json"});response.end(JSON.stringify({connections:[{id:"fixture-connected-account",preset:"gmail_read"}]}));
   });
   await new Promise<void>((resolve,reject)=>{consumer.once("error",reject);consumer.listen(socket,()=>resolve());});
   const environment=path.join(root,"control.env"),configuration=path.join(root,"domains.json");
@@ -32,7 +32,7 @@ test("native owned runtime uses protected control environment consumer socket wi
     const result=await (owned.runtime as any).google.execute("household_email_connections",{},
       {profileId:"alex",agentId:"main",sessionKey:"fixture",conversationId:"fixture",audience:"private",allowedScopes:["personal"],authorizedAttendees:[],
        credentialAuthority:{agentId:"main",sessionKey:"fixture",sessionId:"fixture",runId:"fixture"},assertCurrent(){}});
-    assert.deepEqual(result,{connections:[{id:"fixture-connected-account"}]});assert.equal(calls,1);
+    assert.deepEqual(result,{connections:[{id:"fixture-connected-account",preset:"gmail_read"}]});assert.equal(calls,1);
   }finally{
     if(inherited===undefined)delete process.env.HARDY_CREDENTIALS_CONSUMER_SOCKET;else process.env.HARDY_CREDENTIALS_CONSUMER_SOCKET=inherited;
     await owned?.close();consumer.closeAllConnections();await new Promise<void>(resolve=>consumer.close(()=>resolve()));await rm(root,{recursive:true,force:true});

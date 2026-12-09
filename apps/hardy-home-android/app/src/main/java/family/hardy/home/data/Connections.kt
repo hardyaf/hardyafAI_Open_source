@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal data class AccountConnection(val id: String, val label: String, val status: String, val kind: String = "", val account: String = "", val service: String = "", val access: String = "read")
+internal data class BankConnection(val id: String, val label: String, val status: String, val accounts: List<String>)
 internal data class ConnectionsState(
     val open: Boolean = false,
     val busy: Boolean = false,
@@ -23,6 +24,12 @@ internal data class ConnectionsState(
     val notice: String = "",
     val authorizationUrl: String? = null,
     val flowId: String? = null,
+    val plaidAvailable: Boolean = false,
+    val plaidConfigured: Boolean = false,
+    val bankConnections: List<BankConnection> = emptyList(),
+    val pendingBank: String? = null,
+    val bankFlowId: String? = null,
+    val bankUrl: String? = null,
     val formRevision: Int = 0,
 )
 
@@ -51,7 +58,10 @@ internal class Connections(
         mutable.value = ConnectionsState()
     }
     fun ownerChanged() { if (!isOwner()) close() }
-    fun resume() { if (state.value.open && state.value.flowId != null) refresh() }
+    fun resume() {
+        if (state.value.open && state.value.bankFlowId != null) checkBank()
+        else if (state.value.open && state.value.flowId != null) refresh()
+    }
     fun leaveForeground() {
         mutable.update { it.copy(formRevision = it.formRevision + 1) }
     }
@@ -78,6 +88,32 @@ internal class Connections(
             request("POST", "/password", JSONObject().put("operationId", operationId()).put("label", label.trim())
                 .put("origin", "https://" + website.rawAuthority).put("username", username).put("password", password))
         }
+    fun savePlaid(clientId: String, secret: String) = change("Plaid setup saved in Bitwarden.") {
+        request("POST", "/plaid/config", JSONObject().put("clientId", clientId.trim()).put("secret", secret.trim()))
+    }
+    fun startBank(connectionId: String? = null) = change("Open Plaid to sign in and choose which accounts to share.") {
+        val body = JSONObject().put("operationId", operationId()).apply { connectionId?.let { put("connectionId", it) } }
+        val result = request("POST", "/plaid/start", body)
+        val url = URI(result.getString("authorizationUrl"))
+        require(url.scheme == "https" && url.host == "secure.plaid.com" && url.port == -1 &&
+            url.userInfo == null && url.path.startsWith("/hl/"))
+        mutable.update { it.copy(bankUrl = url.toASCIIString(), bankFlowId = result.getString("flowId")) }
+    }
+    fun checkBank() {
+        val flow = state.value.bankFlowId ?: return
+        perform("Checking the bank connection…") {
+            val result = request("POST", "/plaid/complete", JSONObject().put("flowId", flow))
+            load()
+            when (result.optString("status")) {
+                "connected" -> "Bank connected."
+                "waiting" -> "Waiting for Plaid. Finish in the browser, then check again."
+                else -> "Bank sign-in ended. Start again if you want to connect."
+            }
+        }
+    }
+    fun disconnectBank(connectionId: String) = change("Bank disconnected.") {
+        request("POST", "/plaid/disconnect", JSONObject().put("connectionId", connectionId))
+    }
     fun saveGoogle(clientId: String, clientSecret: String, redirectUri: String) =
         change("Google authorization setup saved.") {
             request("POST", "/google/config", JSONObject().put("operationId", operationId())
@@ -142,6 +178,8 @@ internal class Connections(
                         ready = if (rejected || unavailable) false else it.ready,
                         flowId = if (code in restartGoogleFailures) null else it.flowId,
                         authorizationUrl = if (code in restartGoogleFailures) null else it.authorizationUrl,
+                        bankFlowId = if (code == "plaid_link_expired") null else it.bankFlowId,
+                        bankUrl = if (code == "plaid_link_expired") null else it.bankUrl,
                         formRevision = it.formRevision + 1,
                         notice = safeMessage?.let { message -> message + " Secret fields have been cleared." }
                             ?: if (rejected) "Only the household owner can manage account connections."
@@ -158,9 +196,22 @@ internal class Connections(
         val json = request("GET", "", null)
         if (current != generation || !isOwner()) return
         val google = json.optJSONObject("google")
+        val bank = json.optJSONObject("plaid")?.optJSONObject("production")
+        val bankFlow = bank?.optString("flowId")?.takeIf(String::isNotBlank)
         mutable.update { it.copy(
             ready = json.optJSONObject("security")?.optBoolean("ready") == true,
             vaultConfigured = json.optJSONObject("vault")?.optBoolean("configured") == true,
+            plaidAvailable = bank != null,
+            plaidConfigured = bank?.optBoolean("configured") == true,
+            pendingBank = bank?.optString("pendingLabel")?.takeIf(String::isNotBlank),
+            bankFlowId = bankFlow,
+            bankUrl = if (bankFlow != null && bankFlow == it.bankFlowId) it.bankUrl else null,
+            bankConnections = bank?.optJSONArray("connections").objectsSafe().map { value ->
+                BankConnection(value.getString("id"), value.optString("label"), value.optString("status"),
+                    value.optJSONArray("accounts").objectsSafe().map { account ->
+                        account.optString("name") + if (account.isNull("mask")) "" else " · ••" + account.optString("mask")
+                    })
+            },
             googleConfigured = google?.optBoolean("configured") == true,
             redirectUri = google?.optString("redirectUri")?.takeIf(String::isNotBlank) ?: defaultRedirect(),
             connections = json.optJSONArray("connections").objectsSafe().map { value ->
@@ -171,6 +222,11 @@ internal class Connections(
 }
 
 private val connectionFailures = mapOf(
+    "plaid_credentials_rejected" to "Plaid rejected these credentials. Check the client ID and Production secret.",
+    "plaid_link_expired" to "This bank sign-in expired. Choose Connect bank to start again.",
+    "plaid_link_in_progress" to "Finish the bank sign-in already in progress on your other device.",
+    "plaid_client_in_use" to "Disconnect the accounts on this Plaid team before switching teams.",
+    "plaid_exchange_needs_review" to "Plaid could not confirm the exchange. Check the Plaid Dashboard before starting another sign-in.",
     "bitwarden_not_configured" to "Connect Bitwarden before adding an account.",
     "invalid_bitwarden_project" to "Check the Bitwarden organization and project IDs.",
     "bitwarden_bootstrap_already_configured" to "Bitwarden is already connected. Refresh its status.",

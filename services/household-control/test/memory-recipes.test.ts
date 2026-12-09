@@ -53,8 +53,8 @@ test("a scoped legacy note is filed verbatim with source provenance and indexed 
   assert.ok(claims.some(claim => String(claim.text).includes("ground coriander")));
   assert.ok(claims.every(claim => claim.status === "candidate"));
   assert.equal((await domain.execute("household_memory_save_recipe",args,context) as NativeJson).existing,true);
-  await assert.rejects(() => domain.execute("household_memory_save_recipe",{...args,aliases:["Different"]},context),{code:"recipe_title_already_saved"});
-  assert.equal(calls.filter(call => call.method === "wiki.apply").length,1);
+  await domain.execute("household_memory_save_recipe",{...args,aliases:["Different"]},context);
+  assert.equal(calls.filter(call => call.method === "wiki.apply").length,2);
 });
 
 test("a new recipe stays separate from grounded facts and is visible to the Knowledge client",async () => {
@@ -78,4 +78,30 @@ test("recipe import rejects audience changes, absent human binding and mixed con
   await assert.rejects(() => domain.execute("household_memory_save_recipe",{...args,ingredients:["Private ingredient"]},context),{code:"recipe_reference_or_content_required"});
   assert.deepEqual(calls,[]);
   assert.deepEqual(noteReads,[]);
+});
+
+test("managed recipe search identifiers round-trip without filesystem discovery",async()=>{
+ const {calls,domain}=fixture();
+ await domain.execute("household_memory_save_recipe",{...input,ingredients:["3 cups flour"]},context);
+ const search:any=await domain.execute("household_memory_search",{scope:"household",kind:"recipe",query:"Spice mix"},context);
+ assert.equal(search.result[0].lookup,lookup);
+ for(const requested of [lookup,"household-recipe-spice-mix","synthesis.household-recipe-spice-mix"]){
+  const page:any=await domain.execute("household_memory_get",{scope:"household",lookup:requested},context);
+  assert.equal(page.result.path,lookup);assert.match(page.result.content,/3 cups flour/);
+ }
+ for(const requested of ["../private","synthesis.private-page","synthesis.household-recipe-../../private","reports/unmanaged.md"])
+  await assert.rejects(domain.execute("household_memory_get",{scope:"household",lookup:requested},context));
+ assert(calls.filter(call=>call.method==="wiki.get").every(call=>call.params.lookup===lookup));
+});
+
+test("recipe updates and precise butter edits preserve all unrelated quantities",async()=>{
+ const {domain,calls}=fixture();
+ await domain.execute("household_memory_save_recipe",{...input,ingredients:["3 cups flour","6 tbsp butter"],steps:["Mix."]},context);
+ const before:any=await domain.execute("household_memory_get",{scope:"household",lookup},context);
+ const result:any=await domain.execute("household_memory_save_recipe",{...input,oldText:"6 tbsp butter",newText:"6 tbsp butter (usually 3–4 tbsp)",expectedContentHash:before.contentHash},context);
+ assert.equal(result.updated,true);
+ const after:any=await domain.execute("household_memory_get",{scope:"household",lookup},context);
+ assert.match(after.result.content,/3 cups flour/);assert.match(after.result.content,/usually 3–4 tbsp/);assert.match(after.result.content,/1. Mix/);
+ await assert.rejects(domain.execute("household_memory_save_recipe",{...input,oldText:"6 tbsp butter",newText:"changed",expectedContentHash:before.contentHash},context),{code:"memory_revision_conflict"});
+ assert.equal(calls.filter(v=>v.method==="wiki.apply").length,2);
 });

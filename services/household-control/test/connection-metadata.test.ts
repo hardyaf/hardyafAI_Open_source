@@ -20,7 +20,7 @@ test("connection metadata reuses household database and filters owner without st
     assert.deepEqual(repository.list("natasha"), []);
     const serialized = JSON.stringify(database.domainConnection().prepare("SELECT * FROM credential_connections").all());
     assert.equal(serialized.includes("never-persist-this"), false);
-    assert.equal(Number(database.domainConnection().prepare("SELECT MAX(version) AS version FROM schema_migrations").get()!.version), 8);
+    assert.equal(Number(database.domainConnection().prepare("SELECT MAX(version) AS version FROM schema_migrations").get()!.version), 9);
   } finally { database.close(); }
 });
 
