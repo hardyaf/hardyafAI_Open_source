@@ -145,7 +145,11 @@ def main():
         folder=args.family_root/"members"/member
         for name,heading in [("SOUL.md","Voice and interaction preferences"),("USER.md","Preferences and relationships")]:
             content=legacy(source,name) if source else None
-            notes.append((folder,name,content if content is not None else ("# "+heading+"\n").encode()))
+            body=content if content is not None else ("# "+heading+"\n").encode()
+            if name=="SOUL.md" and b"[Member wiki](" not in body:
+                page={"theo":"theodore", "belle":"annabelle"}.get(member,member)
+                body=body.rstrip()+("\n\n[Member wiki](jarvis-notes/"+page+".md)\n").encode()
+            notes.append((folder,name,body))
     sources=[]
     for item in args.skill_source:
         label,sep,source=item.partition("=")

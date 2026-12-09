@@ -240,6 +240,7 @@ export class HouseholdDatabase {
       this.db.exec("CREATE TRIGGER IF NOT EXISTS submissions_reject_deleted_conversation BEFORE INSERT ON submissions WHEN EXISTS(SELECT 1 FROM conversations WHERE id=NEW.conversation_id AND deleted_at IS NOT NULL) BEGIN SELECT RAISE(ABORT,'conversation_deleted'); END");
       this.db.exec("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (8,datetime('now')); ");
       this.db.exec("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (9,datetime('now'));");
+      this.renameLegacyTheoProfile();
       this.db.exec("COMMIT");
     } catch (error) { try { this.db.exec("ROLLBACK"); } catch {} throw error; }
   }
@@ -250,6 +251,38 @@ export class HouseholdDatabase {
   getSubmissionDomainBinding(id:string):{controlWatermark:number;goalBound:boolean;audience:string}|null {
     const row=this.db.prepare("SELECT domain_control_issued_at_ms,domain_goal_bound,domain_audience FROM submissions WHERE id=?").get(id) as DatabaseRow|undefined;
     return row?{controlWatermark:Number(row.domain_control_issued_at_ms),goalBound:row.domain_goal_bound===1,audience:String(row.domain_audience)}:null;
+  }
+
+  private renameLegacyTheoProfile() {
+    const current = "theo";
+    const rows = this.db.prepare("SELECT id FROM profiles WHERE id<>? AND id=agent_id AND color=? AND display_name IN ('Theo','Child One')").all(current, seedProfiles.find(p=>p.id===current)!.color);
+    if (!rows.length) return;
+    if (rows.length !== 1) throw new Error("ambiguous_theo_profile");
+    const old = asString(rows[0].id);
+    if (this.db.prepare("SELECT 1 FROM profiles WHERE id=?").get(current)) throw new Error("theo_profile_collision");
+    // The surrounding IMMEDIATE transaction moves the identity and every ownership edge together.
+    this.db.exec("PRAGMA defer_foreign_keys=ON");
+    const foreignKeys = this.db.prepare(`SELECT m.name AS tbl, fk."from" AS col
+      FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) fk
+      WHERE m.type='table' AND fk."table"='profiles' AND fk."to"='id'`).all();
+    const owners = [...foreignKeys,
+      {tbl:"domain_effects",col:"profile_id"}, {tbl:"contacts",col:"owner_profile_id"}, {tbl:"contact_cards",col:"owner_profile_id"},
+      {tbl:"contact_operations",col:"actor_profile_id"}, {tbl:"contact_revisions",col:"actor_profile_id"}];
+    for (const {tbl,col} of owners) {
+      if (!/^[a-z_]+$/.test(String(tbl)) || !/^[a-z_]+$/.test(String(col))) throw new Error("unexpected_profile_reference");
+      this.db.prepare(`UPDATE "${tbl}" SET "${col}"=? WHERE "${col}"=?`).run(current,old);
+    }
+    // Keep old native transcripts addressable by their original agent and key. New turns use Main.
+    const legacyChats = this.db.prepare("SELECT id,session_key FROM conversations WHERE owner_profile_id=? AND agent_id=?").all(current,old);
+    for (const row of legacyChats) {
+      const id = asString(row.id), key = asString(row.session_key);
+      if (key !== "hardy-home:"+id || this.db.prepare("SELECT 1 FROM submissions WHERE conversation_id=? AND (status IN ('queued','dispatching','running','waiting_for_user') OR recovery_required=1)").get(id))
+        throw new Error("theo_legacy_conversation_busy_or_unrecognized");
+      this.db.prepare("INSERT INTO family_history_bindings(conversation_id,agent_id,session_key) VALUES(?,?,?)").run(id,old,key);
+      const route = familyRoute(id);
+      this.db.prepare("UPDATE conversations SET agent_id=?,session_key=? WHERE id=?").run(route.agentId,route.sessionKey,id);
+    }
+    this.db.prepare("UPDATE profiles SET id=?,agent_id=?, display_name='Theo', initials='TH' WHERE id=?").run(current,current,old);
   }
 
   get schemaVersion(): number {

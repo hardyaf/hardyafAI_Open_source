@@ -14,7 +14,7 @@ import { buildNativeExecutionProfiles } from "../src/platform/native-execution.t
 import { projectNativeProgressPlan } from "../src/task-flow/native-progress-policy.ts";
 import type { HouseholdNativeProgress } from "../src/domain.ts";
 
-const sourceText = "Fred Fixture likes blue.";
+const sourceText = "Theo Fixture likes blue.";
 async function fixture(activeGoal = false,nativeSandboxCheck?:(sessionKey:string,agentId:string)=>Promise<void>,
   source: { workshop?: boolean; audience?: "private" | "household"; mode?: "normal" | "brain_dump" | "diagnostic"; documentReader?: boolean } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "hardy-loaded-integration-"));
@@ -267,7 +267,7 @@ test("first-call memory works without a guide or task state and saves a grounded
     await f.runtime.execute("household_memory_status",{scope:"personal"},f.context);
     assert.equal(f.reads(),1);assert.equal(f.revision(),0);
     assert.equal(f.sql.prepare("SELECT count(*) AS n FROM conversation_checkpoints").get()!.n,0);
-    const saved = await f.runtime.execute("household_memory_source_save", { operationId: "remember-fact-1", scope: "personal", title: "Fred preference", text: sourceText,
+    const saved = await f.runtime.execute("household_memory_source_save", { operationId: "remember-fact-1", scope: "personal", title: "Theo preference", text: sourceText,
       sourceIds: ["user:fixture-source"], certainty: "fact" }, f.context) as { result: { source: { certainty: string } } };
     assert.equal(saved.result.source.certainty, "confirmed");
     assert.equal(f.revision(), 0, "Automatic curation must not manufacture a goal/checkpoint");
@@ -301,7 +301,7 @@ test("guide edits do not revoke work; revoked device still prevents guard and fi
     assert.equal((await f.guard()).allow, true);
     await writeFile(path.join(f.skills, "memory.md"), "MEMORY-CONTRACT-V2: changed policy must be loaded again.");
     const changed=await f.guard();assert.equal(changed.allow,true);
-    await f.runtime.execute("household_memory_source_save",{operationId:"guide-change-1",scope:"personal",title:"Fred",text:sourceText,sourceIds:["user:fixture-source"],certainty:"fact"},f.context);
+    await f.runtime.execute("household_memory_source_save",{operationId:"guide-change-1",scope:"personal",title:"Theo",text:sourceText,sourceIds:["user:fixture-source"],certainty:"fact"},f.context);
     assert.equal(f.sql.prepare("SELECT count(*) AS n FROM domain_effects").get()!.n,1);
     f.sql.prepare("UPDATE devices SET status='revoked' WHERE id='fixture-device'").run();
     await assert.rejects(() => f.runtime.taskGuard(retained, { toolName: "household_memory_status", params: { scope: "personal" } }, f.context), /domain_authority_revoked/);
@@ -374,10 +374,10 @@ test('a missing guide does not disable a currently authorized first business cal
 test("active-goal business effects ignore cosmetic progress while native continuation uses generated evidence state", async () => {
   const f = await fixture(true); try {
     await f.select();
-    const write = { toolName: "household_memory_source_save", params: { scope: "personal", title: "Fred", text: sourceText, certainty: "fact" } };
+    const write = { toolName: "household_memory_source_save", params: { scope: "personal", title: "Theo", text: sourceText, certainty: "fact" } };
     assert.equal((await f.runtime.taskGuard(await f.binding(), write, {})).allow, true);
     await f.runtime.execute("household_task_checkpoint", { expectedRevision: f.revision(), phase: "working", summary: "Save one fact", nextAction: "Persist exact quote", outcomes: [
-      { id: "fact", description: "Private Fred preference source is saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
+      { id: "fact", description: "Private Theo preference source is saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
     ] }, f.context);
     f.setProgress({ sessionKey: f.conversation.sessionKey, revision: 1, updatedAt: 0, steps: [{ step: "Old unrelated presentation", status: "completed" }] });
     const binding = await f.binding();
@@ -439,11 +439,11 @@ test("committed owner receipts associate automatically and complete the exact na
   const f = await fixture(true); try {
     await f.select();
     await f.runtime.execute("household_task_checkpoint", { expectedRevision: f.revision(), phase: "working", summary: "Remember a fact", nextAction: "Save", outcomes: [
-      { id: "fact", description: "Fred preference saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
+      { id: "fact", description: "Theo preference saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
     ] }, f.context);
-    const saved = await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Fred", text: sourceText, certainty: "fact" }, f.context) as any;
+    const saved = await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Theo", text: sourceText, certainty: "fact" }, f.context) as any;
     assert.equal(saved.taskEvidence.state, "associated"); assert.deepEqual(saved.taskEvidence.outcomeIds, ["fact"]);
-    const complete = await f.runtime.execute("household_task_complete", { summary: "Saved Fred's preference" }, f.context) as any;
+    const complete = await f.runtime.execute("household_task_complete", { summary: "Saved Theo's preference" }, f.context) as any;
     assert.equal(complete.state, "complete"); assert.equal(complete.nativeGoal.goalId, "original-goal"); assert.equal(complete.nativeGoal.status, "complete");
     assert.equal(f.nativeMutations.length, 1); assert.equal(f.nativeMutations[0].operation.goalId, "original-goal");
     assert.equal(f.nativeMutations[0].expectedSessionId, "root-session"); assert.equal(f.nativeMutations[0].operation.action, "complete");
@@ -458,9 +458,9 @@ test("native completion response loss recovers the exact prepared owner operatio
   const f = await fixture(true); try {
     await f.select();
     await f.runtime.execute("household_task_checkpoint", { expectedRevision: f.revision(), phase: "working", summary: "Remember a fact", nextAction: "Save", outcomes: [
-      { id: "fact", description: "Fred preference saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
+      { id: "fact", description: "Theo preference saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
     ] }, f.context);
-    await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Fred", text: sourceText, certainty: "fact" }, f.context);
+    await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Theo", text: sourceText, certainty: "fact" }, f.context);
     f.failCompletionResponseOnce();
     await assert.rejects(() => f.runtime.execute("household_task_complete", { summary: "Saved preference" }, f.context), /Native completion reply was lost/);
     assert.equal(f.nativeMutations.length, 1);
@@ -474,9 +474,9 @@ test("completion response loss recovers after source completion and native activ
   const f = await fixture(true); try {
     await f.select();
     await f.runtime.execute("household_task_checkpoint", { expectedRevision: f.revision(), phase: "working", summary: "Remember a fact", nextAction: "Save", outcomes: [
-      { id: "fact", description: "Fred preference saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
+      { id: "fact", description: "Theo preference saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
     ] }, f.context);
-    await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Fred", text: sourceText, certainty: "fact" }, f.context);
+    await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Theo", text: sourceText, certainty: "fact" }, f.context);
     f.failCompletionResponseOnce();
     await assert.rejects(() => f.runtime.execute("household_task_complete", { summary: "Saved preference" }, f.context), /Native completion reply was lost/);
     f.sql.prepare("UPDATE submissions SET status='complete' WHERE id='fixture-source'").run();
@@ -495,9 +495,9 @@ test("a completed native goal without this source's prepared completion cannot b
   const f = await fixture(true); try {
     await f.select();
     await f.runtime.execute("household_task_checkpoint", { expectedRevision: f.revision(), phase: "working", summary: "Remember a fact", nextAction: "Save", outcomes: [
-      { id: "fact", description: "Fred preference saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
+      { id: "fact", description: "Theo preference saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" } },
     ] }, f.context);
-    await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Fred", text: sourceText, certainty: "fact" }, f.context);
+    await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Theo", text: sourceText, certainty: "fact" }, f.context);
     f.setNativeGoalStatus("complete");
     await assert.rejects(() => f.runtime.execute("household_task_complete", { summary: "Adopt completed history" }, f.context), /source_goal_not_active/);
     assert.equal(f.nativeMutations.length, 0);
@@ -520,7 +520,7 @@ test("an unplanned native progress request stays unfinished without becoming com
 test("task context restores current-goal owner facts without declaring outcomes or changing checkpoints", async () => {
   const f = await fixture(true); try {
     await f.select();
-    const saved = await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Fred", text: sourceText, certainty: "fact" }, f.context) as any;
+    const saved = await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Theo", text: sourceText, certainty: "fact" }, f.context) as any;
     const revision = f.revision();
     const restored = await f.runtime.execute("household_task_context", {}, f.context) as any;
     assert.ok(restored.evidenceCandidates.some((fact: any) => fact.kind === "operation" && fact.id === saved.operation.operationId));
@@ -533,14 +533,14 @@ test("task context restores current-goal owner facts without declaring outcomes 
 test("real scoped catalog rejects read-operation proof and returns actual committed owner candidates", async () => {
   const f = await fixture(true); try {
     await f.select();
-    const saved = await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Fred", text: sourceText, certainty: "fact" }, f.context) as any;
+    const saved = await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Theo", text: sourceText, certainty: "fact" }, f.context) as any;
     const revision = f.revision();
     const read = await f.runtime.execute("household_task_complete", { summary: "Read checked", outcomes: [{ id: "read", description: "List checked",
       evidenceKind: "operation", requiredEffect: { toolName: "household_lists_read", state: "committed" } }] }, f.context) as any;
     assert.equal(read.state, "evidence_required"); assert.equal(read.outcomeIssues[0].code, "task_operation_tool_not_receipted");
     assert.ok(read.evidenceCandidates.some((value: any) => value.id === saved.operation.operationId));
     assert.equal(f.revision(), revision); assert.equal(f.nativeMutations.length, 0);
-    const missing = await f.runtime.execute("household_task_complete", { summary: "Fact saved", outcomes: [{ description: "Fred preference is saved",
+    const missing = await f.runtime.execute("household_task_complete", { summary: "Fact saved", outcomes: [{ description: "Theo preference is saved",
       evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" },
       references: [{ kind: "operation", id: "fabricated-read-operation" }] }] }, f.context) as any;
     assert.equal(missing.state, "evidence_required"); assert.equal(missing.rejectedEvidence[0].code, "task_evidence_unverified");
@@ -554,14 +554,14 @@ for (const history of [{ source: "different-goal-source", operation: "different-
   test("completion owner proof " + (history.allowed ? "retains committed effects from a cancelled source in the same goal" : "rejects prior-goal effects in the same conversation"), async () => {
     const f = await fixture(true); try {
       await f.select();
-      const saved = await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Fred", text: sourceText, certainty: "fact" }, f.context) as any;
+      const saved = await f.runtime.execute("household_memory_source_save", { scope: "personal", title: "Theo", text: sourceText, certainty: "fact" }, f.context) as any;
       const current = f.sql.prepare("SELECT result_json,request_hash FROM domain_effects WHERE operation_id=?").get(saved.operation.operationId)!;
       const at = new Date(Date.now() - 60_000).toISOString();
       f.sql.prepare("INSERT INTO submissions(id,conversation_id,profile_id,agent_id,text_hash,status,goal_id,run_id,created_at,updated_at) VALUES(?,?,'alex','main',?,?,?,?,?,?)")
         .run(history.source, f.conversation.id, createHash("sha256").update(sourceText).digest("hex"), history.status, history.goal, "historical-run", at, at);
       f.sql.prepare("INSERT INTO domain_effects(id,operation_id,profile_id,conversation_id,source_prompt_id,tool_name,request_hash,state,result_json,created_at,updated_at) VALUES(?,?,'alex',?,?,'household_memory_source_save',?,'committed',?,?,?)")
         .run("effect-" + history.source, history.operation, f.conversation.id, history.source, current.request_hash, current.result_json, at, at);
-      const request = { summary: "Saved requested fact", outcomes: [{ description: "Fred preference source is saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" }, references: [{ kind: "operation", id: history.operation }] }] };
+      const request = { summary: "Saved requested fact", outcomes: [{ description: "Theo preference source is saved", evidenceKind: "operation", requiredEffect: { toolName: "household_memory_source_save", state: "committed" }, references: [{ kind: "operation", id: history.operation }] }] };
       if (history.allowed) {
         const result = await f.runtime.execute("household_task_complete", request, f.context) as any;
         assert.equal(result.state, "complete"); assert.equal(f.nativeMutations.length, 1);
@@ -698,7 +698,7 @@ test("Natasha keeps her private SOUL and uses only granted Household capabilitie
       { id: "adult-private", profileId: "natasha", audience: "private", introduce: true,mode:"normal" },
       { id: "adult-brain-dump", profileId: "natasha", audience: "private", introduce: true,mode:"brain_dump" },
       { id: "adult-shared", profileId: "natasha", audience: "household", introduce: false,mode:"normal" },
-      { id: "child-private", profileId: "fred", audience: "private", introduce: false,mode:"normal" },
+      { id: "child-private", profileId: "theo", audience: "private", introduce: false,mode:"normal" },
     ] as const;
     for (const entry of cases) {
       const profile = f.database.getProfile(entry.profileId)!;

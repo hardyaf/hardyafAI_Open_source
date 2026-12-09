@@ -751,7 +751,8 @@ export class HouseholdDomainRuntime {
       return {actor,audience:current.audience,source:grant.sourceId};
     };
     const first=verify();
-    const persona=await familyInstructions(this.config.execution.workshop?.dataRoot,first.actor);
+    const sharedVault=this.config.memory.wikiVaults[this.config.memory.sharedAgentId];
+    const persona=await familyInstructions(this.config.execution.workshop?.dataRoot,first.actor,sharedVault);
     const retained=this.database.retainedHistory(chat);
     const history=retained ? (await this.adapter.listMessages(retained,{recentOnly:true})).filter(message=>message.role==="user" || message.role==="assistant").slice(-16).map(message=>({role:message.role,content:message.text.slice(-1800)})) : [];
     const last=verify();

@@ -915,7 +915,7 @@ Prepared signed own-profile status/start/stop, device-bound idempotent receipts,
 
 ## 2026-11-16 Fitbit sync control implementation
 
-Deployed signed own-profile status/start/stop, device-bound idempotent receipts, additive application schema 6 and a focused Chrome Sync my Fitbit card. Child One's protected guest binding is enabled after owner installation of the constrained radio service. Child Two's existing fred ID is retained with corrected display name; his fresh guest awaits owner pairing. Native boundary protocol 0.7.0 remains unchanged while the service/UI is 0.8.0 and HTTP API is 0.6.0.
+Deployed signed own-profile status/start/stop, device-bound idempotent receipts, additive application schema 6 and a focused Chrome Sync my Fitbit card. Child One's protected guest binding is enabled after owner installation of the constrained radio service. Theo’s profile display name was corrected; his fresh guest awaits owner pairing. Native boundary protocol 0.7.0 remains unchanged while the service/UI is 0.8.0 and HTTP API is 0.6.0.
 
 Final Ubuntu checks: 535 passed, 6 skipped with the installed SDK; five native lifecycle tests; signed browser enrollment/control/other-child hiding; source/startup validation. Real signed control started Child One's actual guest and official app, replayed without restarting the session and stopped cleanly. Cold boot retained the bond; a short automatic session stopped itself and its guest. Fixed the isolated subprocess's user-bus environment and cancellation during guest startup. Failed attempts remain in private evidence.
 

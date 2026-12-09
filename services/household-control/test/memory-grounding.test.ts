@@ -14,29 +14,29 @@ function fixture(sourceText:string,secondCandidate=false){
   const rpc:NativeRpcPort={async request(method,params){
     if(method==="wiki.get")return current;
     assert.equal(method,"wiki.apply");mutations.push(structuredClone(params));
-    current={path:"syntheses/household-topic-fred.md",content:params.body,updatedAt:String(mutations.length),fromLine:1,truncated:false};return {committed:true};
+    current={path:"syntheses/household-topic-theo.md",content:params.body,updatedAt:String(mutations.length),fromLine:1,truncated:false};return {committed:true};
   }};
   const domain=new MemoryDomain({enabled:true},rpc,sources);
-  const input=(claimText:string,body=claimText)=>({operationId:"capture-fred-01",scope:"personal",title:"Fred",body,sourceIds:secondCandidate?[id,otherId]:[id],claims:[{text:claimText,sourceIds:secondCandidate?[id,otherId]:[id],certainty:"fact"}],expectedContentHash:null});
+  const input=(claimText:string,body=claimText)=>({operationId:"capture-theo-01",scope:"personal",title:"Theo",body,sourceIds:secondCandidate?[id,otherId]:[id],claims:[{text:claimText,sourceIds:secondCandidate?[id,otherId]:[id],certainty:"fact"}],expectedContentHash:null});
   return {domain,mutations,input};
 }
 
 test("confirmed unrelated text cannot support a model-invented fact",async()=>{
-  const f=fixture("Fred likes blue");
-  const saved=await f.domain.execute("household_memory_synthesize",f.input("Fred is 10"),context) as {state:string;contentHash:string};
+  const f=fixture("Theo likes blue");
+  const saved=await f.domain.execute("household_memory_synthesize",f.input("Theo is 10"),context) as {state:string;contentHash:string};
   assert.equal(saved.state,"committed");assert.match(saved.contentHash,/^[a-f0-9]{64}$/);
   assert.equal((f.mutations[0].claims as NativeJson[])[0].status,"candidate");assert.equal(f.mutations[0].status,"review");
   assert.match(f.mutations[0].body as string,/> Review needed:/);assert.match(f.mutations[0].body as string,/Candidate claims are not confirmed facts/);
 });
 
 test("a literal quote with normalized whitespace remains supported",async()=>{
-  const f=fixture("Fred\n likes   blue");
-  await f.domain.execute("household_memory_synthesize",f.input("Fred likes blue"),context);
+  const f=fixture("Theo\n likes   blue");
+  await f.domain.execute("household_memory_synthesize",f.input("Theo likes blue"),context);
   assert.equal((f.mutations[0].claims as NativeJson[])[0].status,"supported");assert.equal(f.mutations[0].status,"supported");
   assert.doesNotMatch(f.mutations[0].body as string,/Review needed:/);
 });
 
-for(const [sourceText,claimText] of [["Fred likes blue","Fred's favorite color is blue"],["Fred is 100","Fred is 10"],["Fred likes blueberry","Fred likes blue"]]){
+for(const [sourceText,claimText] of [["Theo likes blue","Theo's favorite color is blue"],["Theo is 100","Theo is 10"],["Theo likes blueberry","Theo likes blue"]]){
   test("paraphrases and partial values cannot be promoted: "+claimText,async()=>{
     const f=fixture(sourceText);await f.domain.execute("household_memory_synthesize",f.input(claimText),context);
     assert.equal((f.mutations[0].claims as NativeJson[])[0].status,"candidate");assert.equal(f.mutations[0].status,"review");
@@ -44,25 +44,25 @@ for(const [sourceText,claimText] of [["Fred likes blue","Fred's favorite color i
 }
 
 test("every bound source must remain confirmed even when one contains the quote",async()=>{
-  const f=fixture("Fred likes blue",true);await f.domain.execute("household_memory_synthesize",f.input("Fred likes blue"),context);
+  const f=fixture("Theo likes blue",true);await f.domain.execute("household_memory_synthesize",f.input("Theo likes blue"),context);
   assert.equal((f.mutations[0].claims as NativeJson[])[0].status,"candidate");assert.equal(f.mutations[0].status,"review");
 });
 
 test("review notices follow the current claims and updates retain the hash fence",async()=>{
-  const f=fixture("Fred likes blue");
-  let saved=await f.domain.execute("household_memory_synthesize",f.input("Fred is 10","Fred's preferences are discussed here."),context) as {contentHash:string};
+  const f=fixture("Theo likes blue");
+  let saved=await f.domain.execute("household_memory_synthesize",f.input("Theo is 10","Theo's preferences are discussed here."),context) as {contentHash:string};
   const reviewBody=f.mutations[0].body as string;
-  saved=await f.domain.execute("household_memory_synthesize",{...f.input("Fred is 10",reviewBody),operationId:"capture-fred-02",expectedContentHash:saved.contentHash},context) as {contentHash:string};
+  saved=await f.domain.execute("household_memory_synthesize",{...f.input("Theo is 10",reviewBody),operationId:"capture-theo-02",expectedContentHash:saved.contentHash},context) as {contentHash:string};
   assert.equal((f.mutations[1].body as string).split("<!-- household-memory-review:start -->").length,2);
-  await assert.rejects(()=>f.domain.execute("household_memory_synthesize",{...f.input("Fred likes blue",reviewBody),operationId:"capture-fred-03",expectedContentHash:"0".repeat(64)},context),{code:"memory_revision_conflict"});
+  await assert.rejects(()=>f.domain.execute("household_memory_synthesize",{...f.input("Theo likes blue",reviewBody),operationId:"capture-theo-03",expectedContentHash:"0".repeat(64)},context),{code:"memory_revision_conflict"});
   assert.equal(f.mutations.length,2);
-  await f.domain.execute("household_memory_synthesize",{...f.input("Fred likes blue",reviewBody),operationId:"capture-fred-04",expectedContentHash:saved.contentHash},context);
-  assert.equal(f.mutations[2].body,"Fred's preferences are discussed here.");assert.equal(f.mutations[2].status,"supported");
+  await f.domain.execute("household_memory_synthesize",{...f.input("Theo likes blue",reviewBody),operationId:"capture-theo-04",expectedContentHash:saved.contentHash},context);
+  assert.equal(f.mutations[2].body,"Theo's preferences are discussed here.");assert.equal(f.mutations[2].status,"supported");
 });
 
 test("review notice cannot push a managed page beyond the complete-read bound",async()=>{
-  const f=fixture("Fred likes blue");
-  await assert.rejects(()=>f.domain.execute("household_memory_synthesize",f.input("Fred is 10","x".repeat(20_000)),context),{code:"managed_topic_exceeds_read_bound"});
+  const f=fixture("Theo likes blue");
+  await assert.rejects(()=>f.domain.execute("household_memory_synthesize",f.input("Theo is 10","x".repeat(20_000)),context),{code:"managed_topic_exceeds_read_bound"});
   assert.equal(f.mutations.length,0);
 });
 

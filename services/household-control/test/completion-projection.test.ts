@@ -119,10 +119,10 @@ test("maintenance refreshes stale derived statuses but preserves explicit family
   const f=await fixture();try{
     f.database.domainConnection().prepare("UPDATE submissions SET status='cancelled' WHERE id=?").run("source-original");
     f.database.setProfileStatus("natasha","working","Responding");
-    f.database.setProfileStatus("fred","paused","Paused by operator");f.database.setProfileStatus("belle","offline","Offline by operator");
+    f.database.setProfileStatus("theo","paused","Paused by operator");f.database.setProfileStatus("belle","offline","Offline by operator");
     await f.store.reconcileRuns();
     assert.equal(f.store.getProfile("alex")!.status,"available");assert.equal(f.store.getProfile("natasha")!.status,"available");
-    assert.equal(f.store.getProfile("fred")!.status,"paused");assert.equal(f.store.getProfile("belle")!.status,"offline");
+    assert.equal(f.store.getProfile("theo")!.status,"paused");assert.equal(f.store.getProfile("belle")!.status,"offline");
   }finally{await f.store.close();}
 });
 

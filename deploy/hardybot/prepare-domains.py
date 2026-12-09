@@ -172,6 +172,10 @@ def main():
     for workspace in family_workspaces.values():
         if not Path(workspace).is_dir():
             fail("domain_prepare_family_workspace_unavailable")
+    memory_workspaces = dict(family_workspaces)
+    for member in ("theo", "belle"):
+        if member in entries:
+            memory_workspaces[member] = str(owned_path(mapping(entries[member])["workspace"], home))
     capture_script = repo / "skills" / "household-capture" / "scripts" / "capture.py"
     document_script = repo / "skills" / "local-documents" / "scripts" / "read_document.py"
     plugin_path = repo / "plugins" / "household-domains"
@@ -185,14 +189,14 @@ def main():
     for directory in managed_directories:
         owned_path(str(directory), home)
     disabled = {"enabled": False, "domains": [], "scopes": [], "contactEditing": False, "projectCodes": [], "canManageProjects": False, "canReviewReceipts": False, "allowedAttendees": [], "sharedDomains": []}
-    profiles = {name: copy.deepcopy(disabled) for name in ["natasha", "fred", "belle"]}
+    profiles = {name: copy.deepcopy(disabled) for name in ["natasha", "theo", "belle"]}
     profiles["alex"] = {"enabled": True, "domains": ["contacts", "documents", "lists", "memory", "calendar", "email", "schedule", "receipts", "diagnostics"],
         "scopes": ["personal", "household"], "contactEditing": True, "projectCodes": [], "canManageProjects": True, "canReviewReceipts": True,
         "allowedAttendees": [], "sharedDomains": ["contacts", "documents", "lists", "memory", "calendar", "schedule", "effects"]}
     domains = {"version": 1, "profiles": profiles,
         "capture": {"python": python, "script": str(capture_script), "workspaces": family_workspaces},
         "google": {"gogBinary": gog, "account": args.google_account, "client": args.google_client, "calendarId": args.calendar_id, "timezone": args.timezone},
-        "memory": {"workspaces": {**family_workspaces, "household-knowledge": str(knowledge)}, "sharedAgentId": "household-knowledge"},
+        "memory": {"workspaces": {**memory_workspaces, "household-knowledge": str(knowledge)}, "sharedAgentId": "household-knowledge"},
         "documents": {"python": document_python, "script": str(document_script), "cacheRoot": str(state / "document-cache")},
         "uplift": {"python": python, "moduleRoot": str(uplift_root), "database": str(state / "uplift" / "uplift.sqlite"), "vaultRoot": str(state / "uplift" / "originals")}}
     if domains_output.exists() and private_json(domains_output)[0] != domains:

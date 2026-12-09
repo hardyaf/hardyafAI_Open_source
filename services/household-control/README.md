@@ -68,7 +68,7 @@ Development requests use a mock device identity:
 Invoke-RestMethod http://127.0.0.1:4317/v1/me -Headers @{ 'x-device-id' = 'alex-phone' }
 ```
 
-Known test device IDs are `alex-phone`, `natasha-phone`, `fred-tablet`, and
+Known test device IDs are `alex-phone`, `natasha-phone`, `theo-tablet`, and
 `belle-phone`. To use these while running the SQLite service, set
 `ALLOW_MOCK_DEVICE_AUTH=true` outside production. The mock identity header is
 always disabled in production.

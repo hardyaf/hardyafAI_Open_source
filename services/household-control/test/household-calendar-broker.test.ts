@@ -21,7 +21,7 @@ const calendarGrant:ProfileDomainGrant={enabled:true,domains:["calendar"],shared
   contactEditing:false,projectCodes:[],canManageProjects:false,canReviewReceipts:false,allowedAttendees:[]};
 
 async function fixture(settings:{
-  actor?:"alex"|"natasha"|"fred"; audience?:"household"|"private"; mode?:"conversation"|"brain_dump"; disableBinding?:boolean;
+  actor?:"alex"|"natasha"|"theo"; audience?:"household"|"private"; mode?:"conversation"|"brain_dump"; disableBinding?:boolean;
   sharedAgendaConnections?:Record<string,string>;
   grant?:ProfileDomainGrant; family?:boolean;
 }={}){
@@ -160,7 +160,7 @@ test("signed Natasha Household requests use only the fixed authorized bot grant 
 
 test("signed family turns use the designated calendar in either audience, including child members without personal provider grants",async()=>{
   for(const audience of ["household","private"] as const){
-    const f=await fixture({actor:"fred",audience,family:true,grant:{...calendarGrant,enabled:false,domains:[],scopes:[],sharedDomains:[]}});
+    const f=await fixture({actor:"theo",audience,family:true,grant:{...calendarGrant,enabled:false,domains:[],scopes:[],sharedDomains:[]}});
     try {
       await f.connect("alex",bot,"household_calendar_manage","house");
       assert.equal((await f.send({action:"list_household_calendar"})).status,200);
@@ -174,7 +174,7 @@ test("signed family turns use the designated calendar in either audience, includ
 });
 
 test("shared broker rejects alternate source authority, no binding, ambiguous binding and a revoked device",async()=>{
-  for(const settings of [{audience:"private"},{mode:"brain_dump"},{actor:"fred"},{grant:{...calendarGrant,sharedDomains:[]}},
+  for(const settings of [{audience:"private"},{mode:"brain_dump"},{actor:"theo"},{grant:{...calendarGrant,sharedDomains:[]}},
     {disableBinding:true}] as const){
     const f=await fixture(settings);try{
       const value=await f.read("household_calendar_list",dates);

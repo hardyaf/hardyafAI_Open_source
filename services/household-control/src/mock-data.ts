@@ -26,10 +26,10 @@ export const profiles: FamilyProfile[] = [
     capabilities: [...commonCapabilities],
   },
   {
-    id: "fred",
-    displayName: "Child One",
-    initials: "C1",
-    agentId: "fred",
+    id: "theo",
+    displayName: "Theo",
+    initials: "TH",
+    agentId: "theo",
     role: "child",
     color: "#E48122",
     status: "queued",
@@ -52,7 +52,7 @@ export const profiles: FamilyProfile[] = [
 export const devices = new Map<string, string>([
   ["alex-phone", "alex"],
   ["natasha-phone", "natasha"],
-  ["fred-tablet", "fred"],
+  ["theo-tablet", "theo"],
   ["belle-phone", "belle"],
 ]);
 
@@ -105,10 +105,10 @@ export const conversations: Conversation[] = [
     updatedAt: "2026-10-04T18:15:00-04:00",
   },
   {
-    id: "conv-fred-homework",
-    ownerProfileId: "fred",
-    agentId: "fred",
-    sessionKey: "hardy-home:conv-fred-homework",
+    id: "conv-theo-homework",
+    ownerProfileId: "theo",
+    agentId: "theo",
+    sessionKey: "hardy-home:conv-theo-homework",
     title: "Math homework",
     presetId: "homework",
     audience: "private",
@@ -140,7 +140,7 @@ export const messages: ChatMessage[] = [
   },
   {
     id: "msg-4",
-    conversationId: "conv-fred-homework",
+    conversationId: "conv-theo-homework",
     role: "assistant",
     text: "Let's solve it together one step at a time. What part feels confusing?",
     createdAt: "2026-10-05T08:10:00-04:00",

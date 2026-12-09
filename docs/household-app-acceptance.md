@@ -71,7 +71,7 @@ Evidence recorded on 2026-10-05:
 - Each person has a distinct agent workspace, session store, and memory index.
 - Cross-profile transcript reads fail unless the conversation is explicitly
   household-shared.
-- Fred and Belle cannot select an adult agent, call an unlisted tool, open a
+- Theo and Belle cannot select an adult agent, call an unlisted tool, open a
   terminal, inspect configuration, or read adult workspace files.
 - Adult-private content is not available to Owner administration views.
 - Prompt presets are selected by ID and arbitrary system-prompt text is

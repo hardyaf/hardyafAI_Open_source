@@ -50,7 +50,7 @@ test("catalog binds grants, aliases and joint ownership to the exact destination
   assert.doesNotMatch(JSON.stringify(joint),/protected-fixture|item-secret|individual/);
   assert.throws(()=>catalog.resolve("natasha","bank",joint[0].connectionId,"individual",false));
   assert.throws(()=>catalog.resolve("natasha","bank",joint[0].connectionId,"joint",true));
-  assert.equal(catalog.list("fred","bank").length,0);
+  assert.equal(catalog.list("theo","bank").length,0);
  }finally{db.close();}
 });
 
@@ -68,8 +68,8 @@ test("list access follows the signed speaker across chats, legacy Markdown, raw 
  try{
   const added=await put("natasha","buy milk");
   const id=added.saved[0].id;
-  for(const speaker of ["alex","natasha","fred","belle"])assert.match(JSON.stringify(await call(speaker,"read",{})),/buy milk/);
-  await call("fred","complete",{id,operationId:"operation-0003"});
+  for(const speaker of ["alex","natasha","theo","belle"])assert.match(JSON.stringify(await call(speaker,"read",{})),/buy milk/);
+  await call("theo","complete",{id,operationId:"operation-0003"});
   await call("belle","restore",{id,operationId:"operation-0004"});
   await put("natasha","private note",{},"personal");
   assert.doesNotMatch(JSON.stringify(await call("alex","read",{scope:"personal"})),/private note/);

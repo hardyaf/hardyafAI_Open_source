@@ -65,7 +65,7 @@ test("signed self-scoped Fitbit status never leaks account, host path, health va
     assert.equal(JSON.stringify(body).includes("must-not-leak"),false);
     assert.equal(JSON.stringify(body).includes("/private/"),false);
     assert.equal("steps" in body.fitbit,false);
-    assert.equal((await f.request("GET","/v1/fitbit",undefined,"fred")).status,403);
+    assert.equal((await f.request("GET","/v1/fitbit",undefined,"theo")).status,403);
     assert.equal((await f.request("GET","/v1/fitbit",undefined,"alex")).status,403);
     assert.equal((await f.request("GET","/v1/fitbit?profileId=alex")).status,400);
     assert.equal(f.calls(),1);
@@ -81,7 +81,7 @@ test("Fitbit start receipts replay once, reject changed operations and do not ne
     assert.equal((await f.request("DELETE","/v1/fitbit/sync",body)).status,409);
     assert.equal((await f.request("POST","/v1/fitbit/sync",{...body,profileId:"alex"})).status,400);
     assert.equal((await f.request("POST","/v1/fitbit/sync",{operationId:"../../host"})).status,400);
-    assert.equal((await f.request("POST","/v1/fitbit/sync",{operationId:"fitbit-"+randomUUID()},"fred")).status,403);
+    assert.equal((await f.request("POST","/v1/fitbit/sync",{operationId:"fitbit-"+randomUUID()},"theo")).status,403);
     assert.equal((await f.request("DELETE","/v1/fitbit/sync",{operationId:"fitbit-"+randomUUID()})).status,202);
     assert.equal(f.calls(),3);
   }finally{await f.close();}

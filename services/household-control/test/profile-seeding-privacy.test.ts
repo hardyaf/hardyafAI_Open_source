@@ -18,7 +18,7 @@ test("new databases use neutral display labels without changing stable identity 
     assert.deepEqual(database.listProfiles().map(({id,displayName,initials,agentId,role})=>({id,displayName,initials,agentId,role})),[
       {id:"alex",displayName:"Owner",initials:"OW",agentId:"main",role:"admin"},
       {id:"natasha",displayName:"Adult",initials:"AD",agentId:"natasha",role:"adult"},
-      {id:"fred",displayName:"Child One",initials:"C1",agentId:"fred",role:"child"},
+      {id:"theo",displayName:"Theo",initials:"TH",agentId:"theo",role:"child"},
       {id:"belle",displayName:"Child Two",initials:"C2",agentId:"belle",role:"child"},
     ]);
   } finally {database.close();}
@@ -36,11 +36,11 @@ test("reopening preserves stored display names and initials for every existing p
 test("an operator-selected member role and browser layout survive enrollment and restart independently", t => {
   const filename = persistentFixture(t);
   let database = new HouseholdDatabase(filename);
-  database.domainConnection().prepare("UPDATE profiles SET assigned_role='adult', web_layout='simple' WHERE id='fred'").run();
+  database.domainConnection().prepare("UPDATE profiles SET assigned_role='adult', web_layout='simple' WHERE id='theo'").run();
   database.close();
   database = new HouseholdDatabase(filename);
   try {
-    const member = database.getProfile("fred")!;
+    const member = database.getProfile("theo")!;
     assert.equal(member.role, "adult");
     assert.equal(member.webLayout, "simple");
     assert.deepEqual(member.capabilities, database.getProfile("natasha")!.capabilities);
@@ -62,4 +62,32 @@ test("preserving display metadata keeps existing policy refresh and held status 
     assert.deepEqual(owner.capabilities,["chat","voiceInput","attachImages","viewHouseholdStatus","viewDiagnostics","manageAccess"]);
     assert.equal(owner.status,"offline");assert.equal(owner.statusDetail,"Fixture hold");
   } finally {database.close();}
+});
+
+test("renaming Theo keeps an outstanding invitation, enrolled device, ownership and historical native route", t => {
+  const filename = persistentFixture(t);
+  let db = new HouseholdDatabase(filename);
+  db.domainConnection().exec("UPDATE profiles SET id='previous-member', agent_id='previous-member', display_name='Theo', initials='TH', role='adult', assigned_role='adult', web_layout='simple' WHERE id='theo'");
+  const invite = db.createInvitation("previous-member");
+  const used = db.createInvitation("previous-member");
+  const key = "fixture-public-key";
+  const device = db.claimInvitation({code:used.code,displayName:"Browser",publicKeyDerBase64:key})!;
+  db.insertConversation({id:"old-chat",ownerProfileId:"previous-member",agentId:"previous-member",sessionKey:"hardy-home:old-chat",title:"Retained chat",presetId:null,audience:"private",updatedAt:new Date().toISOString()});
+  db.close();
+  db = new HouseholdDatabase(filename);
+  db.close();
+  db = new HouseholdDatabase(filename);
+  try {
+    assert.equal(db.getProfile("previous-member"), undefined);
+    const member = db.getProfile("theo")!;
+    assert.deepEqual([member.displayName, member.initials, member.role, member.webLayout], ["Theo","TH","adult","simple"]);
+    assert.equal(db.domainConnection().prepare("SELECT profile_id FROM devices WHERE id=?").get(device.deviceId)?.profile_id, "theo");
+    const claimed = db.claimInvitation({code:invite.code,displayName:"Second browser",publicKeyDerBase64:key})!;
+    assert.equal(db.domainConnection().prepare("SELECT profile_id FROM devices WHERE id=?").get(claimed.deviceId)?.profile_id, "theo");
+    const chat = db.listConversations("theo").find(chat => chat.id === "old-chat")!;
+    assert.equal(chat.ownerProfileId,"theo");
+    assert.equal(chat.agentId,"main");
+    assert.equal(db.retainedHistory(chat)?.agentId,"previous-member");
+    assert.deepEqual(db.domainConnection().prepare("PRAGMA foreign_key_check").all(),[]);
+  } finally { db.close(); }
 });

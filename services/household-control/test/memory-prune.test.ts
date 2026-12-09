@@ -71,8 +71,8 @@ for(const kind of ["forget","supersede"] as const)test(kind+" of one source pres
 
 test("native Related projection is mechanical while arbitrary prose and malformed markers remain opaque",()=>{
   const id="source-"+"a".repeat(64),source="Source: `"+id+"`";
-  const raw="---\n"+stringifyYaml({pageType:"synthesis",title:"Household topic Fred Fixture",sourceIds:[id],claims:[{id:"claim.fixture",text:"Fred likes blue.",status:"supported",evidence:[{sourceId:id}]}],questions:[],contradictions:[],status:"supported"})+
-    "---\n\n# Household topic Fred Fixture\n\n## Notes\n<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->\n\n## Summary\n"+start+"\n<!-- household-memory-entry:"+id+" -->\n\n### 2026-11-04 · Fred Fixture\n\n- Fred likes blue.\n\n"+source+"\n\n<!-- household-memory-entry-end:"+id+" -->\n"+end+"\n\n"+related;
+  const raw="---\n"+stringifyYaml({pageType:"synthesis",title:"Household topic Theo Fixture",sourceIds:[id],claims:[{id:"claim.fixture",text:"Theo likes blue.",status:"supported",evidence:[{sourceId:id}]}],questions:[],contradictions:[],status:"supported"})+
+    "---\n\n# Household topic Theo Fixture\n\n## Notes\n<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->\n\n## Summary\n"+start+"\n<!-- household-memory-entry:"+id+" -->\n\n### 2026-11-04 · Theo Fixture\n\n- Theo likes blue.\n\n"+source+"\n\n<!-- household-memory-entry-end:"+id+" -->\n"+end+"\n\n"+related;
   assert.deepEqual(pruneManagedEntry(raw,id),{action:"remove",rebuildRequired:false});
   assert.deepEqual(pruneManagedEntry(raw.replace(related,"## Related\n<!-- openclaw:wiki:related:start -->\n- No related pages yet.\n<!-- openclaw:wiki:related:end -->\n"),id),{action:"remove",rebuildRequired:false});
   for(const changed of [

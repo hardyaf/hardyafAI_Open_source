@@ -54,7 +54,7 @@ test("signed chat creation, attachment custody and private modes honor household
 
   const owner = device("alex");
   const adult = device("natasha");
-  const child = device("fred");
+  const child = device("theo");
   const fourth = device("belle");
   const existing = await store.createConversation(database.getProfile("alex")!, "Existing chat", null, "private");
   const routeName = "/v1/conversations";
@@ -79,7 +79,7 @@ test("signed chat creation, attachment custody and private modes honor household
     assert.ok(!database.getSubmission(mode + "-blocked"));
     assert.equal((await owner(privateMessages, { mode, text: "Synthetic private input", submissionId: mode + "-private" })).status, 202);
   }
-  for (const [id, speak] of [["alex", owner], ["natasha", adult], ["fred", child], ["belle", fourth]] as const) {
+  for (const [id, speak] of [["alex", owner], ["natasha", adult], ["theo", child], ["belle", fourth]] as const) {
     const submissionId = "family-speaker-" + id;
     assert.equal((await speak(sharedMessages, { text: "Hello from " + id, submissionId })).status, 202);
     const stored = database.submissions.get(submissionId)!;

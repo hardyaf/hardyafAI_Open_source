@@ -7,10 +7,50 @@ import { HouseholdDatabase } from "../src/database.ts";
 import { SqliteHouseholdStore } from "../src/sqlite-household-store.ts";
 import { MockHouseholdAgentAdapter } from "../src/mock-adapter.ts";
 import { familyRoute } from "../src/family-routing.ts";
-import { familyPersona } from "../src/domain-runtime/family-persona.ts";
+import { familyInstructions, familyPersona } from "../src/domain-runtime/family-persona.ts";
+import { MemoryDomain } from "../src/domains/memory/index.ts";
 import { registerNativeTaskBridge } from "../../../plugins/household-domains/native-task-hooks.mjs";
 import { familyLocalGrant } from "../src/domain-runtime/native-scope.ts";
 import type { Conversation } from "../src/domain.ts";
+
+test("the signed speaker selects a fresh canonical wiki page even when chat audience or speaker changes",async t=>{
+ const root=await mkdtemp(path.join(tmpdir(),"member-wiki-"));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const home=path.join(root,"system/opt/jarvis-data/family/members");
+ const vault=path.join(root,"wiki");
+ await mkdir(path.join(vault,"jarvis-notes"),{recursive:true});
+ for(const [id,page] of [["theo","theodore"],["alex","alex"]]){
+   await mkdir(path.join(home,id),{recursive:true});
+   await writeFile(path.join(home,id,"SOUL.md"),"[Member wiki](jarvis-notes/"+page+".md)");
+   await writeFile(path.join(vault,"jarvis-notes",page+".md"),"known-to-"+id);
+ }
+ for(const id of ["theo","alex","theo"]){
+   const notes=await familyInstructions(root,{id},vault);
+   assert.equal(notes.files.at(-1)?.body,"known-to-"+id);
+   assert.equal(notes.files.filter(f=>f.path.startsWith("household-knowledge/")).length,1);
+ }
+ await writeFile(path.join(vault,"jarvis-notes/theodore.md"),"updated");
+ assert.equal((await familyInstructions(root,{id:"theo"},vault)).files.at(-1)?.body,"updated");
+ await rm(path.join(vault,"jarvis-notes/theodore.md"));
+ assert.deepEqual((await familyInstructions(root,{id:"theo"},vault)).files.map(f=>f.path),["members/theo/SOUL.md"]);
+ await writeFile(path.join(home,"theo/SOUL.md"),"[Member wiki](../alex/USER.md)");
+ assert.equal((await familyInstructions(root,{id:"theo"},vault)).files.length,1);
+});
+
+test("family memory reads and edits the speaker's canonical personal store in both audiences",async t=>{
+ const root=await mkdtemp(path.join(tmpdir(),"personal-vault-"));t.after(()=>rm(root,{recursive:true,force:true}));
+ const domain=new MemoryDomain({enabled:true,sharedAgentId:"shared",timeZone:"UTC"},
+   {request:async()=>({})} as any,{} as any,undefined,undefined,undefined,{workspaces:{},vaults:{theo:root}});
+ for(const audience of ["private","household"] as const){
+   const ctx={profileId:"theo",agentId:"main",memberMemoryAgentId:"theo",sessionKey:"chat",conversationId:"chat",audience,
+     allowedScopes:["personal","household"] as Array<"personal"|"household">,authorizedAttendees:[],familyLocal:true,assertCurrent(){}};
+   const input={scope:"personal",store:"knowledge",path:"project.md"};
+   await domain.execute("household_memory_files_write",{...input,action:"write",content:audience,operationId:"edit-"+audience+"-123"},ctx);
+   const read=await domain.execute("household_memory_files_read",{...input,action:"read"},ctx) as {content:string};
+   assert.equal(read.content,audience);
+   if(audience==="household")await assert.rejects(domain.execute("household_memory_files_read",{...input,action:"read"},{...ctx,familyLocal:false}),{code:"scope_not_authorized"});
+ }
+});
 
 test("idle signed legacy chats resume on Main and keep both native histories and the old job origin",async t=>{
   const db=new HouseholdDatabase(":memory:");
@@ -42,7 +82,7 @@ test("member notes are selected per turn, with shared disclosure guidance and no
   const db=new HouseholdDatabase(":memory:");
   t.after(async()=>{db.close();await chmod(root,0o700);await rm(root,{recursive:true,force:true});});
   const family=path.join(root,"system","opt","jarvis-data","family");
-  for(const member of ["alex","natasha","fred","belle"]){
+  for(const member of ["alex","natasha","theo","belle"]){
     const dir=path.join(family,"members",member);
     await mkdir(dir,{recursive:true});
     await writeFile(path.join(dir,"SOUL.md"),"member voice "+member);
@@ -50,11 +90,11 @@ test("member notes are selected per turn, with shared disclosure guidance and no
   await writeFile(path.join(family,"SHARING.md"),"Keep the surprise birthday private");
   // The host mount grants traversal without permission to list its root.
   await chmod(root,0o100);
-  const notes=await Promise.all(["alex","natasha","fred","belle"].map(id=>familyPersona(root,db.getProfile(id)!)));
+  const notes=await Promise.all(["alex","natasha","theo","belle"].map(id=>familyPersona(root,db.getProfile(id)!)));
   notes.forEach((text,i)=>{
-    const id = ["alex","natasha","fred","belle"][i];
+    const id = ["alex","natasha","theo","belle"][i];
     assert.equal(text, [JSON.stringify({speakerId:id}), "Keep the surprise birthday private", "member voice " + id].join("\n\n"));
-    assert.deepEqual([...text.matchAll(/member voice (\w+)/g)].map(m=>m[1]),[["alex","natasha","fred","belle"][i]]);
+    assert.deepEqual([...text.matchAll(/member voice (\w+)/g)].map(m=>m[1]),[["alex","natasha","theo","belle"][i]]);
   });
   await symlink(path.join(family,"SHARING.md"),path.join(family,"members","alex","USER.md"));
   await assert.rejects(familyPersona(root,db.getProfile("alex")!),{code:"ELOOP"});

@@ -102,7 +102,8 @@ export class MemoryDomain {
     const common=record(args);
     const personalList=context.requesterStores && common.scope==="personal" && context.allowedScopes.includes("personal") &&
       dataFileTools.some(tool=>tool.name===name) && ["lists","notes"].includes(String(common.store));
-    const selected=personalList ? "personal" : scope(common.scope,context);
+    const familyPersonal = context.familyLocal && common.scope==="personal" && context.allowedScopes.includes("personal");
+    const selected=familyPersonal || personalList ? "personal" : scope(common.scope,context);
     // Scope grants permit access, not publication of this private source. No
     // cross-audience memory publication grant exists in the current contract.
     const contentWrite=memoryTools.some(tool=>tool.name===name&&tool.effect==="write")&&
@@ -114,7 +115,7 @@ export class MemoryDomain {
       if (!dataFileTools.some(tool=>tool.name===name) || selected!=="personal" || !context.familyLocal || typeof common.memberId!=="string" ||
           !context.familyMemberSpaces || !Object.hasOwn(context.familyMemberSpaces,common.memberId))
         throw new NativeDomainError("member_store_not_authorized",403);
-      if (["lists","notes"].includes(String(common.store)) && common.memberId!==context.profileId)
+      if (common.store==="lists" && common.memberId!==context.profileId)
         throw new NativeDomainError("member_store_not_authorized",403);
       agentId=context.familyMemberSpaces[common.memberId];
       context={...context,memberMemoryAgentId:agentId};

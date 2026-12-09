@@ -38,20 +38,33 @@ async function readGuidance(filename: string): Promise<string> {
   } finally { await parent.close(); }
 }
 
-export async function familyInstructions(dataRoot: string | undefined, { id: speakerId }: { id: string }) {
+export async function familyInstructions(dataRoot: string | undefined, { id: speakerId }: { id: string }, householdVault?: string) {
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(speakerId)) throw new Error("family_member_invalid");
   const files: { path: string; body: string }[] = [];
   if (dataRoot) {
     const home = path.join(dataRoot, "system", "opt", "jarvis-data", "family");
+    const soul = "members/" + speakerId + "/SOUL.md";
     for (const file of ["CORE.md", "SHARING.md", "members/" + speakerId + "/SOUL.md", "members/" + speakerId + "/USER.md"]) {
       const note = await readGuidance(path.join(home, file));
       if (note) files.push({path:file,body:note});
+    }
+    const memberNote = files.find(file => file.path === soul)?.body;
+    const link = memberNote?.match(/^\[Member wiki\]\(([^)\r\n]+)\)\s*$/m)?.[1];
+    if (householdVault && link && link.endsWith(".md") && link.split("/").every(part => /^[\p{L}\p{N}_-][\p{L}\p{N}._ -]*$/u.test(part))) {
+      try {
+        const body = await readGuidance(path.join(householdVault, link));
+        if (body) files.push({path:"household-knowledge/" + link,body});
+      } catch (error) {
+        // A large or unavailable optional page can still be requested with the paginated memory tool.
+        if (!(error instanceof Error) || !(["family_guidance_invalid","family_guidance_changed"].includes(error.message)
+          || ["EACCES","ELOOP","ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))) throw error;
+      }
     }
   }
   return {files, instructions:[JSON.stringify({speakerId}), ...files.map(file => file.body)].join("\n\n")};
 }
 
 // The installed-state verifier reads the same assembled text as the provider hook.
-export async function familyPersona(dataRoot: string | undefined, actor: { id: string }) {
-  return (await familyInstructions(dataRoot,actor)).instructions;
+export async function familyPersona(dataRoot: string | undefined, actor: { id: string }, householdVault?: string) {
+  return (await familyInstructions(dataRoot,actor,householdVault)).instructions;
 }

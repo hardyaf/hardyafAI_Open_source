@@ -51,7 +51,7 @@ def main():
     library=Path(workshop["skillsRoot"])
     args=[SOURCE/"deploy/hardybot/prepare-family-personas.py",family,"--skill-library",library,
           "--skill-source","installed="+cfg["execution"]["skillsRoot"]]
-    for member,agent in [("alex","main"),("natasha","natasha"),("fred","fred"),("belle","belle")]:
+    for member,agent in [("alex","main"),("natasha","natasha"),("theo","theo"),("belle","belle")]:
         workspace=Path(native["agents"]["entries"][agent]["workspace"])
         args+=["--member",member+"="+str(workspace) if workspace.is_dir() else member]
         if workspace.joinpath("skills").is_dir() and workspace/"skills"!=library:

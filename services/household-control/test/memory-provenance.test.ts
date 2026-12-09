@@ -8,7 +8,7 @@ import {WorkspaceMemorySources} from "../src/domains/memory/source-files.ts";
 import type {NativeDomainContext,NativeRpcPort} from "../src/domains/native-contracts.ts";
 
 function context():NativeDomainContext{return {profileId:"adult",agentId:"main",sessionKey:"session",conversationId:"conversation",audience:"private",allowedScopes:["personal"],authorizedAttendees:[],
-  confirmedSourceIds:["user:actual-submission"],confirmedSourceText:{"user:actual-submission":"Please remember: Sam's position this season is goalkeeper. Fred is 100."},assertCurrent(){}};}
+  confirmedSourceIds:["user:actual-submission"],confirmedSourceText:{"user:actual-submission":"Please remember: Sam's position this season is goalkeeper. Theo is 100."},assertCurrent(){}};}
 async function fixture(){
   const directory=await mkdtemp(path.join(tmpdir(),"memory-provenance-")),workspace=path.join(directory,"workspace");await mkdir(workspace);
   const sources=new WorkspaceMemorySources({main:workspace}),rpc:NativeRpcPort={async request(){return {ready:true};}};
@@ -35,7 +35,7 @@ test("a wrong model reference cannot override current authenticated quote attrib
 
 test("automatic attribution does not confirm paraphrases, invented values or number prefixes",async()=>{
   const f=await fixture();try{
-    for(const [index,body] of ["Sam plays goalkeeper","Sam plays forward","Fred is 10"].entries()){
+    for(const [index,body] of ["Sam plays goalkeeper","Sam plays forward","Theo is 10"].entries()){
       const result=await f.domain.execute("household_memory_source_save",{operationId:"capture-candidate-"+index,scope:"personal",title:"Candidate",text:body,certainty:"fact"},context()) as any;
       assert.equal(result.source.certainty,"candidate");
     }

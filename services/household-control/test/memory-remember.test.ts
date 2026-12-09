@@ -146,9 +146,9 @@ async function treeSnapshot(root:string):Promise<unknown[]> {
 
 test("private capture stays personal and shared capture uses only the neutral household corpus",async()=>{
   const f=await fixture();try{
-    const privateQuote="Fred Fixture likes blue.",sharedQuote="AYSO games begin Saturday.";
+    const privateQuote="Theo Fixture likes blue.",sharedQuote="AYSO games begin Saturday.";
     const privateContext={...context(privateQuote,"user:private"),allowedScopes:["personal","household"] as const};
-    const privateResult=await f.domain.execute("household_memory_remember",{operationId:"remember-private-fred",scope:"personal",topic:"Fred",sourceQuote:privateQuote,claims:[{text:privateQuote,certainty:"fact"}]},privateContext) as any;
+    const privateResult=await f.domain.execute("household_memory_remember",{operationId:"remember-private-theo",scope:"personal",topic:"Theo",sourceQuote:privateQuote,claims:[{text:privateQuote,certainty:"fact"}]},privateContext) as any;
     const sharedContext={...context(sharedQuote,"user:shared"),audience:"household" as const,allowedScopes:["personal","household"] as const};
     const sharedResult=await f.domain.execute("household_memory_remember",{operationId:"remember-shared-ayso",scope:"household",topic:"AYSO",sourceQuote:sharedQuote,claims:[{text:sharedQuote,certainty:"fact"}]},sharedContext) as any;
     assert.equal(privateResult.supportedClaimCount,1);assert.equal(sharedResult.supportedClaimCount,1);
@@ -157,7 +157,7 @@ test("private capture stays personal and shared capture uses only the neutral ho
     assert.ok(f.mutations.slice(0,2).every(value=>value.agentId==="main"));
     assert.ok(f.mutations.slice(2).every(value=>value.agentId==="household-knowledge"));
     assert.equal((await treeSnapshot(f.sharedWorkspace)).some(value=>JSON.stringify(value).includes(privateResult.sourceId)),false);
-    assert.doesNotMatch(await readFile(path.join(f.sharedVault,sharedResult.topic.lookup),"utf8"),/Fred Fixture/);
+    assert.doesNotMatch(await readFile(path.join(f.sharedVault,sharedResult.topic.lookup),"utf8"),/Theo Fixture/);
     assert.doesNotMatch(await readFile(path.join(f.vault,privateResult.topic.lookup),"utf8"),/AYSO games/);
   }finally{await rm(f.directory,{recursive:true,force:true});}
 });
@@ -167,14 +167,14 @@ test("every private-to-household content write is refused before source, topic, 
     const sharedContext={...context(),audience:"household" as const,allowedScopes:["personal","household"] as const};
     const seeded=await f.domain.execute("household_memory_remember",{...f.input,scope:"household"},sharedContext) as any;
     const source=await f.sources.read("household-knowledge","household",seeded.sourceId,sharedContext);
-    const privateContext={...context("Fred Fixture likes blue.","user:private-later"),allowedScopes:["personal","household"] as const};
+    const privateContext={...context("Theo Fixture likes blue.","user:private-later"),allowedScopes:["personal","household"] as const};
     const page=await f.domain.execute("household_memory_get",{scope:"household",lookup:seeded.topic.lookup},privateContext) as any;
-    const quote="Fred Fixture likes blue.",base={scope:"household",operationId:"private-publication-01"};
+    const quote="Theo Fixture likes blue.",base={scope:"household",operationId:"private-publication-01"};
     const cases=[
-      {name:"household_memory_remember",args:{...base,topic:"Fred",sourceQuote:quote,claims:[{text:quote,certainty:"fact"}]}},
-      {name:"household_memory_source_save",args:{...base,title:"Fred",text:quote,certainty:"fact"}},
-      {name:"household_memory_source_supersede",args:{...base,sourceId:source.id,expectedFingerprint:source.fingerprint,title:"Fred",text:quote,certainty:"fact"}},
-      {name:"household_memory_synthesize",args:{...base,title:"Fred",body:quote,sourceIds:[source.id],claims:[{text:quote,sourceIds:[source.id],certainty:"fact"}],expectedContentHash:null}},
+      {name:"household_memory_remember",args:{...base,topic:"Theo",sourceQuote:quote,claims:[{text:quote,certainty:"fact"}]}},
+      {name:"household_memory_source_save",args:{...base,title:"Theo",text:quote,certainty:"fact"}},
+      {name:"household_memory_source_supersede",args:{...base,sourceId:source.id,expectedFingerprint:source.fingerprint,title:"Theo",text:quote,certainty:"fact"}},
+      {name:"household_memory_synthesize",args:{...base,title:"Theo",body:quote,sourceIds:[source.id],claims:[{text:quote,sourceIds:[source.id],certainty:"fact"}],expectedContentHash:null}},
       {name:"household_memory_annotate",args:{...base,lookup:seeded.topic.lookup,expectedContentHash:page.contentHash,questions:[quote]}},
     ];
     const before=await treeSnapshot(f.directory),calls=f.rpcCalls.length,mutations=f.mutations.length;

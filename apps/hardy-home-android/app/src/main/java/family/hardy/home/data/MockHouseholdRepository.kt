@@ -23,7 +23,7 @@ class MockHouseholdRepository : HouseholdRepository {
     private val people = listOf(
         PersonSummary("alex", "Owner", "AH", 0xFF3559E0, PersonStatus.Working, "Planning the week"),
         PersonSummary("natasha", "Adult", "NH", 0xFF9C4DCC, PersonStatus.Working, "Checking the calendar"),
-        PersonSummary("fred", "Fred", "FH", 0xFFE48122, PersonStatus.Queued, "Next in line"),
+        PersonSummary("theo", "Theo", "TH", 0xFFE48122, PersonStatus.Queued, "Next in line"),
         PersonSummary("belle", "Belle", "BH", 0xFF16866A, PersonStatus.Available, "Ready"),
     )
 

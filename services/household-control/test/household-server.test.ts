@@ -43,7 +43,7 @@ test("unknown devices fail closed", async () => {
 });
 
 test("a child cannot read diagnostics", async () => {
-  const childResponse = await request("/v1/admin/diagnostics", "fred-tablet");
+  const childResponse = await request("/v1/admin/diagnostics", "theo-tablet");
   assert.equal(childResponse.status, 403);
   const childBody = await childResponse.json();
   assert.equal(childBody.requiredCapability, "viewDiagnostics");
@@ -53,42 +53,42 @@ test("a child cannot read diagnostics", async () => {
 });
 
 test("conversation creation binds the signed member to the family agent", async () => {
-  const forged = await request("/v1/conversations", "fred-tablet", {
+  const forged = await request("/v1/conversations", "theo-tablet", {
     method: "POST",
     body: JSON.stringify({title: "Science question", presetId: "homework", agentId: "alex", ownerProfileId: "alex"}),
   });
   assert.equal(forged.status, 400);
-  const response = await request("/v1/conversations", "fred-tablet", {
+  const response = await request("/v1/conversations", "theo-tablet", {
     method: "POST",
     body: JSON.stringify({title: "Science question", presetId: "homework", audience: "private"}),
   });
   assert.equal(response.status, 201);
   const body = await response.json();
   assert.equal(body.conversation.agentId, "main");
-  assert.equal(body.conversation.ownerProfileId, "fred");
+  assert.equal(body.conversation.ownerProfileId, "theo");
 });
 
 test("a third profile is queued while both slots are active", async () => {
-  const path = "/v1/conversations/conv-fred-homework/messages";
-  const forged = await request(path, "fred-tablet", {
+  const path = "/v1/conversations/conv-theo-homework/messages";
+  const forged = await request(path, "theo-tablet", {
     method: "POST",
-    body: JSON.stringify({text: "Can you help me understand fractions?", submissionId: "submit-fred-0001", agentId: "alex"}),
+    body: JSON.stringify({text: "Can you help me understand fractions?", submissionId: "submit-theo-0001", agentId: "alex"}),
   });
   assert.equal(forged.status, 400);
-  const response = await request(path, "fred-tablet", {
+  const response = await request(path, "theo-tablet", {
     method: "POST",
-    body: JSON.stringify({text: "Can you help me understand fractions?", submissionId: "submit-fred-0001", mode: "conversation"}),
+    body: JSON.stringify({text: "Can you help me understand fractions?", submissionId: "submit-theo-0001", mode: "conversation"}),
   });
   assert.equal(response.status, 202);
   const body = await response.json();
-  assert.equal(body.receipt.profileId, "fred");
-  assert.equal(body.receipt.agentId, "fred");
+  assert.equal(body.receipt.profileId, "theo");
+  assert.equal(body.receipt.agentId, "theo");
   assert.equal(body.receipt.status, "queued");
   assert.equal(body.receipt.queuePosition, 2);
 });
 
 test("private conversations do not cross profiles", async () => {
-  const response = await request("/v1/conversations/conv-alex-week/messages", "fred-tablet");
+  const response = await request("/v1/conversations/conv-alex-week/messages", "theo-tablet");
   assert.equal(response.status, 404);
 });
 
@@ -101,14 +101,14 @@ test("conversation titles and tags are owner-only, validated, and returned in th
   const path = "/v1/conversations/" + conversation.id + "/metadata";
   const save = (device: string, title: string, tags: string[], extra = {}) =>
     request(path, device, { method: "PUT", body: JSON.stringify({ title, tags, ...extra }) });
-  assert.equal((await save("fred-tablet", "Other title", [])).status, 404);
+  assert.equal((await save("theo-tablet", "Other title", [])).status, 404);
   assert.equal((await save("alex-phone", " ", [])).status, 400);
   assert.equal((await save("alex-phone", "Home repairs", ["x".repeat(33)])).status, 400);
   assert.equal((await save("alex-phone", "Home repairs", [], { audience: "private" })).status, 400);
   const updated = await save("alex-phone", " Home repairs ", [" Projects ", "projects", "2026"]);
   assert.equal(updated.status, 200);
   assert.deepEqual((await updated.json()).conversation, { ...conversation, title: "Home repairs", tags: ["Projects", "2026"] });
-  const listed = await request("/v1/conversations", "fred-tablet");
+  const listed = await request("/v1/conversations", "theo-tablet");
   assert.deepEqual((await listed.json()).conversations.find((row: { id: string }) => row.id === conversation.id).tags, ["Projects", "2026"]);
   assert.deepEqual((await (await save("alex-phone", "Home repairs", [])).json()).conversation.tags, []);
 });

@@ -71,7 +71,7 @@ test("receipt routing survives reopen, preserves scope, and files only once", as
   const photo = Buffer.from([255, 216, 255, 10]);
   const receipt = randomUUID();
   try {
-    assert.equal((await request("PUT", receipt, photo, "fred")).status, 403);
+    assert.equal((await request("PUT", receipt, photo, "theo")).status, 403);
     assert.equal((await request("PUT", receipt, photo)).status, 201);
     assert.equal((await request("GET", receipt, undefined, "natasha")).status, 404);
     assert.equal((await request("PUT", receipt, photo)).status, 200);

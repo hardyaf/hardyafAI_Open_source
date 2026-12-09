@@ -3,7 +3,7 @@ import {registerNativeDiagnosticHooks} from "./native-diagnostic-hooks.mjs";
 import { HOUSEHOLD_VERSION } from "../../services/household-control/src/version.ts";
 import {registerNativeTaskBridge} from './native-task-hooks.mjs';
 
-const managedAgents=new Set(['main','natasha','fred','belle','household-analysis','household-diagnostics']);
+const managedAgents=new Set(['main','natasha','theo','belle','household-analysis','household-diagnostics']);
 const contextCodes=new Set(['household_runtime_unavailable','domain_runtime_stopping','trusted_native_context_required','native_conversation_not_authorized',
   'native_run_authority_changed','admitted_household_request_required','domain_profile_not_authorized','verified_native_human_source_required',
   'native_principal_mismatch','native_child_not_authorized','native_session_not_authorized','household_request_context_changed','source_goal_not_active',

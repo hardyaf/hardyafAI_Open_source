@@ -46,7 +46,7 @@ Household control service
     |
     | loopback/private Gateway client
     v
-OpenClaw Gateway ----> isolated Owner/Adult/Fred/Belle agents
+OpenClaw Gateway ----> isolated Owner/Adult/Theo/Belle agents
     |
     v
 local Ollama model
@@ -85,7 +85,7 @@ be inherited by child agents.
 
 Fields:
 
-- Stable ID (`alex`, `natasha`, `fred`, `belle`)
+- Stable ID (`alex`, `natasha`, `theo`, `belle`)
 - Display name, avatar/color, role
 - Fixed OpenClaw agent ID
 - Capability set
