@@ -145,7 +145,13 @@ export function createNativeCredentialConsumer(options: {
             const result = await options.plaid.invoke(destination.ownerProfileId,{...args,connectionId:destination.sourceId,accountId:destination.target},recheck,cancellation.signal);
             recheck(); sendJson(response,200,{source:"connected_plaid",untrusted:true,result}); return;
           }
-          // Bank enrollment retains its separate, signed administrator flow below.
+          // Chat can prepare a label. Only a signed personal device receives the Link URL.
+          if (!scope.principal.originDeviceId || scope.packet?.origin?.kind === "scheduled")
+            throw new ConnectionsError("signed_bank_enrollment_required",403);
+          if (!options.plaid) throw new ConnectionsError("plaid_not_configured",503);
+          const result = await options.plaid.invoke(actor,args,current,cancellation.signal);
+          current();
+          sendJson(response,200,{source:"connected_plaid",untrusted:true,result}); return;
         } else {
           if(input.action==="gog_read"||input.action==="gog_write"){
             const service=input.service;

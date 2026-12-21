@@ -37,6 +37,7 @@ fun HouseholdExperience(
     onEnroll: () -> Unit,
     dictation: DictationState = DictationState(),
     onDiscardDictation: () -> Unit = {},
+    onConnections: () -> Unit = {},
 ) {
     var detailsOpen by rememberSaveable(state.selectedConversationId) { mutableStateOf(false) }
     val deleteScope = rememberCoroutineScope()
@@ -138,6 +139,9 @@ fun HouseholdExperience(
             }
             if(state.planes==null)ConversationOrganizer(state, repository, edit = { editingConversationId = it }, close = { repository.setDrawerOpen(false) })
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            if (HouseholdCapability.Chat in state.capabilities) {
+                TextButton(onClick = { repository.setDrawerOpen(false); onConnections() }) { Text("Connections") }
+            }
             TextButton(onClick = { repository.setDrawerOpen(false); repository.refresh() }) { Text("Refresh") }
             TextButton(onClick = { repository.setDrawerOpen(false); confirm = "disconnect" }) { Text("Disconnect phone") }
         }

@@ -36,6 +36,7 @@ import family.hardy.home.data.ConnectionsState
 internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections) {
     val context = LocalContext.current
     var editor by remember { mutableStateOf<String?>(null) }
+    var editingGoogle by remember { mutableStateOf<AccountConnection?>(null) }
     var disconnect by remember { mutableStateOf<AccountConnection?>(null) }
     var disconnectBank by remember { mutableStateOf<BankConnection?>(null) }
     var browserError by remember { mutableStateOf(false) }
@@ -65,9 +66,11 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                             Text(connection.label, style = MaterialTheme.typography.titleMedium)
                             Text(connectionStatus(connection.status), style = MaterialTheme.typography.bodySmall)
                             if (connection.kind == "google") {
-                                Text((if (connection.service == "gmail") "Gmail" else "Calendar") + " · " + (if (connection.access == "write") "Read and write" else "Read only"), style = MaterialTheme.typography.bodySmall)
-                                if (connection.account.isNotBlank() && connection.status == "connected") TextButton(onClick = { connections.changeAccess(connection) }, enabled = state.ready && !state.busy) {
-                                    Text(if (connection.access == "write") "Use read only" else "Enable write access")
+                                Text(connection.account, style = MaterialTheme.typography.bodySmall)
+                                if (connection.account.isNotBlank() && connection.status != "disconnected") {
+                                    TextButton(onClick = { editingGoogle = connection; editor = "google" }, enabled = state.ready && !state.busy) {
+                                        Text("Edit Google permissions")
+                                    }
                                 }
                             }
                             TextButton(onClick = { disconnect = connection }, enabled = state.ready && !state.busy) { Text("Disconnect") }
@@ -90,19 +93,19 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                 HorizontalDivider()
                 Text(if (state.vaultConfigured) "Bitwarden connected" else "Connect Bitwarden before adding account credentials.")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { editor = if (editor == "bitwarden") null else "bitwarden" }, enabled = state.ready && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Set up Bitwarden") }
+                    if (state.canConfigureProviders) OutlinedButton(onClick = { editor = if (editor == "bitwarden") null else "bitwarden" }, enabled = state.ready && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Set up Bitwarden") }
                     OutlinedButton(onClick = { editor = if (editor == "password") null else "password" }, enabled = state.ready && state.vaultConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Add a username and password") }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { editor = if (editor == "googleSetup") null else "googleSetup" }, enabled = state.ready && state.vaultConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Set up Google authorization") }
-                    OutlinedButton(onClick = { editor = if (editor == "google") null else "google" }, enabled = state.ready && state.vaultConfigured && state.googleConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Connect a Google account") }
+                    if (state.canConfigureProviders) OutlinedButton(onClick = { editor = if (editor == "googleSetup") null else "googleSetup" }, enabled = state.ready && state.vaultConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Set up Google authorization") }
+                    OutlinedButton(onClick = { editor = if (editor == "google" && editingGoogle == null) null else "google"; editingGoogle = null }, enabled = state.ready && state.vaultConfigured && state.googleConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Connect a Google account") }
                 }
                 if (state.plaidAvailable) {
                     state.pendingBank?.let { Text("Ready to connect " + it, style = MaterialTheme.typography.bodySmall) }
-                    OutlinedButton(onClick = { editor = if (editor == "plaid") null else "plaid" },
+                    if (state.canConfigureProviders) OutlinedButton(onClick = { editor = if (editor == "plaid") null else "plaid" },
                         enabled = state.ready && state.vaultConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Plaid setup") }
                     OutlinedButton(onClick = { editor = null; connections.startBank() },
-                        enabled = state.ready && state.plaidConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Connect bank") }
+                        enabled = state.ready && state.plaidConfigured && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Connect bank or credit card with Plaid") }
                 }
                 key(editor, state.formRevision, state.ready) {
                     if (state.ready && !state.busy) when (editor) {
@@ -118,9 +121,12 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                             editor = null
                             connections.saveGoogle(clientId, clientSecret, redirect)
                         }
-                        "google" -> GoogleConnectionForm { label, email, preset ->
-                            editor = null
-                            connections.startGoogle(label, email, preset)
+                        "google" -> key(editingGoogle?.id) {
+                            GoogleConnectionForm(editingGoogle) { label, email, gmail, calendar ->
+                                connections.startGoogle(label, email, gmail, calendar, editingGoogle?.id)
+                                editor = null
+                                editingGoogle = null
+                            }
                         }
                         "plaid" -> PlaidSetupForm { clientId, secret ->
                             editor = null
@@ -248,18 +254,33 @@ private fun GoogleSetupForm(defaultRedirect: String, save: (String, String, Stri
 }
 
 @Composable
-private fun GoogleConnectionForm(save: (String, String, String) -> Unit) {
-    var label by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var preset by remember { mutableStateOf("gmail_read") }
-    Text("Connect a Google account", style = MaterialTheme.typography.titleMedium)
+private fun GoogleConnectionForm(existing: AccountConnection?, save: (String, String, String, String) -> Unit) {
+    var label by remember { mutableStateOf(existing?.label.orEmpty()) }
+    var email by remember { mutableStateOf(existing?.account.orEmpty()) }
+    var gmail by remember { mutableStateOf(existing?.gmail ?: "off") }
+    var calendar by remember { mutableStateOf(existing?.calendar ?: "off") }
+    Text(if (existing == null) "Connect a Google account" else "Edit Google account", style = MaterialTheme.typography.titleMedium)
     ConnectionField("Connection label", label, { label = it }, maximum = 120)
-    ConnectionField("Google account email", email, { email = it }, maximum = 320)
-    listOf("gmail_read" to "Gmail — read only", "gmail_manage" to "Gmail — read and write", "calendar_read" to "Calendar — read only", "calendar_manage" to "Calendar — read and write").forEach { (value, caption) ->
-        Row { RadioButton(selected = preset == value, onClick = { preset = value }); TextButton(onClick = { preset = value }) { Text(caption) } }
+    if (existing == null) ConnectionField("Google account email", email, { email = it }, maximum = 320)
+    else Text(email)
+    GooglePermission("Gmail", gmail) { gmail = it }
+    GooglePermission("Calendar", calendar) { calendar = it }
+    Text("Google shows the requested permissions before you approve access. You can remove existing permissions in your Google account.", style = MaterialTheme.typography.bodySmall)
+    Button(onClick = { save(label, email, gmail, calendar) },
+        enabled = label.isNotBlank() && email.contains('@') && (gmail != "off" || calendar != "off")) {
+        Text(if (existing != null) "Save changes" else "Start Google authorization")
     }
-    Text("Google shows the requested permissions before you approve access.", style = MaterialTheme.typography.bodySmall)
-    Button(onClick = { save(label, email, preset); label = ""; email = "" }, enabled = label.isNotBlank() && email.contains('@')) { Text("Start Google authorization") }
+}
+
+@Composable
+private fun GooglePermission(service: String, level: String, select: (String) -> Unit) {
+    Text(service, style = MaterialTheme.typography.titleSmall)
+    listOf("off" to "Off", "read" to "Read only", "write" to "Read and write").forEach { (value, caption) ->
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            RadioButton(selected = value == level, onClick = { select(value) })
+            TextButton(onClick = { select(value) }) { Text(caption) }
+        }
+    }
 }
 
 @Composable

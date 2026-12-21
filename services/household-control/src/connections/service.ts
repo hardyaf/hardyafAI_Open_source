@@ -33,7 +33,9 @@ const authorityFingerprint=(record:ConnectionRecord)=>createHash('sha256').updat
 export class ConnectionsService {
   #store: ConnectionsStore; #vault: ConnectionVault; #google: GoogleProvider; #securityReady: () => boolean;
   #now: () => number; #flows = new Map<string, Flow>(); #busy = new Map<string,Promise<void>>();
-  constructor(options: { store: ConnectionsStore; vault: ConnectionVault; google: GoogleProvider; securityReady: () => boolean; now?: () => number }) {
+  readonly #providerOwner?: string;
+  constructor(options: { providerOwner?: string; store: ConnectionsStore; vault: ConnectionVault; google: GoogleProvider; securityReady: () => boolean; now?: () => number }) {
+    this.#providerOwner = options.providerOwner;
     this.#store = options.store; this.#vault = options.vault; this.#google = options.google;
     this.#securityReady = options.securityReady; this.#now = options.now ?? Date.now;
   }
@@ -60,8 +62,12 @@ export class ConnectionsService {
       }
     });
   }
+  #clients(owner: string) {
+    const sources = this.#providerOwner && this.#providerOwner !== owner ? [this.#providerOwner, owner] : [owner];
+    return sources.flatMap(id => this.#store.list(id).filter(item => item.kind === "google_client"));
+  }
   async snapshot(owner: string) {
-    const client = this.#store.list(owner).filter(item => item.kind === "google_client" && item.status === "connected").at(-1);
+    const client = this.#clients(owner).filter(item => item.status === "connected").at(-1);
     return {
       security: { ready: this.#securityReady(), ...(!this.#securityReady() ? { reason: "credential_isolation_unavailable" } : {}) },
       vault: { configured: this.#securityReady() && await this.#vault.configured() },
@@ -232,7 +238,7 @@ export class ConnectionsService {
         if (existing.state === "failed") throw new ConnectionsError("google_authorization_restart_required", 409);
         return { flowId: existing.id, authorizationUrl: existing.authorizationUrl, expiresAt: new Date(existing.expiresAt).toISOString() };
       }
-      const client = this.#store.list(owner).filter(item => item.kind === "google_client" && item.status === "connected").at(-1);
+      const client = this.#clients(owner).filter(item => item.status === "connected").at(-1);
       if (!client) throw new ConnectionsError("google_client_not_configured", 409);
       current(); const credentials = object(JSON.parse(await this.#vault.read(client.secretId))); current();
       let targetCredentialDigest:string|undefined;
@@ -488,7 +494,7 @@ export class ConnectionsService {
     if (grant.email !== record.account || grant.accountId !== record.accountId || grant.type !== "google_oauth_v1")
       throw new ConnectionsError("connection_identity_mismatch", 403);
     const clientSecretId = string(grant.clientSecretId);
-    if (!this.#store.list(record.ownerProfileId).some(row => row.kind === "google_client" && row.secretId === clientSecretId))
+    if (!this.#clients(record.ownerProfileId).some(row => row.secretId === clientSecretId))
       throw new ConnectionsError("google_client_not_configured", 409);
     const config = object(JSON.parse(await this.#vault.read(clientSecretId))); current();
     const client = {clientId: string(config.clientId, 512), clientSecret: string(config.clientSecret, 4096), redirectUri: redirect(config.redirectUri)};

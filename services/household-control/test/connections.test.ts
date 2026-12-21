@@ -6,7 +6,7 @@ import { ConnectionsError } from "../src/connections/contracts.ts";
 import type { ConnectionRecord, ConnectionsStore, ConnectionVault, GoogleProvider } from "../src/connections/contracts.ts";
 
 const current = () => {};
-function fixture() {
+function fixture(providerOwner?: string) {
   const rows = new Map<string, ConnectionRecord>(), values = new Map<string, string>();
   let ready = true, configured = false, exchanged = 0, failPut = false, active = true;
   const store: ConnectionsStore = {
@@ -31,10 +31,47 @@ function fixture() {
     refresh: async () => ({accessToken:"fixture-access-token"}),
     read: async () => ({messages:[{id:"fixture-message"}]}),
   };
-  const service = new ConnectionsService({ store, vault, google, securityReady: () => ready, now: () => Date.parse("2026-11-25T00:00:00Z") });
+  const service = new ConnectionsService({ providerOwner, store, vault, google, securityReady: () => ready, now: () => Date.parse("2026-11-25T00:00:00Z") });
   return { service, rows, values, google, exchanged: () => exchanged, failPut: () => { failPut = true; }, ready: (value: boolean) => { ready = value; },
     active: (value: boolean) => { active = value; }, assertCurrent: () => { if (!active) throw new ConnectionsError("connections_not_allowed", 403); } };
 }
+test("a member reuses household Google setup for their own combined grant and refresh", async () => {
+  const f = fixture("owner");
+  await f.service.configureGoogle("owner", googleConfig, current);
+  const snap = await f.service.snapshot("natasha");
+  assert.equal(snap.google.configured,true);
+  assert.doesNotMatch(JSON.stringify(snap),/fixture-client-secret/);
+  const flow = await f.service.startGoogle("natasha",{...googleStart,expectedEmail:"second@example.invalid",
+    permissions:{gmail:"write",calendar:"read"}},current);
+  const state = new URL(flow.authorizationUrl).searchParams.get("state")!;
+  const callbackUrl = googleConfig.redirectUri + "?state=" + state + "&code=fixture-authorization-code";
+  const saved = await f.service.completeGoogle("natasha",{flowId:flow.flowId,callbackUrl},current);
+  assert.deepEqual(saved.connection.permissions,{gmail:"write",calendar:"read"});
+  assert.equal((await f.service.snapshot("owner")).connections.length,0);
+  await f.service.readGoogle("natasha",saved.connection.id,"gmail.search",{query:"test"},current);
+  await assert.rejects(f.service.readGoogle("owner",saved.connection.id,"gmail.search",{query:"test"},current),/not_available/);
+});
+
+test("all enrolled chat members can use personal settings without changing household setup",async()=>{
+  const f=fixture("owner");
+  const routes=createConnectionsRoutes({service:f.service,assertCurrent:current});
+  const profile={id:"belle",role:"child",capabilities:["chat"]};
+  const context={device:{kind:"signed",deviceKind:"personal",deviceId:"member"},profile} as any;
+  const request={method:"GET",socket:{encrypted:true}} as any;
+  let output:any;
+  const response={writeHead(){},end(body:string){output=JSON.parse(body);}} as any;
+  const url=new URL("https://fixture.invalid/v1/connections");
+  await routes.route(request,response,url,Buffer.alloc(0),context);
+  assert.equal(output.canConfigureProviders,false);
+  request.method="POST";
+  for(const path of ["bitwarden","google/config","plaid/config"]){
+    url.pathname="/v1/connections/"+path;
+    await assert.rejects(routes.route(request,response,url,Buffer.from("invalid"),context),/connections_not_allowed/);
+  }
+  url.pathname="/v1/connections";request.method="GET";
+  context.device.deviceKind="display";
+  await assert.rejects(routes.route(request,response,url,Buffer.alloc(0),context),/connections_not_allowed/);
+});
 const googleConfig = { operationId: "google-config-0001", clientId: "fixture.apps.googleusercontent.com", clientSecret: "fixture-client-secret", redirectUri: "https://credentials.example.invalid/v1/connections/google/callback" };
 const googleStart = { operationId: "google-start-0001", label: "Personal Gmail", expectedEmail: "owner@example.invalid", preset: "gmail_read" };
 async function begin(f: ReturnType<typeof fixture>) {

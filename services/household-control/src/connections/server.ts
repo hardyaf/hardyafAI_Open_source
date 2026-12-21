@@ -93,13 +93,13 @@ export function createCredentialIngress(options: {
   const authenticator = new DeviceAuthenticator({ database: options.database });
   const homeAssets = createHomeAssetRoutes({ root: options.homeRoot });
   const buildIdentity=installedRuntimeIdentity();
-  const assertCurrent = (context: { profile: { id: string }; device: { deviceId: string; kind: string } }, website = false) => {
+  const assertCurrent = (context: { profile: { id: string }; device: { deviceId: string; kind: string } }, personal = false) => {
     const device = options.database.getDevice(context.device.deviceId);
     const profile = options.database.getProfile(context.profile.id);
     if (context.device.kind !== "signed" || !device || device.status !== "active" ||
         device.deviceKind !== "personal" || device.profileId !== context.profile.id ||
-        !profile || ["paused","offline"].includes(profile.status) || (website ? !profile.capabilities.includes("chat") :
-          profile.role !== "admin" || !profile.capabilities.includes("manageAccess")))
+        !profile || ["paused","offline"].includes(profile.status) || (!(personal && profile.capabilities.includes("chat")) &&
+          (profile.role !== "admin" || !profile.capabilities.includes("manageAccess"))))
       throw Object.assign(new Error("connection_owner_required"), { statusCode: 403 });
   };
   const connections = createConnectionsRoutes({ service: options.service, plaid: options.plaid, catalog:options.catalog, assertCurrent });
@@ -136,7 +136,6 @@ export function createCredentialIngress(options: {
           else sendJson(response,405,{error:"method_not_allowed"});
           return;
         }
-        assertCurrent(context, /^\/v1\/connections\/website(?:\/connection-[a-f0-9]{32})?$/.test(url.pathname));
         if (await connections.route(request, response, url, bytes, context)) return;
         sendJson(response, 404, { error: "connection_route_not_found" });
         return;
@@ -168,13 +167,17 @@ async function main() {
     throw new Error("credential_service_configuration_required");
   const database = new HouseholdDatabase(databasePath);
   const vault = new BitwardenConnectionsVault({ stateRoot, pythonPath, scriptPath });
-  const service = new ConnectionsService({ store: new ConnectionRepository(database.domainConnection()),
-    vault, google: await createGoogleProvider(), securityReady: credentialIsolationReady });
-  const plaid = new PlaidService({ store: new PlaidStore(database.domainConnection()), vault, provider: new HttpPlaidProvider() });
   const socketPath = process.env.HARDY_CREDENTIALS_CONSUMER_SOCKET;
   const domainConfigPath = process.env.HARDY_CREDENTIALS_DOMAIN_CONFIG;
   if (!socketPath || !domainConfigPath) throw new Error("credential_consumer_configuration_required");
   const configuration = await loadDomainConfiguration(domainConfigPath);
+  // Reuse the household's provider applications, never a member's grants or bank items.
+  const applicationOwner = configuration.execution.workshop?.ownerProfileId;
+  const profile = applicationOwner && database.getProfile(applicationOwner);
+  const providerOwner = profile && profile.role === "admin" && profile.capabilities.includes("manageAccess") ? profile.id : undefined;
+  const service = new ConnectionsService({ store: new ConnectionRepository(database.domainConnection()),
+    vault, google: await createGoogleProvider(), securityReady: credentialIsolationReady, providerOwner });
+  const plaid = new PlaidService({ store: new PlaidStore(database.domainConnection()), vault, provider: new HttpPlaidProvider(), providerOwner });
   const application = createCredentialIngress({ database, service, plaid,
     catalog: configuration.requesterStorePolicy ? new DestinationCatalog(database.domainConnection(),configuration.google) : undefined,
     controlUrl: new URL(process.env.HARDY_CREDENTIALS_CONTROL_URL ?? "http://127.0.0.1:4317"),

@@ -6,7 +6,7 @@ import { bankLinkView, PlaidStore } from "./plaid-store.ts";
 import type { BankAccount, BankLink, BankTransaction } from "./plaid-store.ts";
 
 type Current = () => void;
-type Options = { store: PlaidStore; vault: ConnectionVault; provider: PlaidProvider; now?: () => number };
+type Options = { providerOwner?: string; store: PlaidStore; vault: ConnectionVault; provider: PlaidProvider; now?: () => number };
 type Flow = {
   id: string; operationId?: string; owner: string; deviceId?: string; environment: PlaidEnvironment;
   label: string; linkId?: string; linkToken?: string; url?: string; expires: number;
@@ -75,14 +75,18 @@ export class PlaidService {
   snapshot(owner: string, deviceId: string) {
     return { production: this.view(owner, "production", deviceId), sandbox: this.view(owner, "sandbox", deviceId) };
   }
+  private applicationRef(owner: string, env: PlaidEnvironment) {
+    const shared = this.options.providerOwner;
+    return this.store.config(owner, env) ?? (shared && shared !== owner ? this.store.config(shared, env) : undefined);
+  }
   private view(owner: string, env: PlaidEnvironment, deviceId?: string) {
     const flow = this.flow(owner, env);
-    return { configured: !!this.store.config(owner, env), connections: this.store.links(owner, env).map(bankLinkView),
+    return { configured: !!this.applicationRef(owner, env), connections: this.store.links(owner, env).map(bankLinkView),
       ...(deviceId && flow?.deviceId === deviceId && !flow.finishedId ? { flowId: flow.id } : {}),
       ...(flow && !flow.finishedId ? { pendingLabel: flow.label } : {}) };
   }
   private async application(owner: string, env: PlaidEnvironment): Promise<PlaidClient> {
-    const ref = this.store.config(owner, env);
+    const ref = this.applicationRef(owner, env);
     if (!ref) throw new ConnectionsError("plaid_not_configured", 409);
     const value = object(JSON.parse(await this.vault.read(ref)));
     if (value.type !== "plaid_application_v1" || value.environment !== env)
@@ -107,12 +111,13 @@ export class PlaidService {
     const client = { environment: env, clientId: string(body.clientId, 256), secret: string(body.secret, 512) };
     return this.exclusive(owner, env, current, async () => {
       if (!await this.vault.configured()) throw new ConnectionsError("bitwarden_not_configured", 409);
-      if (this.flow(owner, env)?.linkToken && !this.flow(owner, env)?.finishedId)
+      if ([...this.flows.values()].some(f => f.environment === env && f.expires > this.now() && !f.finishedId && f.linkToken &&
+          (f.owner === owner || (owner === this.options.providerOwner && !this.store.config(f.owner, env)))))
         throw new ConnectionsError("plaid_link_in_progress", 409);
       const ref = this.store.config(owner, env);
       const previous = ref ? await this.vault.read(ref) : undefined;
       if (previous && object(JSON.parse(previous)).clientId !== client.clientId &&
-          this.store.links(owner, env).some(link => link.status !== "disconnected"))
+          this.store.applicationInUse(owner, env, owner === this.options.providerOwner))
         throw new ConnectionsError("plaid_client_in_use", 409);
       await this.provider.call(client, "/institutions/get", { count: 1, offset: 0, country_codes: ["US"] });
       current();
@@ -129,7 +134,7 @@ export class PlaidService {
   prepare(owner: string, label: string, current: Current) {
     current();
     const env = "production";
-    if (!this.store.config(owner, env)) return { status: "setup_required", open: "Connections → Plaid setup" };
+    if (!this.applicationRef(owner, env)) return { status: "setup_required", open: "Connections → Plaid setup" };
     const key = JSON.stringify([owner, env]);
     if (!this.flow(owner, env) || this.flow(owner, env)?.finishedId)
       this.flows.set(key, { id: idFor(owner, env, crypto.randomUUID()), owner, environment: env,

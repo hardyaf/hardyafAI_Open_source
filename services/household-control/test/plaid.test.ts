@@ -16,7 +16,7 @@ const account = { account_id: "test-checking", mask: "4920", name: "Checking", s
 const row = { transaction_id: "txn-001", account_id: account.account_id, date: "2026-11-27",
   amount: 129.71, iso_currency_code: "USD", pending: true, name: "Utility Co" };
 
-function fixture(t: NodeJS.TestContext) {
+function fixture(t: NodeJS.TestContext, providerOwner?: string) {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys=ON; CREATE TABLE profiles (id TEXT PRIMARY KEY); INSERT INTO profiles VALUES ('owner'),('other');");
   t.after(() => db.close());
@@ -65,7 +65,7 @@ function fixture(t: NodeJS.TestContext) {
       case "/item/remove": return {};
     }
   } };
-  const service = new PlaidService({ store: new PlaidStore(db), vault, provider, now: () => now });
+  const service = new PlaidService({ providerOwner, store: new PlaidStore(db), vault, provider, now: () => now });
   return { db, service, values, calls,
     complete: () => { completed = true; },
     vaultError: () => { pendingVaultFailure = true; },
@@ -74,6 +74,23 @@ function fixture(t: NodeJS.TestContext) {
     pages: (...list: any[]) => { pages = list; },
   };
 }
+
+test("members link their own accounts using household Plaid setup without sharing tokens",async t=>{
+  const f=fixture(t,"owner");
+  await f.service.configure("owner",config,current);
+  const snap=f.service.snapshot("other","other-device");
+  assert.equal(snap.production.configured,true);
+  assert.equal(snap.sandbox.configured,false);
+  assert.deepEqual(snap.production.connections,[]);
+  const flow=await f.service.start("other","other-device",{operationId:"start-operation-002"},current);
+  assert.equal(f.service.snapshot("owner",device).production.flowId,undefined);
+  f.complete();
+  await f.service.complete("other","other-device",{flowId:flow.flowId},current);
+  assert.equal(f.service.snapshot("other","other-device").production.connections.length,1);
+  assert.equal(f.service.snapshot("owner",device).production.connections.length,0);
+  await assert.rejects(f.service.configure("owner",{...config,clientId:"replacement"},current),/plaid_client_in_use/);
+  assert.doesNotMatch(JSON.stringify(f.service.snapshot("other","other-device")),/test-private/);
+});
 
 async function begin(f: ReturnType<typeof fixture>) {
   await f.service.configure("owner", config, current);

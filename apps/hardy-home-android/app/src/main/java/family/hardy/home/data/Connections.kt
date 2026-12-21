@@ -11,12 +11,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-internal data class AccountConnection(val id: String, val label: String, val status: String, val kind: String = "", val account: String = "", val service: String = "", val access: String = "read")
+internal data class AccountConnection(val id: String, val label: String, val status: String, val kind: String = "", val account: String = "", val gmail: String = "off", val calendar: String = "off")
 internal data class BankConnection(val id: String, val label: String, val status: String, val accounts: List<String>)
 internal data class ConnectionsState(
     val open: Boolean = false,
     val busy: Boolean = false,
     val ready: Boolean = false,
+    val canConfigureProviders: Boolean = false,
     val vaultConfigured: Boolean = false,
     val googleConfigured: Boolean = false,
     val redirectUri: String = "",
@@ -119,14 +120,15 @@ internal class Connections(
             request("POST", "/google/config", JSONObject().put("operationId", operationId())
                 .put("clientId", clientId.trim()).put("clientSecret", clientSecret.trim()).put("redirectUri", redirectUri.trim()))
         }
-    fun startGoogle(label: String, expectedEmail: String, preset: String, connectionId: String? = null) {
+    fun startGoogle(label: String, expectedEmail: String, gmail: String, calendar: String, connectionId: String? = null) {
         if (!state.value.googleConfigured) return
         val message = if (state.value.redirectUri.startsWith("http:"))
             "Open Google to approve access. Then paste the complete return URL and choose Finish Google connection."
             else "Open Google to approve access. Return here and refresh to check the connection."
         change(message) {
             val result = request("POST", "/google/start", JSONObject().put("operationId", operationId())
-                .put("label", label.trim()).put("expectedEmail", expectedEmail.trim()).put("preset", preset).apply { connectionId?.let { put("connectionId", it) } })
+                .put("label", label.trim()).put("expectedEmail", expectedEmail.trim()).put("permissions", JSONObject()
+                    .put("gmail", gmail).put("calendar", calendar)).apply { connectionId?.let { put("connectionId", it) } })
             val url = URI(result.getString("authorizationUrl"))
             require(url.scheme == "https" && url.host == "accounts.google.com" && url.userInfo == null)
             mutable.update { it.copy(authorizationUrl = url.toASCIIString(), flowId = result.getString("flowId")) }
@@ -142,11 +144,6 @@ internal class Connections(
             request("POST", "/google/complete", JSONObject().put("flowId", flowId).put("callbackUrl", callbackUrl))
             mutable.update { it.copy(authorizationUrl = null, flowId = null) }
         }
-    }
-    fun changeAccess(connection: AccountConnection) {
-        if (connection.access == "write") change("HardyAI now has read-only access to this connection.") {
-            request("POST", "/google/read-only", JSONObject().put("operationId", operationId()).put("connectionId", connection.id))
-        } else startGoogle(connection.label, connection.account, if (connection.service == "gmail") "gmail_manage" else "calendar_manage", connection.id)
     }
     fun disconnect(id: String) = change("Account disconnected.", requireVault = false) {
         request("DELETE", "/" + SignedHouseholdTransport.encode(id), JSONObject().put("operationId", operationId()))
@@ -182,7 +179,7 @@ internal class Connections(
                         bankUrl = if (code == "plaid_link_expired") null else it.bankUrl,
                         formRevision = it.formRevision + 1,
                         notice = safeMessage?.let { message -> message + " Secret fields have been cleared." }
-                            ?: if (rejected) "Only the household owner can manage account connections."
+                            ?: if (rejected) "Check your personal device enrollment and connection."
                             else "The request could not be confirmed. Refresh connection status before trying again. Secret fields have been cleared.",
                     ) }
                 }
@@ -200,6 +197,7 @@ internal class Connections(
         val bankFlow = bank?.optString("flowId")?.takeIf(String::isNotBlank)
         mutable.update { it.copy(
             ready = json.optJSONObject("security")?.optBoolean("ready") == true,
+            canConfigureProviders = json.optBoolean("canConfigureProviders"),
             vaultConfigured = json.optJSONObject("vault")?.optBoolean("configured") == true,
             plaidAvailable = bank != null,
             plaidConfigured = bank?.optBoolean("configured") == true,
@@ -215,7 +213,8 @@ internal class Connections(
             googleConfigured = google?.optBoolean("configured") == true,
             redirectUri = google?.optString("redirectUri")?.takeIf(String::isNotBlank) ?: defaultRedirect(),
             connections = json.optJSONArray("connections").objectsSafe().map { value ->
-                AccountConnection(value.getString("id"), value.optString("label", "Account connection"), value.optString("status"), value.optString("kind"), value.optString("account"), value.optString("service", if (value.optString("preset").startsWith("gmail_")) "gmail" else "calendar"), value.optString("access", "read"))
+                AccountConnection(value.getString("id"), value.optString("label", "Account connection"), value.optString("status"), value.optString("kind"), value.optString("account"), value.optJSONObject("permissions")?.optString("gmail", "off") ?: "off",
+                    value.optJSONObject("permissions")?.optString("calendar", "off") ?: "off")
             },
         ) }
     }

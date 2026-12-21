@@ -314,8 +314,8 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         }
     }
 
-    internal fun connectionsOwner(): Boolean = _state.value.currentProfile.role == "admin" &&
-        HouseholdCapability.ManageAccess in _state.value.capabilities && identity.isEnrolled
+    internal fun connectionsOwner(): Boolean = identity.isEnrolled &&
+        HouseholdCapability.Chat in _state.value.capabilities
 
     internal fun connectionRedirect(): String {
         val base = java.net.URI(identity.enrollmentServerUrl)
@@ -327,7 +327,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
     }
 
     internal suspend fun connectionRequest(method: String, suffix: String, body: JSONObject?): JSONObject {
-        check(connectionsOwner()) { "owner_required" }
+        check(connectionsOwner()) { "personal_device_required" }
         return transport.connectionRequest(method, "/v1/connections" + suffix, body).requireSuccess().json()
     }
 

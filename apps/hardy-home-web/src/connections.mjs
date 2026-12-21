@@ -111,7 +111,6 @@ export function createConnections({ element }) {
 
   let device;
   let eligible = false;
-  let websitesOnly = false;
   let snapshot;
   let pending = false;
   let generation = 0;
@@ -187,19 +186,21 @@ export function createConnections({ element }) {
     refresh.disabled = pending;
     for (const button of buttons) button.disabled = pending;
     websiteSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
-    for (const group of forms.children) if(group!==websiteForm.parentElement) group.hidden=websitesOnly;
+    const setup = snapshot?.canConfigureProviders === true;
+    vaultForm.parentElement.hidden = googleConfig.parentElement.hidden = !setup;
     passwordSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
     googleSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
     googleStart.disabled = pending || !ready() || !snapshot?.vault?.configured || !snapshot?.google?.configured;
     callbackSave.disabled = pending || !ready() || !flow;
     const bank = snapshot?.plaid?.production;
-    bankSetup.parentElement.hidden = bankConnect.parentElement.hidden = websitesOnly || !bank;
+    bankSetup.parentElement.hidden = !setup || !bank;
+    bankConnect.parentElement.hidden = !bank;
     if (bankFlow || bank?.pendingLabel) bankConnect.parentElement.open = true;
     bankSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
     bankStart.disabled = pending || !ready() || !bank?.configured;
     finishBank.disabled = pending || !ready() || !bankFlow;
     bankNote.textContent = bank?.pendingLabel
-      ? 'Ready to connect ' + bank.pendingLabel + '.' : 'Link a bank to read balances and transactions.';
+      ? 'Ready to connect ' + bank.pendingLabel + '.' : 'Link a bank account or credit card through Plaid to read balances and transactions.';
     finishBank.hidden = !bankFlow;
     bankAuthorization.hidden = !bankAuthorization.hasAttribute('href');
     vaultNote.textContent = snapshot?.vault?.configured ? 'Bitwarden is connected. Account credentials can now be saved in its configured project.' : 'Connect a Bitwarden machine account before adding account credentials.';
@@ -385,7 +386,7 @@ export function createConnections({ element }) {
   }
   async function load() {
     const current = generation;
-    const [result, ledger] = await Promise.all([call('GET', websitesOnly ? '/website' : ''),call('GET','/schedule-grants').catch(()=>null)]);
+    const [result, ledger] = await Promise.all([call('GET'),call('GET','/schedule-grants').catch(()=>null)]);
     if (current !== generation) return;
     snapshot = {...result,grants:ledger?.grants ?? [], grantsUnavailable:!ledger};
     bankFlow = result.plaid?.production?.flowId;
@@ -420,7 +421,7 @@ export function createConnections({ element }) {
       } else if ([401, 403].includes(error.status)) {
         snapshot = undefined;
         reset();
-        status.textContent = 'Only the household owner can manage account connections.';
+        status.textContent = 'Reconnect this browser with your personal household profile.';
       } else status.textContent = 'The request could not be confirmed. Refresh connection status before trying again. Secret fields have been cleared.';
     } finally {
       if (current === generation) { pending = false; render(); }
@@ -605,7 +606,7 @@ export function createConnections({ element }) {
     render();
     status.textContent = 'Checking the protected connection service…';
     dialog.showModal();
-    void load().catch(() => { status.textContent = 'Connections are unavailable. Check your owner access and secure connection.'; render(); });
+    void load().catch(() => { status.textContent = 'Connections are unavailable. Check your enrollment and secure connection.'; render(); });
   });
   refresh.addEventListener('click', () => {
     if (pending) return;
@@ -629,8 +630,8 @@ export function createConnections({ element }) {
     connect(identity, profile) {
       generation++;
       device = identity;
-      websitesOnly = !(profile?.role === 'admin' && profile.capabilities?.includes('manageAccess'));
-      eligible = !!identity && (!websitesOnly || !!profile?.capabilities?.includes('chat'));
+      eligible = !!identity && (profile?.capabilities?.includes('chat') ||
+        (profile?.role === 'admin' && profile.capabilities?.includes('manageAccess')));
       share.checked=false;
       launcher.hidden = !eligible;
       snapshot = undefined;

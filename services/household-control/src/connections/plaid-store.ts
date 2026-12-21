@@ -30,6 +30,11 @@ export class PlaidStore {
     this.db.prepare("INSERT INTO plaid_apps VALUES (?,?,?) ON CONFLICT(owner,environment) DO UPDATE SET secret_id=excluded.secret_id")
       .run(owner, environment, secretId);
   }
+  applicationInUse(owner: string, environment: PlaidEnvironment, shared: boolean) {
+    return !!this.db.prepare(`SELECT 1 FROM plaid_links l WHERE l.environment=? AND json_extract(l.value,'$.status')!='disconnected'
+      AND (l.owner=? OR (? AND NOT EXISTS (SELECT 1 FROM plaid_apps a WHERE a.owner=l.owner AND a.environment=l.environment))) LIMIT 1`)
+      .get(environment, owner, shared ? 1 : 0);
+  }
   links(owner: string, environment: PlaidEnvironment): BankLink[] {
     return this.db.prepare("SELECT value FROM plaid_links WHERE owner=? AND environment=? ORDER BY id")
       .all(owner, environment).map(row => JSON.parse(String(row.value)));

@@ -117,6 +117,7 @@ private fun HardyHomeRoot(viewModel: HardyHomeViewModel) {
         },
         dictation = voice,
         onDiscardDictation = viewModel::discardDictation,
+        onConnections = viewModel.connections::open,
         onVoice = {
             if (voice.phase == DictationPhase.Idle &&
                 context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -129,7 +130,7 @@ private fun HardyHomeRoot(viewModel: HardyHomeViewModel) {
             if(Build.VERSION.SDK_INT >= 37 && context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED)
                 localNetworkLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) else viewModel.enroll()
         })
-    if (connectionState.open && state.currentProfile.role == "admin" && family.hardy.home.model.HouseholdCapability.ManageAccess in state.capabilities) {
+    if (connectionState.open && family.hardy.home.model.HouseholdCapability.Chat in state.capabilities) {
         ConnectionsDialog(connectionState, viewModel.connections)
     }
 }
