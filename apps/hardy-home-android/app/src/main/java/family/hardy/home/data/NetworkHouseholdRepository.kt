@@ -1,5 +1,6 @@
 package family.hardy.home.data
 
+import kotlinx.coroutines.flow.first
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -8,6 +9,7 @@ import android.os.Build
 import family.hardy.home.api.generated.ApiResponse
 import family.hardy.home.api.generated.GeneratedHouseholdApiClient
 import family.hardy.home.model.ChatMessage
+import family.hardy.home.model.JarvisActivity
 import family.hardy.home.model.ConnectionMode
 import family.hardy.home.model.ConversationSummary
 import family.hardy.home.model.DiagnosticsSummary
@@ -78,6 +80,8 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
             diagnostics = DiagnosticsSummary("Not connected", "Hidden", "Hidden", "Hidden"),
             connectionMode = if (identity.isEnrolled) ConnectionMode.Connecting else ConnectionMode.NeedsEnrollment,
             serverUrl = identity.serverUrl,
+            routeAction = identity.routeAction,
+            routeLabel = identity.routeLabel,
         ),
     )
     override val state: StateFlow<HouseholdUiState> = _state.asStateFlow()
@@ -129,13 +133,38 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         }
     }
 
+    private var routeObserver: Job? = null
+
     init {
         _state.update { it.copy(contextMode = family.hardy.home.model.ContextMode.fromWire(pendingPreferences.getString("context_mode", null))) }
-        if (identity.isEnrolled) refresh()
+        if (identity.isEnrolled) { observeNetworkRoute(); refresh() }
     }
 
-    private fun client(authenticated: Boolean = true): GeneratedHouseholdApiClient =
-        GeneratedHouseholdApiClient(identity.serverUrl, if (authenticated) identity else null)
+    private fun client(): GeneratedHouseholdApiClient =
+        GeneratedHouseholdApiClient(identity.serverUrl, identity)
+
+    private fun observeNetworkRoute() {
+        val reachable = identity.homeReachable ?: return
+        routeObserver?.cancel()
+        routeObserver = scope.launch {
+            reachable.collect { verified ->
+                if (verified != null && _state.value.serverUrl != identity.serverUrl) updateRoute()
+            }
+        }
+    }
+
+    private fun updateRoute() {
+        val oldStream = eventsConnection
+        _state.update { it.copy(serverUrl = identity.serverUrl, routeAction = identity.routeAction, routeLabel = identity.routeLabel) }
+        scope.launch { oldStream?.disconnect() }
+        refresh()
+    }
+
+    override fun switchRoute() {
+        if (identity.routeAction == null) return
+        identity.switchRoute()
+        updateRoute()
+    }
 
     override fun setServerUrl(value: String) {
         _state.update { it.copy(serverUrl = value, statusNotice = null) }
@@ -155,17 +184,17 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         _state.update { it.copy(connectionMode = ConnectionMode.Connecting, statusNotice = "Enrolling this phone…") }
         scope.launch {
             runCatching {
-                identity.serverUrl = serverUrl
                 val request = JSONObject()
                     .put("code", code)
                     .put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
                     .put("publicKeyDerBase64", identity.publicKeyDerBase64())
                     .toString()
-                val response = client(authenticated = false).claimEnrollment(request).requireSuccess(201)
+                val response = GeneratedHouseholdApiClient(identity.enrollmentOrigin(serverUrl), null).claimEnrollment(request).requireSuccess(201)
                 val result = JSONObject(response.body)
                 identity.completeEnrollment(result.getString("deviceId"), serverUrl)
             }.onSuccess {
-                _state.update { it.copy(enrollmentCode = "", statusNotice = "Phone enrolled") }
+                observeNetworkRoute()
+                _state.update { it.copy(routeLabel = identity.routeLabel, enrollmentCode = "", serverUrl = identity.serverUrl, routeAction = identity.routeAction, statusNotice = "Phone enrolled") }
                 refreshNow()
             }.onFailure { error ->
                 _state.update {
@@ -182,7 +211,22 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         invalidate(full = true)
     }
 
+    internal suspend fun readJarvisActivity(): JarvisActivity {
+        val profileId = _state.value.currentProfile.id
+        val server = _state.value.serverUrl
+        val snapshot = transport.householdStatus()
+        val work = snapshot.optJSONArray("work")
+        val labels = (0 until (work?.length() ?: 0)).mapNotNull { work?.optString(it)?.takeIf(String::isNotBlank) }
+        _state.update { if (it.currentProfile.id == profileId && it.serverUrl == server) it.copy(workLabels = labels, stopSnapshot = snapshot.optString("stopSnapshot").takeIf { token -> token.length == 64 }) else it }
+        return JarvisActivity.fromCounts(
+            snapshot.getInt("activeRuns"), snapshot.getInt("queuedRuns"),
+            if (snapshot.has("recoveryRequiredRuns")) snapshot.getInt("recoveryRequiredRuns") else 0,
+        )
+    }
+
     private suspend fun refreshNow() {
+        identity.homeReachable?.first { it != null }
+        val requestOrigin = identity.serverUrl
         val organizationRead = organizationRevision
         val generation = identityGeneration
         if (!identity.isEnrolled) {
@@ -191,10 +235,12 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         }
         if (_state.value.capabilities.isEmpty()) _state.update { it.copy(connectionMode = ConnectionMode.Connecting) }
         runCatching {
-            val api = client()
+            val api = GeneratedHouseholdApiClient(requestOrigin, identity)
             val profileJson = JSONObject(api.getCurrentProfile().requireSuccess().body).getJSONObject("profile")
             val statusJson = JSONObject(api.getHouseholdStatus().requireSuccess().body)
             val presetsJson = JSONObject(api.listPresets().requireSuccess().body).getJSONArray("presets")
+            val planeResponse = transport.request("POST","/v1/planes","{}")
+            val planes = if(planeResponse.status==404 || planeResponse.status==405) null else parsePlanes(planeResponse.requireSuccess().json())
             val conversationsJson = JSONObject(api.listConversations().requireSuccess().body).getJSONArray("conversations")
             val currentProfile = profileJson.toPerson()
             val capabilities = profileJson.getJSONArray("capabilities").strings()
@@ -211,13 +257,14 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
             } else {
                 DiagnosticsSummary("Connected", "Restricted", "Restricted", "Restricted")
             }
-            if (generation != identityGeneration || !identity.isEnrolled) return
+            if (generation != identityGeneration || !identity.isEnrolled || requestOrigin != identity.serverUrl) return
             if (organizationRead != organizationRevision) { invalidate(full = true); return }
             workspace.updateConversation {
-                val selectedId = it.selectedConversationId.ifBlank { workspace.lastConversationId() }.takeIf { selected ->
+                val selectedId = it.selectedConversationId.ifBlank { planes?.main ?: workspace.lastConversationId() }.takeIf { selected ->
                     conversations.any { conversation -> conversation.id == selected }
                 } ?: conversations.firstOrNull()?.id.orEmpty()
                 it.copy(
+                    planes = planes,
                     currentProfile = currentProfile,
                     interactionMode = if (currentProfile.role == "child") family.hardy.home.model.InteractionMode.Conversation else it.interactionMode,
                     capabilities = capabilities,
@@ -245,7 +292,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
             fitbit.connect()
         }.onFailure { error ->
             if (error is CancellationException) throw error
-            if (generation != identityGeneration || !identity.isEnrolled) return
+            if (generation != identityGeneration || !identity.isEnrolled || requestOrigin != identity.serverUrl) return
             if (error is HouseholdRequestException && error.status == 401) {
                 // A rejected request does not establish that the phone key is gone.
                 workspace.updateConversation {
@@ -271,12 +318,12 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         HouseholdCapability.ManageAccess in _state.value.capabilities && identity.isEnrolled
 
     internal fun connectionRedirect(): String {
-        val base = java.net.URI(identity.serverUrl)
+        val base = java.net.URI(identity.enrollmentServerUrl)
         val host = base.host.orEmpty().lowercase()
         val local = host == "localhost" || host.endsWith(".localhost") || host.contains(':') ||
             host.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) || !host.contains('.')
         return if (local) "http://localhost:8787/oauth2/callback"
-            else identity.serverUrl.trimEnd('/') + "/v1/connections/google/callback"
+            else identity.enrollmentServerUrl.trimEnd('/') + "/v1/connections/google/callback"
     }
 
     internal suspend fun connectionRequest(method: String, suffix: String, body: JSONObject?): JSONObject {
@@ -336,12 +383,53 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
 
     override fun setDraft(value: String) {
         if (_state.value.sending) return
+        val current = _state.value
+        val chat = current.selectedConversationId
+        _state.update { s ->
+            if (value.isBlank()) s.copy(draftSteeringChat=null, draftSteeringRun=null, endedSteerDraft=null, endedSteerId=null)
+            else if (s.draftSteeringChat != chat && s.steeringChat == chat && s.steeringRun != null)
+                s.copy(draftSteeringChat=chat, draftSteeringRun=s.steeringRun)
+            else s
+        }
+        val updated = _state.value
+        workspace.rememberSteering(chat, updated.draftSteeringRun.takeIf { updated.draftSteeringChat == chat }, updated.endedSteerDraft, updated.endedSteerId)
         workspace.setDraft(value)
+    }
+
+    private fun parsePlanes(row:JSONObject):family.hardy.home.model.PlaneLayout {
+        val used=row.getJSONObject("used")
+        return family.hardy.home.model.PlaneLayout(row.getString("main"),row.getString("tasks"),row.getString("private"),
+            row.getJSONArray("pins").strings(),used.keys().asSequence().associateWith { used.getLong(it) })
+    }
+    override suspend fun recentPlaneAlerts():List<family.hardy.home.model.PlaneAlert>{
+        val generation=identityGeneration
+        val cursor=transport.request("GET","/v1/notifications").requireSuccess().json().getLong("cursor")
+        val after=(cursor-100).coerceAtLeast(0L)
+        val rows=transport.request("GET","/v1/notifications?after="+after).requireSuccess().json().getJSONArray("notifications")
+        if(generation!=identityGeneration)return emptyList()
+        return (rows.length()-1 downTo 0).map { i ->
+            val row=rows.getJSONObject(i)
+            family.hardy.home.model.PlaneAlert(row.getString("conversationId"),row.getString("title"),row.optString("preview"))
+        }
+    }
+    override fun changeProject(id:String,action:String,index:Int?) {
+        val generation=identityGeneration
+        scope.launch {
+            val error=organizationChange("Could not update project") {
+                val body=JSONObject().put("id",id).put("action",action)
+                if(index!=null)body.put("index",index)
+                val layout=parsePlanes(transport.request("PUT","/v1/planes/projects",body.toString()).requireSuccess().json())
+                if(generation==identityGeneration){_state.update { it.copy(planes=layout) };if(action=="private")refreshOrganization()}
+            }
+            if(error!=null && generation==identityGeneration)setStatusNotice(error)
+        }
     }
 
     override fun selectConversation(conversationId: String) {
         if (_state.value.sending) return
         if (_state.value.conversations.none { it.id == conversationId }) return
+        if (_state.value.planes != null && conversationId.startsWith("conv-") && !conversationId.startsWith("conv-plane-"))
+            changeProject(conversationId,"use")
         workspace.updateConversation(reset = true) {
             it.copy(
                 selectedConversationId = conversationId,
@@ -377,13 +465,23 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                     role = role,
                     text = item.getString("text"),
                     timeLabel = displayTime(item.optString("createdAt")),
+                    canDeleteExchange = item.optBoolean("canDeleteExchange", false),
+                    steering = item.optString("steering").takeIf { it.isNotBlank() },
+                    speakerId = item.optString("speakerId").takeIf { it.isNotBlank() },
+                    delivery = when (item.optString("steering")) {
+                        "waiting" -> "Awaiting Jarvis"
+                        "received" -> "Steering received"
+                        "ended" -> "This task has ended"
+                        else -> null
+                    },
                 )
             }
         }
         if (!timeline.current(conversationId, ticket)) return
         val projected = timeline.merge(conversationId, messages)
         _state.update {
-            if (it.selectedConversationId == conversationId && timeline.current(conversationId, ticket)) it.copy(messages = projected, imageRequests = jobs,
+            if (it.selectedConversationId == conversationId && timeline.current(conversationId, ticket)) it.copy(messages = projected, imageRequests = jobs, steeringChat = conversationId,
+                steeringRun = payload.optString("steeringTarget").takeUnless { run -> run.isBlank() || run == "null" },
                 statusNotice = it.statusNotice?.takeUnless { notice -> notice == "Loading conversation…" || notice.startsWith("Could not load this conversation.") }) else it
         }
         } catch (error: CancellationException) { throw error }
@@ -472,12 +570,14 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
             )
         }
         workspace.refreshWorkspace(conversation.id)
+        if(_state.value.planes!=null) changeProject(conversation.id,"use")
         return conversation.id
     }
 
     override fun setConversationQuery(value: String) { _state.update { it.copy(conversationQuery = value) } }
 
     override fun openTasks() {
+        _state.value.planes?.let { selectConversation(it.tasks); return }
         val current = _state.value
         if (current.sending || current.organizationBusy || current.connectionMode != ConnectionMode.Connected ||
             HouseholdCapability.Chat !in current.capabilities) return
@@ -546,6 +646,10 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
     override suspend fun moveConversation(id: String, folderId: String?): String? = organizationChange("Could not move this conversation") {
         client().moveConversationToFolder(id, JSONObject().put("folderId", folderId ?: JSONObject.NULL).toString()).requireSuccess(); refreshOrganization()
     }
+    override suspend fun deleteExchange(id: String, messageId: String): String? = organizationChange("Could not delete this exchange. Refresh and try again.") {
+        client().deleteExchange(id, messageId).requireSuccess()
+        if (_state.value.selectedConversationId == id) loadMessagesNow(id)
+    }
     override suspend fun deleteConversation(id: String): String? = organizationChange("Could not remove this conversation. Stop active work and refresh before retrying.") {
         client().deleteConversation(id).requireSuccess(); refreshOrganization(); workspace.forgetConversation(id)
     }
@@ -586,6 +690,23 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         }
     }
 
+    override fun steerDraft() {
+        val current = _state.value
+        val chat = current.selectedConversationId
+        val run = current.draftSteeringRun.takeIf { current.draftSteeringChat == chat } ?: current.steeringRun.takeIf { current.steeringChat == chat } ?: return
+        if (current.sending || current.draft.isBlank() || current.attachments.isNotEmpty()) return
+        val id = UUID.randomUUID().toString()
+        val body = JSONObject().put("runId", run).put("operationId", id).put("text", current.draft.trim())
+        queueControl(chat, "steer", body, id)
+    }
+
+    override fun sendSteeringFollowup(message: ChatMessage) {
+        val current = _state.value
+        if (message.steering != "ended" || message.speakerId != current.currentProfile.id ||
+            current.messages.none { it.id == message.id } || !message.id.startsWith("steering:")) return
+        sendText(message.text, JSONObject().put("mode", "conversation"), "follow-" + message.id.removePrefix("steering:"))
+    }
+
     override fun sendDraft() {
         val current = _state.value
         if (current.sending || HouseholdCapability.Chat !in current.capabilities) return
@@ -594,10 +715,11 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         }
         val text = current.draft.trim().ifEmpty { if (current.attachments.isNotEmpty()) "Please review these attachments." else "" }
         if (text.isEmpty()) return
-        sendText(text, null)
+        val followup = current.endedSteerId?.takeIf { text == current.endedSteerDraft && current.attachments.isEmpty() }
+        sendText(text, null, followup)
     }
 
-    private fun sendText(text: String, metadata: JSONObject?) {
+    private fun sendText(text: String, metadata: JSONObject?, followupId: String? = null) {
         if (_state.value.sending) return
         val current = _state.value
         val approvalOnly = metadata?.has("approval") == true
@@ -610,7 +732,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
             _state.update { it.copy(statusNotice = "Choose an Only me conversation for this message mode.") }
             return
         }
-        val attachmentIds = if (approvalOnly) emptySet() else workspace.acceptedAttachmentIds()
+        val attachmentIds = if (approvalOnly || followupId != null) emptySet() else workspace.acceptedAttachmentIds()
         _state.update { it.copy(sending = true, statusNotice = "Preparing message…") }
         scope.launch {
             var saved = false
@@ -618,8 +740,8 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                 val conversationId = selectedConversation.ifEmpty {
                     createConversationNow(HouseholdRules.implicitConversationAudience(current))
                 }
-                val id = UUID.randomUUID().toString()
-                val request = if (approvalOnly) JSONObject(metadata.toString()).put("mode", "task") else workspace.messageMetadata(conversationId, attachmentIds, metadata, current)
+                val id = followupId ?: UUID.randomUUID().toString()
+                val request = if (followupId != null) JSONObject().put("mode","conversation") else if (approvalOnly) JSONObject(metadata.toString()).put("mode", "task") else workspace.messageMetadata(conversationId, attachmentIds, metadata, current)
                 if ((current.conversations.find { it.id == conversationId }?.agentId ?: current.currentProfile.agentId) == "main") request.put("contextMode", current.contextMode.wire)
                 val body = request.put("text", text).put("submissionId", id).toString()
                 val pending = PendingSubmission(id, conversationId, body, "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/messages",
@@ -629,7 +751,11 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                 timeline.add(id, conversationId, text, pending.displayTime, current.messages, pending.messageBaseline.toSet())
                 showLocal(conversationId)
                 if (!approvalOnly) workspace.clearAcceptedAttachments(attachmentIds)
-                if (metadata == null) workspace.consumeDraft(conversationId, text)
+                if (metadata == null) {
+                    workspace.consumeDraft(conversationId, text)
+                    workspace.rememberSteering(conversationId, null)
+                    _state.update { it.copy(draftSteeringRun=null,draftSteeringChat=null,endedSteerDraft=null,endedSteerId=null) }
+                }
                 _state.update { it.copy(replyingToQuestionId = null, interactionMode = family.hardy.home.model.InteractionMode.Conversation, statusNotice = "Sending…") }
                 submitPending(pending)
                 loadMessagesNow(conversationId)
@@ -653,6 +779,21 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         }
         response.requireSuccess()
         val envelope=runCatching { response.json() }.getOrNull()
+        if (pending.path.endsWith("/steer")) {
+            val state = envelope?.optJSONObject("result")?.optString("state")
+            require(state in setOf("waiting", "received", "ended"))
+            val text = JSONObject(pending.body).getString("text")
+            removePending(pending.id)
+            if (state != "ended") workspace.consumeDraft(pending.conversationId, text)
+            val endedText = text.takeIf { state == "ended" }
+            val endedId = ("follow-" + pending.id).takeIf { state == "ended" }
+            workspace.rememberSteering(pending.conversationId, null, endedText, endedId)
+            if (_state.value.selectedConversationId == pending.conversationId) {
+                _state.update { it.copy(draftSteeringRun=null, draftSteeringChat=null, endedSteerDraft = endedText, endedSteerId = endedId,
+                    statusNotice = when (state) { "received" -> "Steering received"; "ended" -> "This task has ended"; else -> "Awaiting Jarvis" }) }
+            }
+            return
+        }
         val receipt=envelope?.optJSONObject("receipt")?:envelope?.optJSONObject("result")?.optJSONObject("receipt")
         if(receipt!=null){
             if(!recordReceipt(receipt,pending))throw IllegalStateException("delivery_receipt_invalid")
@@ -680,7 +821,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
                 // Older text-only drafts remain retryable through the same message identity.
                 val body = it.optString("body").ifBlank { JSONObject().put("text", it.getString("text")).put("submissionId", id).put("mode", "task").toString() }
                 val path = it.optString("path").ifBlank { "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/messages" }
-                require(path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/messages" || path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/goal" || path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/cancel")
+                require(path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/messages" || path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/goal" || path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/cancel" || path == "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/steer")
                 PendingSubmission(id, conversationId, body, path, it.optString("phase", "pending"), it.optJSONObject("receipt")?.toString(), it.optJSONArray("messageBaseline").stringsSafe(), it.optString("displayTime"))
             }
         }.getOrDefault(emptyList())
@@ -784,6 +925,23 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         queueControl(current.selectedConversationId, "goal", JSONObject().put("goalId", goalId).put("operationId", id).put("issuedAtMs", System.currentTimeMillis()).put("action", action), id)
     }
 
+    override fun stopJarvis(snapshot: String) {
+        val server = _state.value.serverUrl
+        val owner = _state.value.currentProfile.id
+        scope.launch {
+            val result = runCatching {
+                val body = JSONObject().put("snapshot",snapshot).put("operationId",UUID.randomUUID().toString())
+                val reply = transport.request("POST","/v1/household/stop",body.toString()).requireSuccess().json()
+                if (reply.getInt("unconfirmed") > 0) "Some work still needs attention. Check Jarvis status."
+                else "Stopped ${reply.getInt("stopped")} work item(s)."
+            }.getOrElse { "Stop could not be confirmed. Check Jarvis status." }
+            if (_state.value.serverUrl == server && _state.value.currentProfile.id == owner) {
+                _state.update { it.copy(statusNotice = result) }
+                runCatching { readJarvisActivity() }
+            }
+        }
+    }
+
     override fun cancelTask() {
         val current = _state.value
         if (current.sending || (current.taskWorkspace.goalId == null && current.taskWorkspace.runId == null)) return
@@ -800,7 +958,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         scope.launch {
             runCatching {
                 val pending = PendingSubmission(id, conversationId, body.toString(), "/v1/conversations/${SignedHouseholdTransport.encode(conversationId)}/$action")
-                addPending(pending); submitPending(pending); workspace.refreshWorkspace(conversationId)
+                addPending(pending); submitPending(pending); loadMessagesNow(conversationId); workspace.refreshWorkspace(conversationId)
             }.onFailure { error -> _state.update { it.copy(statusNotice = friendlyClientError(error, "This request needs attention; refresh to retry")) } }
             _state.update { it.copy(sending = false) }
         }
@@ -837,7 +995,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
         pendingPreferences.edit().clear().commit()
         synchronized(pendingLock){receiptStates.clear()}
         workspace.clearPrivateState()
-        workspace.updateConversation(reset = true) { it.copy(currentProfile = placeholder, capabilities = emptySet(), conversations = emptyList(), folders = emptyList(), conversationQuery = "", contextMode = family.hardy.home.model.ContextMode.Fast, messages = emptyList(), draft = "", people = emptyList(), selectedConversationId = "", sending = false, deliveryNotices = emptyList(), connectionMode = ConnectionMode.NeedsEnrollment, statusNotice = "Connect this device using a new invitation") }
+        workspace.updateConversation(reset = true) { it.copy(currentProfile = placeholder, capabilities = emptySet(), conversations = emptyList(), folders = emptyList(), conversationQuery = "", contextMode = family.hardy.home.model.ContextMode.Fast, messages = emptyList(), draft = "", people = emptyList(), selectedConversationId = "", sending = false, deliveryNotices = emptyList(), connectionMode = ConnectionMode.NeedsEnrollment, serverUrl = identity.serverUrl, routeAction = null, routeLabel = null, statusNotice = "Connect this device using a new invitation") }
     }
 
     private fun startEvents() {
@@ -912,6 +1070,7 @@ class NetworkHouseholdRepository(context: Context) : HouseholdRepository {
     private fun JSONObject.toConversation(profileId: String = _state.value.currentProfile.id): ConversationSummary = ConversationSummary(
         id = getString("id"),
         title = getString("title"),
+        updatedAtMs = runCatching { java.time.Instant.parse(optString("updatedAt")).toEpochMilli() }.getOrDefault(0L),
         subtitle = "${displayTime(optString("updatedAt"))} · ${if (getString("audience") == "household") "Shared" else "Private"}",
         isShared = getString("audience") == "household",
         ownerProfileId = optString("ownerProfileId").takeIf { it.isNotBlank() },

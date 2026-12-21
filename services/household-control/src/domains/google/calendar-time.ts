@@ -1,5 +1,5 @@
 import { NativeDomainError } from "../native-contracts.ts";
-import { text, timezone, rfc3339Instant } from "../native-validation.ts";
+import { dateOnly, text, timezone, rfc3339Instant } from "../native-validation.ts";
 export {rfc3339Instant} from "../native-validation.ts";
 
 function localParts(epoch:number,zone:string):string {
@@ -38,4 +38,13 @@ export function calendarInstant(value:unknown,zone:string):string {
   const secondEpoch=epoch-((epoch%1000+1000)%1000);
   if(!resolveCalendarTime(input.slice(0,19),zone).candidates.some(candidate=>Date.parse(candidate.dateTime)===secondEpoch))throw new NativeDomainError("datetime_timezone_mismatch");
   return input;
+}
+
+/** Calendar stores civil dates with an exclusive end. Never truncate a timed event. */
+export function calendarDay(value:unknown,zone:string):string {
+  if(typeof value!=="string") throw new NativeDomainError("invalid_all_day_boundary");
+  if(/^\d{4}-\d{2}-\d{2}$/.test(value)) return dateOnly(value);
+  if(!/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value))
+    throw new NativeDomainError("invalid_all_day_boundary");
+  return dateOnly(calendarInstant(value,zone).slice(0,10));
 }

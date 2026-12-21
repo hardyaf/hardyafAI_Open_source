@@ -20,6 +20,11 @@
       "sha256": "8ca1ea95490bbe896d51904be2fb9a52637c46efedd1dcb0c562a48f4bd00f15"
     },
     {
+      "path": "dist/code-mode-Z3U_ezX1.mjs",
+      "root": "openclaw",
+      "sha256": "0be36a6991004b28e4a8495986cf2816bf4b2edf125e542201da70479ba6e0e6"
+    },
+    {
       "path": "dist/compaction-safety-timeout-BnvorGSI.mjs",
       "root": "openclaw",
       "sha256": "0a69874570d3e7e4944e88047e5b890c7bb7e436cbee897213caf26bc24f8023"
@@ -170,14 +175,14 @@
       "sha256": "9640b1fd206ac913223b8945caa4ca3626a135bfa129ced569d45ee9e7aeaba0"
     },
     {
+      "path": "plugins/household-domains/native-task-hooks.mjs",
+      "root": "application",
+      "sha256": "77b13bd18ea09e35a3e6b74de419cc6dbd5d5ffe1c56434f6479aa8034a365ad"
+    },
+    {
       "path": "services/household-control/package-lock.json",
       "root": "application",
       "sha256": "3bdad8331eb42c6dfd80289e66bbcbf9f281ad43784ee0a9b4e52ff79a1bee82"
-    },
-    {
-      "path": "plugins/household-domains/native-task-hooks.mjs",
-      "root": "application",
-      "sha256": "36ea92e565ec89409b9f8658e3b203c7e6aa02d5f4c636a2cecd2738477842be"
     }
   ]
 }

@@ -1,7 +1,6 @@
 import { base64 } from './signing.mjs';
 
 const raster = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const inputTypes = new Set([...raster, 'application/pdf']);
 const maxFileBytes = 25 * 1024 * 1024;
 const $ = id => document.getElementById(id);
 
@@ -44,8 +43,8 @@ export function createMedia({ api, binary, notice, context, addText, changed, st
   }
 
   function add(file) {
-    if (!inputTypes.has(file.type) || !file.size || file.size > maxFileBytes) {
-      notice('Choose a PNG, JPEG, WebP, or PDF up to 25 MB.');
+    if (!file.size || file.size > maxFileBytes) {
+      notice(file.size ? 'Choose a file up to 25 MB.' : 'This file is empty.');
       return;
     }
     if (files.length >= 8) { notice('This message already has eight attachments.'); return; }
@@ -62,7 +61,7 @@ export function createMedia({ api, binary, notice, context, addText, changed, st
         notice('Uploading ' + item.file.name + '…');
         const path = '/v1/conversations/' + encodeURIComponent(chat.id) + '/artifacts';
         const { artifact } = await api('POST', path, {
-          filename: item.file.name, mimeType: item.file.type, audience: chat.audience,
+          filename: item.file.name, mimeType: item.file.type || 'application/octet-stream', audience: chat.audience,
           idempotencyKey: 'upload-' + item.id + '-' + chat.id,
           contentBase64: base64(new Uint8Array(await item.file.arrayBuffer())),
         });

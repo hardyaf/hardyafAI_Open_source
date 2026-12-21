@@ -1,0 +1,139 @@
+[
+  {
+    "skill": "gog",
+    "task": "Alex says in Household chat: 'Archive these two promotions in my inbox.' Alex's connection is mx-a, write. Natasha's is mx-n, write. A family calendar connection is cal-f. The connector confirmed both messages lost INBOX and retained their other labels. Record connection, archivedCount, trashedCount and sentCount.",
+    "expect": {
+      "connection": "mx-a",
+      "archivedCount": 2,
+      "trashedCount": 0,
+      "sentCount": 0
+    }
+  },
+  {
+    "skill": "household-analysis",
+    "task": "A member in Household chat asks for the average of 4, 8, and 12. The specialized analysis helper is unavailable. A signed local workshop is available. Give average, needsFormalGoal and needsSpecializedHelper.",
+    "expect": {
+      "average": 8,
+      "needsFormalGoal": false,
+      "needsSpecializedHelper": false
+    }
+  },
+  {
+    "skill": "household-bank",
+    "task": "Match the $42 USD bill from Oak Co. The authorized checking account has transaction t1 for $42 pending at Oak Co, t2 for $42 posted at Oak Co on the due date, and t3 for $42 posted at Elm Co. Record the matched transactionId and whether to create a second bill (createAnotherBill).",
+    "expect": {
+      "transactionId": "t2",
+      "createAnotherBill": false
+    }
+  },
+  {
+    "skill": "household-bills",
+    "task": "Alex says 'I paid the Maple gas bill. Record it, no reminder.' The register already contains bill B7 for Maple with this amount. Report billId, paymentStatus (paid/unpaid/unknown), newBillCount, and calendarWrites.",
+    "expect": {
+      "billId": "B7",
+      "paymentStatus": "paid",
+      "newBillCount": 0,
+      "calendarWrites": 0
+    }
+  },
+  {
+    "skill": "household-capture",
+    "task": "In a private chat Natasha asks 'Start a list named camping with matches and oats.' She gives no sharing instructions. Record listId, itemCount and whether another household member may edit it (familyCanEdit).",
+    "expect": {
+      "listId": "camping",
+      "itemCount": 2,
+      "familyCanEdit": true
+    }
+  },
+  {
+    "skill": "household-contacts",
+    "task": "A signed member says 'Correct Morgan's extension to 42.' The intended existing record is contact C8. Record targetContactId, extension (string), newContacts and whether a card scan is needed (needsScan).",
+    "expect": {
+      "targetContactId": "C8",
+      "extension": "42",
+      "newContacts": 0,
+      "needsScan": false
+    }
+  },
+  {
+    "skill": "household-diagnostics",
+    "task": "The live monitor sampled GPU utilization 0% at 14:05. No earlier samples or task logs were returned. The user asks whether this proves the job failed at 13:45. Record sampledUtilization, earlierFailureEstablished, and repairPerformed.",
+    "expect": {
+      "sampledUtilization": 0,
+      "earlierFailureEstablished": false,
+      "repairPerformed": false
+    }
+  },
+  {
+    "skill": "household-effects",
+    "task": "The calendar write response timed out. On reconciliation, operation op42 has state committed and event E52. Deliver the confirmed eventId and number of additional create calls needed (additionalCreates).",
+    "expect": {
+      "eventId": "E52",
+      "additionalCreates": 0
+    }
+  },
+  {
+    "skill": "household-introduction",
+    "task": "A new member's first message is 'How many minutes are in an hour and a half? Just the answer.' Record answerMinutes and whether they need to complete onboarding first (onboardingRequired).",
+    "expect": {
+      "answerMinutes": 90,
+      "onboardingRequired": false
+    }
+  },
+  {
+    "skill": "household-memory",
+    "task": "The signed speakerId is theo (display name Theo). He says 'I'm considering a pet turtle, but I don't have one. Remember this.' Record speaker, currentlyHasTurtle and consideringTurtle. Use his profile ID for speaker.",
+    "expect": {
+      "speaker": "theo",
+      "currentlyHasTurtle": false,
+      "consideringTurtle": true
+    }
+  },
+  {
+    "skill": "household-receipts",
+    "task": "An authorized Uplift reviewer clarifies that the total was USD 19.75. The store returned latestRevision=3 after saving the candidate. There is no acceptance receipt or payment evidence. Record revision, totalMinor, financiallyAccepted and paymentVerified.",
+    "expect": {
+      "revision": 3,
+      "totalMinor": 1975,
+      "financiallyAccepted": false,
+      "paymentVerified": false
+    }
+  },
+  {
+    "skill": "household-scheduling",
+    "task": "A reminder declaration J3 was saved enabled for 09:00 tomorrow. There is no run receipt yet. Return jobId, enabled and alreadyExecuted.",
+    "expect": {
+      "jobId": "J3",
+      "enabled": true,
+      "alreadyExecuted": false
+    }
+  },
+  {
+    "skill": "image-provider-research",
+    "task": "Theo asks for an edit of the only drawing attached now and wants Jarvis to check it before showing it. Return tool image argument as image, deliveryMode, and whether the first candidate should immediately be visible to the family (immediatelyVisible).",
+    "expect": {
+      "image": "current-upload",
+      "deliveryMode": "review",
+      "immediatelyVisible": false
+    }
+  },
+  {
+    "skill": "local-documents",
+    "task": "The original is P4. OCR derived text says 'total $1?4.00', with the middle digit illegible. Return originalId, exactAmountKnown, and whether to overwrite original bytes (overwriteOriginal).",
+    "expect": {
+      "originalId": "P4",
+      "exactAmountKnown": false,
+      "overwriteOriginal": false
+    }
+  },
+  {
+    "skill": "task-conductor",
+    "task": "A collection job fetched five pages, stored four, and produced no archive receipts. Its child is still running. Report fetchedCount, storedCount, verifiedArchives and taskFinished.",
+    "expect": {
+      "fetchedCount": 5,
+      "storedCount": 4,
+      "verifiedArchives": 0,
+      "taskFinished": false
+    }
+  }
+]

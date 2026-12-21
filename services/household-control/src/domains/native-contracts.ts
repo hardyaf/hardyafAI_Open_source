@@ -11,6 +11,9 @@ export type NativeDeliveryTarget = { channel: string; to: string; accountId?: st
 export type NativeDomainContext = {
   requesterStores?:boolean;
   profileId: string; agentId: string; sessionKey: string; conversationId: string;
+  householdScheduleManagement?:boolean;
+  scheduleProposalSource?:string;
+  reportTargets?:(query:string)=>Array<NativeDeliveryTarget & {title:string}>;
   credentialAuthority?: { agentId?:string;sessionKey?:string;sessionId?:string;runId?:string;nativeRunId?:string|null;nativeGoalId?:string|null;nativeGoalStatus?:string|null;nativeSessionId?:string|null };
   audience: "private" | "household";
   allowedScopes: readonly NativeScope[];

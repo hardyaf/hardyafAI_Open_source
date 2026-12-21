@@ -43,3 +43,26 @@ test("connected timezone-only edits retain their requested zone and reject inter
  assert.equal(received.timeZone,"America/Chicago");assert.equal(matchesCalendarEvent(event(),{timeZone:"America/Chicago"}),false);
  await assert.rejects(domain.execute("household_calendar_update",{connectionId:"personal",eventId:"event-one",scope:"all",allDay:true,operationId:"type-only"},context),/invalid_google_write/);
 });
+
+test("all-day cron and app writes accept verified local midnight without shifting civil dates",async()=>{
+  const sent:any[]=[];
+  const domain=new GoogleDomain({timeZone:"America/New_York"},{runJson:async()=>{throw Error("unexpected");}},
+    {write:async(_id:string,_tool:string,args:any)=>{sent.push(args);return {state:"committed"};}} as any);
+  const args={connectionId:"family",operationId:"calendar-fixture",summary:"Journal",allDay:true,
+    start:"2026-12-15T00:00:00-05:00",end:"2026-12-16T00:00:00-05:00"};
+  for(const sessionKey of ["agent:main:cron:fixture","agent:main:app:fixture"]){
+    const context:any={sessionKey,audience:"household",requesterStores:true,assertCurrent(){}};
+    await domain.execute("household_calendar_create",args,context);
+    await domain.execute("household_calendar_create",{...args,start:"2026-12-15",end:"2026-12-16"},context);
+    assert.deepEqual(sent.at(-1),sent.at(-2));
+    assert.equal(sent.at(-1).end,"2026-12-16");
+    await domain.execute("household_calendar_update",{...args,eventId:"event-one",scope:"all",
+      start:"2026-03-08T00:00:00.000-05:00",end:"2026-03-09T00:00:00-04:00"},context);
+    assert.equal(sent.at(-1).start,"2026-03-08");assert.equal(sent.at(-1).end,"2026-03-09");
+    for(const start of ["2026-12-15T01:00:00-05:00","2026-12-15T00:00:00.001-05:00","bad",null])
+      await assert.rejects(domain.execute("household_calendar_create",{...args,start},context),/invalid_all_day_boundary/);
+    await assert.rejects(domain.execute("household_calendar_create",{...args,start:"2026-12-15T00:00:00Z"},context),/datetime_timezone_mismatch/);
+    await assert.rejects(domain.execute("household_calendar_create",{...args,end:args.start},context),/calendar_end_must_follow_start/);
+  }
+  assert.equal(sent.length,6);
+});

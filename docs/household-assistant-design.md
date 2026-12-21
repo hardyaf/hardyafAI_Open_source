@@ -31,7 +31,7 @@ The source project is this OpenClaw repository. The current implementation and e
 | Computation | Prior context work deferred arbitrary tool/turn/concurrency caps. Preserve useful continuation, cancellation and no-progress detection. |
 | Build and testing order | Build the whole planned system in integration slices; run deployment/startup checks between slices and functionality testing after the complete build. |
 
-Prior owner intent also permits ordinary personal mail sending without a blanket approval for every message. That future product intent does not change today's read-only Gmail grant or authorize sending a particular message without a request or standing rule.
+The owner can enable Gmail inbox management in Connections for a specific mailbox. Jarvis can file mail, manage drafts and maintain filters. The protected credential adapter blocks mail sending and automatic forwarding.
 
 ## Skills and accurate execution
 
@@ -143,7 +143,7 @@ Expose composable operations for source evidence, local OCR, project context, du
 
 The current real OCR adapter uses a cloud provider. The agreed integration default is local processing; a cloud exception requires explicit approval. Validate a local adapter against receipt totals, dates, vendors, line items and project mapping. Do not equate business-card accuracy or successful PDF text extraction with accounting accuracy.
 
-Existing Gmail intake uses a modify grant and marks processed mail read. That mailbox/effect scope is separate from the assistant's household read-only inbox. Prefer an explicit attachment handoff or clearly grant the receipt inbox behavior; do not silently inherit those permissions.
+Existing Gmail intake uses a modify grant and marks processed mail read. That mailbox/effect scope is separate from the signed speaker’s connected mailbox. Prefer an explicit attachment handoff or clearly grant the receipt inbox behavior; do not silently inherit those permissions.
 
 The agreed [receipt reasoning and acceptance policy](receipt-acceptance-policy.md) distinguishes processed execution from provisional and accepted financial state. Clear receipts accept automatically after source-grounded checks and readback. Jarvis may resolve issues autonomously using authorized evidence and context; unresolved amounts, projects, duplicates or reconciliation become visible review items. Existing HTML review and parser accepted/match flags do not implement that policy. Preserve revisions/corrections and use accepted-only final reports.
 

@@ -93,7 +93,9 @@ def evidence_add(store, principal, params, operation_id, trusted=False):
         require(kind == "user_statement" and principal.can_review, "receipt_review_not_authorized", 403)
         require(isinstance(clarification, dict) and set(clarification) == {"receiptId", "revision", "rationale", "ambiguity"})
         require(clarification["receiptId"] == receipt_id, "receipt_review_binding_mismatch", 403)
-        bounded_int(clarification["revision"], 1); text(clarification["rationale"], 2000)
+        # Fresh intake has revision zero. The transaction below checks the actual receipt.
+        bounded_int(clarification["revision"])
+        text(clarification["rationale"], 2000)
         require(clarification["ambiguity"] in {"clear", "uncertain"})
         fields = facts.get("interpretedFields", [])
         require(isinstance(fields, list) and len(fields) <= 5)

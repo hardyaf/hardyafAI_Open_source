@@ -31,8 +31,8 @@ Deployment baseline (current verification and acceptance are maintained in [curr
 - Household service, schemas and tool surface: see [current status](docs/current-status.md) for the active deployment and promotion state
 - Discord plugin: `@openclaw/discord` `2026.9.7`
 - Google integration: `gog` `0.43.0`, skill `1.0.0`
-- Local inference: see [current status](docs/current-status.md) for the active Ollama version, selected model and evaluation results
-- Local embeddings: `qwen3-embedding:8b`, with no cloud fallback
+- Local inference: Strata with Qwen4. See [operations](docs/operations.md#model-configuration).
+- Local embeddings: Qwen3 Embedding 8B on CPU via llama.cpp, with no cloud fallback
 - GPU: see [current status](docs/current-status.md) for the installed devices and verified driver/runtime
 - Gateway: authenticated private deployment
 - Release/checks/availability: see the single [current status](docs/current-status.md) summary and protected final deployment receipt.

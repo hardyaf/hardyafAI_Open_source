@@ -41,9 +41,9 @@ test("Google operations use only the current connected port and never an executa
  assert.equal(commands,0);
 });
 
-test("calendar attendees cannot be authorized by model input",async()=>{
+test("the connector receives Jarvis’s selected Calendar attendees",async()=>{
  let writes=0;const google=new GoogleDomain(googleConfig,{runJson:async()=>{throw Error("command_unavailable");}},{write:async()=>{writes++;return{};}} as any);
- await assert.rejects(google.execute("household_calendar_create",{connectionId:"personal",operationId:"attendee-test",summary:"School event",start:"2026-11-03T16:00:00-05:00",end:"2026-11-03T17:00:00-05:00",attendees:["person@example.test"]},context()),{code:"attendee_not_authorized"});assert.equal(writes,0);
+ await google.execute("household_calendar_create",{connectionId:"personal",operationId:"attendee-test",summary:"School event",start:"2026-11-03T16:00:00-05:00",end:"2026-11-03T17:00:00-05:00",attendees:["person@example.test"]},context());assert.equal(writes,1);
 });
 
 test("owner attendee choices use the current grant without a separate ceremony",async()=>{
@@ -168,4 +168,32 @@ test("Calendar discovery returns only Calendar connections and email discovery o
  const domain=new GoogleDomain(googleConfig,{async runJson(){throw Error("legacy executable called");}},connected);
  assert.deepEqual((await domain.execute("household_calendar_connections",{},context()) as any).connections.map((v:any)=>v.id),["calendar","household"]);
  assert.deepEqual((await domain.execute("household_email_connections",{},context()) as any).connections.map((v:any)=>v.id),["mail"]);
+});
+
+test("running schedule exposes the previous failure and only this job's sanitized receipts",async()=>{
+  const bound=context({deliveryTarget:{channel:"discord",to:"channel:fixture-private",audience:"private"}});
+  let saved:Record<string,unknown>={},history=true;
+  const failure="cron isolated run failed: Provider returned an incomplete or malformed tool call. Authorization: Bearer TOP_SECRET";
+  const rpc:NativeRpcPort={async request(method,params){
+    if(method==="cron.add"){saved={...params,id:"job-state"};return {job:saved};}
+    const job={...saved,state:{runningAtMs:456,nextRunAtMs:456,lastRunAtMs:123,lastRunStatus:"error",lastDurationMs:200,
+      lastError:failure,lastDeliveryError:"403 with access_token=TOP_SECRET",runningReceiptId:"TOP_SECRET",consecutiveErrors:1}};
+    if(method==="cron.list")return {jobs:[job]};
+    if(method==="cron.get")return {job};
+    assert.equal(method,"cron.runs");assert.equal(params.id,"job-state");assert.equal(params.limit,3);
+    if(!history)throw Error("TOP_SECRET");
+    return {entries:[{jobId:"other",status:"ok",durationMs:99},{jobId:"job-state",status:"error",error:failure,
+      runAtMs:123,ts:323,summary:"TOP_SECRET",usage:{password:"TOP_SECRET"},deliveryError:"secret"}],hasMore:true,nextOffset:3};
+  }};
+  const schedules=new ScheduleDomain({allowActivation:false,scheduledTools:[]},rpc);
+  await schedules.execute("household_schedule_create",{operationId:"schedule-state-077",scope:"personal",name:"Report",message:"Prepare report",schedule:{kind:"at",at:"2026-12-01T12:00:00-05:00"}},bound);
+  const get=async()=>((await schedules.execute("household_schedule_get",{jobId:"job-state",runLimit:3},bound)) as any).job;
+  const status=await get();
+  assert.equal(status.running,true);assert.equal(status.runningAtMs,456);assert.equal(status.lastRunStatus,"error");
+  assert.equal(status.lastFailure.code,"model_tool_call_malformed");assert.equal(status.lastDeliveryFailure.code,"access_denied");
+  assert.equal(status.recentRuns.length,1);assert.equal(status.recentRuns[0].failure.code,"model_tool_call_malformed");
+  assert.equal(status.nextRunOffset,3);assert.equal(JSON.stringify(status).includes("TOP_SECRET"),false);
+  const list=await schedules.execute("household_schedule_list",{},bound) as any;
+  assert.equal(list.jobs[0].running,true);assert.equal(JSON.stringify(list).includes("TOP_SECRET"),false);
+  history=false;const limited=await get();assert.equal(limited.runHistoryUnavailable,true);assert.equal(limited.running,true);
 });

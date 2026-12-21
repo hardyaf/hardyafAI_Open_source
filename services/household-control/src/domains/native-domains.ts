@@ -9,6 +9,9 @@ export {WorkspaceMemorySources} from "./memory/source-files.ts";
 export type {NativeMemorySources,MemorySource,MemorySourceInput} from "./memory/source-files.ts";
 export {scheduleTools,ScheduleDomain} from "./scheduling/index.ts";
 export type {ScheduleDomainConfig} from "./scheduling/index.ts";
+export {fitbitTools,FitbitDomain} from "../fitbit/domain.ts";
+export type {FitbitControllerRunner} from "../fitbit/domain.ts";
+export type {FitbitHealthPort,FitbitHealthIdentity,FitbitCivilRange,FitbitHealthSourceFamily} from "../fitbit/health.ts";
 export {NativeDomainError} from "./native-contracts.ts";
 export type {NativeDomainContext,NativeToolDescriptor,NativeRpcPort,NativeJsonRunner} from "./native-contracts.ts";
 

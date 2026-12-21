@@ -26,7 +26,9 @@ export function registerNativeAppChannel(api,{ensureOwned}){
       const {to,accountId,text,deliveryId}=params??{};
       if(typeof text!=='string'||!text.trim()||typeof deliveryId!=='string'||!/^app-notice-[a-f0-9]{64}$/.test(deliveryId))throw Error('invalid_app_delivery');
       const owned=await ensureOwned();
-      const conversation=owned.runtime.appDeliveryConversation(to,accountId);
+      const previous=owned.runtime.findAppNotification(deliveryId,to,accountId);
+      if(previous){respond(true,{messageId:previous.message_id,sentAt:Date.parse(previous.created_at)});return;}
+      const conversation=await owned.runtime.prepareAppDeliveryConversation(to,accountId);
       const cfg=api.runtime.config.current(),agentId=conversation.agentId;
       const sessionKey=conversation.sessionKey.startsWith('agent:')?conversation.sessionKey:'agent:'+agentId+':'+conversation.sessionKey;
       const sessions=api.runtime.agent.session;
@@ -35,7 +37,7 @@ export function registerNativeAppChannel(api,{ensureOwned}){
       const result=await sessions.runWithWorkAdmission({storePath,sessionKey},async signal=>{
         const entry=await sessions.getSessionEntryAsync({storePath,sessionKey,agentId,readConsistency:'latest'});
         if(!entry?.sessionId)throw Error('app_conversation_session_unavailable');
-        owned.runtime.appDeliveryConversation(to,accountId);
+        if(owned.runtime.appDeliveryConversation(to,accountId).id!==conversation.id)throw Error("app_delivery_destination_changed");
         return append({sessionKey,sessionId:entry.sessionId,storePath,agentId,text,signal,idempotencyKey:deliveryId,config:cfg,
           deliveryMirror:{kind:'plugin-notice',pluginId:'hardy-household',type:'scheduled-reminder',data:{}}});
       });

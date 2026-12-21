@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { isIP } from "node:net";
 import { HouseholdDatabase } from "../database.ts";
+import { ScheduleCapabilities, capabilityPath } from "../domains/scheduling/capability.ts";
 import { DeviceAuthenticator } from "../device-auth.ts";
 import { createSecureListener } from "../platform/secure-listener.ts";
 import { createHomeAssetRoutes } from "../client-views/static.ts";
@@ -21,6 +22,8 @@ import { BitwardenConnectionsVault } from "./vault.ts";
 import { createGoogleProvider } from "./google.ts";
 import { DestinationCatalog } from "./destination-catalog.ts";
 import { createConnectionsRoutes } from "./routes.ts";
+import { ticketRoute } from "./ticket-board.ts";
+import {installedRuntimeIdentity} from "../runtime-identity.ts";
 
 const maximumCredentialBytes = 96 * 1024;
 const auditScript = "/opt/hardy-home-credentials/source/deploy/hardybot/credential-audit.py";
@@ -89,12 +92,14 @@ export function createCredentialIngress(options: {
     throw new Error("credential_public_origin_invalid");
   const authenticator = new DeviceAuthenticator({ database: options.database });
   const homeAssets = createHomeAssetRoutes({ root: options.homeRoot });
-  const assertCurrent = (context: { profile: { id: string }; device: { deviceId: string; kind: string } }) => {
+  const buildIdentity=installedRuntimeIdentity();
+  const assertCurrent = (context: { profile: { id: string }; device: { deviceId: string; kind: string } }, website = false) => {
     const device = options.database.getDevice(context.device.deviceId);
     const profile = options.database.getProfile(context.profile.id);
     if (context.device.kind !== "signed" || !device || device.status !== "active" ||
         device.deviceKind !== "personal" || device.profileId !== context.profile.id ||
-        profile?.role !== "admin" || !profile.capabilities.includes("manageAccess"))
+        !profile || ["paused","offline"].includes(profile.status) || (website ? !profile.capabilities.includes("chat") :
+          profile.role !== "admin" || !profile.capabilities.includes("manageAccess")))
       throw Object.assign(new Error("connection_owner_required"), { statusCode: 403 });
   };
   const connections = createConnectionsRoutes({ service: options.service, plaid: options.plaid, catalog:options.catalog, assertCurrent });
@@ -102,6 +107,14 @@ export function createCredentialIngress(options: {
     let bytes: Buffer | undefined;
     try {
       const url = new URL(request.url ?? "/", options.publicOrigin);
+      if(buildIdentity(request,response,url))return;
+      if (await ticketRoute(request,response,url,options.homeRoot,async()=>bytes=await credentialBody(request),data=>{
+        const device=authenticator.authenticate(request,url.pathname+url.search,data);
+        const profile=device && options.database.getProfile(device.profileId);
+        if(!device || !profile || profile.id!=="alex")return "Viewer";
+        assertCurrent({device,profile});
+        return "Alex";
+      })) return;
       if (url.pathname === "/v1/connections" || url.pathname.startsWith("/v1/connections/")) {
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("Referrer-Policy", "no-referrer");
@@ -114,7 +127,16 @@ export function createCredentialIngress(options: {
         const profile = device ? options.database.getProfile(device.profileId) : undefined;
         if (!device || !profile) { sendJson(response, 401, { error: "device_not_enrolled" }); return; }
         const context = { profile, device };
-        assertCurrent(context);
+        if (url.pathname===capabilityPath && !url.search) {
+          assertCurrent(context,true);
+          options.service.assertSecure();
+          const ledger=new ScheduleCapabilities(options.database);
+          if(request.method==="GET" && !bytes.length)sendJson(response,200,{grants:ledger.list(profile.id)});
+          else if(request.method==="POST")sendJson(response,200,{grant:ledger.decide(profile.id,device.deviceId,bytes,request.headers)});
+          else sendJson(response,405,{error:"method_not_allowed"});
+          return;
+        }
+        assertCurrent(context, /^\/v1\/connections\/website(?:\/connection-[a-f0-9]{32})?$/.test(url.pathname));
         if (await connections.route(request, response, url, bytes, context)) return;
         sendJson(response, 404, { error: "connection_route_not_found" });
         return;
@@ -165,6 +187,17 @@ async function main() {
   secure.listen(Number(process.env.PORT ?? "8443"), process.env.BIND_ADDRESS ?? "0.0.0.0",
     () => {
       process.stdout.write("Hardy Home protected connections listener ready\n");
+      const rows=database.domainConnection().prepare(`SELECT id,owner_profile_id FROM credential_connections WHERE kind='google'
+        AND status='unknown' AND preset NOT IN ('household_calendar_manage','household_calendar_read')`).all();
+      for(const row of rows){
+        const current=()=>{
+          const profile=database.getProfile(String(row.owner_profile_id));
+          if(!profile || ["paused","offline"].includes(profile.status))throw new ConnectionsError("connection_not_available",403);
+        };
+        void service.verifyGoogleConnection(String(row.owner_profile_id),String(row.id),current).then(
+          ()=>console.info("personal_google_oauth",row.id,"connected"),
+          error=>console.info("personal_google_oauth",row.id,error instanceof ConnectionsError?error.code:"check_unavailable"));
+      }
       const {householdCalendarOwnerProfileId:owner,account,calendarId} = configuration.google;
       if (!owner) return;
       const current = () => {

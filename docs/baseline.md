@@ -1,4 +1,5 @@
 # Redacted pre-cutover baseline
+> **Historical record — model baseline retired 2026-12-17 (HH-MODEL-RETIRE-001).** Every chat profile now runs `strata/qwen4-35b-a3b-256k`; `ollama/gpt-oss:20b` is removed from all profiles. References below to Ollama chat models describe the retired baseline and are preserved as the dated record; see [operations](operations.md) for current configuration.
 
 > Deployment host/account identifiers are redacted. Example addresses use
 > `example.invalid`; paths use `$HOME`. Set actual connection, account and

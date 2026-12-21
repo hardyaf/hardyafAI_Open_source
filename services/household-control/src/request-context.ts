@@ -18,6 +18,10 @@ export type MessageTaskContext = {
   sourceReferenceId?: string;
   /** Trusted native job snapshot only; HTTP parsing never accepts these grants. */
   scheduledTools?: string[];
+  scheduledFamilyWorkshop?: boolean;
+  scheduledMemberGrant?: string;
+  scheduledCapability?: {service:"gmail"|"calendar"|"google"; connectionId:string; permissions:import("./domains/scheduling/capability.ts").Scope[]};
+  scheduledUnavailableTools?: string[];
   scheduledRevision?: string;
   /** Trusted owner-assigned lineage/routes. The HTTP parser never copies these fields. */
   independentTopicOf?:string;
@@ -25,6 +29,7 @@ export type MessageTaskContext = {
   questionRootSourceId?:string;
   scheduledScope?:"personal"|"household";
   scheduledDelivery?:{mode:"none"}|({mode:"announce"}&import("./domains/native-contracts.ts").NativeDeliveryTarget);
+  scheduledRouteProfileId?:string;
   focus?: { kind: "contact" | "receipt" | "wiki" | "list_item"; id: string; revision?: number; scope?: "personal" | "household" };
   approval?: { questionId: string; decision: "approve" | "reject" };
   origin?: { kind: "discord" | "scheduled"; externalUserId?: string; channelId?: string; jobId?: string; sourceId: string; shared: boolean; confirmedHuman?:boolean };
@@ -61,6 +66,10 @@ export function parseMessageTaskContext(body: Record<string, unknown>): MessageT
 }
 
 export const executionAuthorityMigration = `
+CREATE TABLE IF NOT EXISTS schedule_member_grants (
+ id TEXT PRIMARY KEY, profile_id TEXT NOT NULL, device_id TEXT NOT NULL, source_id TEXT NOT NULL,
+ definition_digest TEXT NOT NULL, job_id TEXT, mailbox_id TEXT, created_at TEXT NOT NULL, revoked_at TEXT
+);
 CREATE TABLE IF NOT EXISTS native_execution_grants (
  native_session_key TEXT PRIMARY KEY, root_session_key TEXT NOT NULL,
  root_submission_id TEXT NOT NULL REFERENCES submissions(id), parent_session_key TEXT,
@@ -127,6 +136,16 @@ export class ExecutionAuthorityRepository {
       AND root_session_key=? AND parent_session_key=? AND native_goal_id IS ? AND mode=?`)
       .run(sessionId,new Date().toISOString(),sessionKey,agentId,runId,grant!.sourceId,grant!.rootSessionKey,grant!.parentSessionKey,grant!.goalId,grant!.mode);
     if(result.changes!==1)refuse();assertCurrent();
+  }
+  private childReturnKey(sourceId:string,sessionKey:string,runId:string){
+    return "helper-return:"+this.hash([sourceId,sessionKey,runId]);
+  }
+  childReturned(conversationId:string,sourceId:string,sessionKey:string,runId:string):boolean {
+    const key=this.childReturnKey(sourceId,sessionKey,runId);
+    return this.control(key,conversationId,{sourceId,sessionKey,runId})!==null;
+  }
+  recordChildReturn(conversationId:string,sourceId:string,sessionKey:string,runId:string,returnRunId:string) {
+    this.recordControl(this.childReturnKey(sourceId,sessionKey,runId),conversationId,{sourceId,sessionKey,runId},{returnRunId});
   }
   control(operationId:string,conversationId:string,request:unknown):unknown|null {
     const row=this.db.prepare("SELECT * FROM control_receipts WHERE operation_id=?").get(operationId) as Record<string,unknown>|undefined;

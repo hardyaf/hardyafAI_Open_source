@@ -57,5 +57,4 @@ def configure(config):
     tools=config.setdefault('tools',{});tools.setdefault('exec',{})['timeoutSeconds']=0
     tools.setdefault('web',{}).setdefault('fetch',{}).update(maxChars=0,maxCharsCap=0,maxResponseBytes=0)
     tools['web'].setdefault('search',{}).pop('maxResults',None)
-    config.get('models',{}).get('providers',{}).get('ollama',{}).pop('timeoutSeconds',None)
     return config

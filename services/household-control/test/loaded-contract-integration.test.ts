@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, rm, symlink, unlink } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -11,12 +12,13 @@ import type { OpenClawAgentAdapter } from "../src/openclaw-adapter.ts";
 import { ArtifactStore } from "../src/platform/artifacts.ts";
 import { ArtifactDocumentAccess } from "../src/domains/documents/index.ts";
 import { buildNativeExecutionProfiles } from "../src/platform/native-execution.ts";
+import { buildWorkshopProfile } from "../src/platform/workshop-profile.ts";
 import { projectNativeProgressPlan } from "../src/task-flow/native-progress-policy.ts";
 import type { HouseholdNativeProgress } from "../src/domain.ts";
 
 const sourceText = "Theo Fixture likes blue.";
 async function fixture(activeGoal = false,nativeSandboxCheck?:(sessionKey:string,agentId:string)=>Promise<void>,
-  source: { workshop?: boolean; audience?: "private" | "household"; mode?: "normal" | "brain_dump" | "diagnostic"; documentReader?: boolean } = {}) {
+  source: { familyMember?: boolean; workshop?: boolean; audience?: "private" | "household"; mode?: "normal" | "brain_dump" | "diagnostic"; documentReader?: boolean } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "hardy-loaded-integration-"));
   const skills = path.join(directory, "skills"), workspace = path.join(directory, "workspace");
   await mkdir(skills); await mkdir(workspace);
@@ -26,17 +28,19 @@ async function fixture(activeGoal = false,nativeSandboxCheck?:(sessionKey:string
   await writeFile(path.join(skills, "household-domains.json"), JSON.stringify({ schemaVersion: 1,
     domains: Object.fromEntries(Object.keys(instructions).map(id => [id, { path: id + ".md" }])) }));
   const database = new HouseholdDatabase(":memory:"), sql = database.domainConnection();
-  sql.prepare("INSERT INTO devices(id,profile_id,display_name,public_key_der_base64,status,enrolled_at) VALUES('fixture-device','alex','Fixture','not-a-real-key','active',?)").run(new Date().toISOString());
-  const conversation = { id: "contract-conversation", ownerProfileId: "alex", agentId: "main", sessionKey: "hardy-home:contract-test", title: "Contract fixture", presetId: null, audience: source.audience ?? "private", updatedAt: new Date().toISOString() };
+  const actor=source.familyMember?"natasha":"alex";
+  if (source.familyMember) database.setProfileStatus(actor,"available","Signed family test");
+  sql.prepare("INSERT INTO devices(id,profile_id,display_name,public_key_der_base64,status,enrolled_at) VALUES('fixture-device',?,'Fixture','not-a-real-key','active',?)").run(actor,new Date().toISOString());
+  const conversation = { id: "contract-conversation", ownerProfileId: source.audience==="household"?"alex":actor, agentId: "main", sessionKey: source.familyMember?"hardy-home:family:contract-conversation":"hardy-home:contract-test", title: "Contract fixture", presetId: null, audience: source.audience ?? "private", updatedAt: new Date().toISOString() };
   database.insertConversation(conversation);
-  database.submissions.enqueue({ submissionId: "fixture-source", conversationId: conversation.id, profileId: "alex", agentId: "main",
+  database.submissions.enqueue({ submissionId: "fixture-source", conversationId: conversation.id, profileId: actor, agentId: "main",
     textHash: createHash("sha256").update(sourceText).digest("hex"), requestHash: "fixture-request", payload: { kind: "message", text: sourceText, ...(activeGoal ? { goalStart: { issuedAtMs: Date.now() } } : {}) }, originDeviceId: "fixture-device", taskContext: { mode: source.mode && source.mode !== "normal" ? source.mode : activeGoal ? "task" : "conversation" } });
   assert.equal(database.getSubmissionDomainBinding("fixture-source")!.goalBound, activeGoal, "Fixture retains real atomic goal-start admission semantics");
   const claim = database.submissions.claimNext(2, 120000)!;
   database.submissions.accepted(claim.receipt.submissionId, claim.leaseToken!, { ...claim.receipt, status: "running", runId: "root-run", goalId: activeGoal ? "original-goal" : null });
   const grant = { enabled: true, domains: ["memory", "contacts", "documents", "lists", "analysis"], scopes: ["personal", "household"] as Array<"personal" | "household">,
     contactEditing: true, projectCodes: [], canManageProjects: false, canReviewReceipts: false, allowedAttendees: [], sharedDomains: ["memory", "contacts", "documents", "lists", "analysis"] };
-  const configuration: DomainConfiguration = { version: 1, profiles: { alex: grant },
+  const configuration: DomainConfiguration = { version: 1, profiles: { [actor]: grant },
     capture: { python: process.env.HARDY_TEST_PYTHON ?? "/usr/bin/python3", script: path.resolve(import.meta.dirname, "../../../skills/household-capture/scripts/capture.py"), workspaces: { main: workspace } },
     google: { gogBinary: "/unused/gog", account: "fixture@example.test", client: "fixture", calendarId: "fixture", timezone: "UTC" },
     memory: { workspaces: { main: workspace }, sharedAgentId: "main", wikiVaults: { main: path.join(directory, "wiki") } },
@@ -96,7 +100,9 @@ async function fixture(activeGoal = false,nativeSandboxCheck?:(sessionKey:string
     requestDomainCapability: async () => { reads++; return { status: "ready" }; } } as unknown as OpenClawAgentAdapter;
   const artifacts = new ArtifactStore({ root: path.join(directory, "artifacts") });await artifacts.initialize();
   if(source.workshop)configuration.execution.workshop={ownerProfileId:"alex",image:"workshop-fixture",dataRoot:path.join(directory,"workshop"),sandboxRoot:path.join(directory,"workshop/sandboxes")};
-  const runtime = new HouseholdDomainRuntime({ database, adapter, artifacts, configuration, nativeSandboxCheck });
+  if (source.familyMember) configuration.requesterStorePolicy=true;
+  const runtime = new HouseholdDomainRuntime({ database, adapter, artifacts, configuration, nativeSandboxCheck,
+    householdFinancePath:source.familyMember?path.join(directory,"household-finance.sqlite"):undefined });
   const rootGrant = { sessionKey: conversation.sessionKey, rootSessionKey: conversation.sessionKey, sourceId: "fixture-source", parentSessionKey: null,
     agentId: "main", sessionId: "root-session", goalId: activeGoal ? "original-goal" : null, runId: "root-run", mode: source.mode ?? "normal" };
   runtime.admission.authority.bind(rootGrant);
@@ -173,7 +179,7 @@ test("trusted native analysis hook admits only the exact current confined child 
     const binding=await f.runtime.getTaskContext(hook);
     assert.equal(binding.execution.sandboxed,false);
     assert.equal(binding.execution.workspaceDir,undefined);
-    const native={agents:{defaults:{model:"ollama/fixture"},entries:buildNativeExecutionProfiles({analysisWorkspace:f.workspace,
+    const native={agents:{defaults:{model:"strata/qwen4-35b-a3b-256k"},entries:buildNativeExecutionProfiles({analysisWorkspace:f.workspace,
       diagnosticWorkspace:f.workspace,image:f.configuration.execution.sandboxImage,sandboxUser:"1000:1000"})}};
     await writeFile(f.configuration.execution.nativeConfigPath,JSON.stringify(native));
     const guard=(toolName:string,params:Record<string,unknown>={},current=binding)=>f.runtime.taskGuard(current,{toolName,params},hook);
@@ -224,6 +230,83 @@ test("a workshop child can finish without a tool call or formal goal and wake it
     assert.equal((await f.runtime.getTaskContext(wake)).task.native.goalId,null);
   }finally{await f.close();}
 });
+
+test("member with store grants can file and correct household finances and contacts in one signed turn",async()=>{
+  const f=await fixture(false,undefined,{familyMember:true,workshop:true,audience:"household"});
+  try {
+    f.configuration.profiles.natasha.domains.push("receipts");
+    const call=async(name:string,args:Record<string,unknown>)=>{
+      const result=await f.runtime.execute(name,args,f.context) as any;
+      return result.result ?? result;
+    };
+    const summary={vendor:"Example",date:"2026-12-09",currency:"USD",totalMinor:250};
+    const entry=await call("household_receipts_household_write",{summary});
+    const corrected=await call("household_receipts_household_write",{captureId:entry.capture.id,summary:{...summary,totalMinor:275}});
+    assert.ok(corrected.historyArtifactId);
+    assert.equal((await call("household_receipts_household_read",{captureId:entry.capture.id})).capture.totalMinor,275);
+    const created=await call("household_contacts_save",{fields:{full_name:["Morgan Fixture"]},audience:"household"});
+    assert.equal(created.contact.fields.full_name[0],"Morgan Fixture");
+    f.configuration.profiles.natasha.contactEditing=false;
+    await assert.rejects(call("household_contacts_save",{fields:{full_name:["Case Two"]}}));
+  } finally { await f.close(); }
+});
+
+test("signed Uplift reviewer can clarify an accessible receipt in chat without a review card",async()=>{
+  const f=await fixture(false,undefined,{familyMember:true,workshop:true,audience:"household"});
+  try {
+    const grant=f.configuration.profiles.natasha;
+    grant.domains.push("receipts");grant.canReviewReceipts=true;
+    const config=f.configuration.uplift;
+    config.moduleRoot=path.resolve(import.meta.dirname,"../../../integrations/uplift");
+    config.python=process.env.HARDY_TEST_PYTHON??"/usr/bin/python3";
+    const options={cwd:config.moduleRoot,env:{...process.env,UPLIFT_DATABASE:config.database,UPLIFT_VAULT_ROOT:config.vaultRoot},encoding:"utf8" as const};
+    execFileSync(config.python,["-m","uplift_finance_bridge","--init"],options);
+    const bytes=Buffer.from("%PDF-1.7 fixture"),sha=createHash("sha256").update(bytes).digest("hex");
+    const source={artifactId:"artifact-"+sha,contentBase64:bytes.toString("base64"),sha256:sha,filename:"fixture.pdf",mimeType:"application/pdf"};
+    const packet={version:1,operation:"source.intake",operationId:"fixture-intake",params:{source},context:{actorId:"natasha",projectCodes:[],canReview:true,canManageProjects:false}};
+    const intake=JSON.parse(execFileSync(config.python,["-m","uplift_finance_bridge"],{...options,input:JSON.stringify(packet)}));
+    const args={receiptId:intake.result.receipt.receiptId,quote:sourceText,clarification:{fields:[{field:"vendor",value:"Theo Fixture",rationale:"Named in the current statement",ambiguity:"clear"}],rationale:"Read the provided name",ambiguity:"clear"}};
+    const result:any=await f.runtime.execute("household_receipts_record_user_statement",args,f.context);
+    assert.ok(result.result.evidenceId);
+    await assert.rejects(f.runtime.execute("household_receipts_record_user_statement",{...args,quote:"no such statement"},f.context),{code:"receipt_user_quote_not_grounded"});
+  } finally {await f.close();}
+});
+
+for (const audience of ["private","household"] as const) {
+  test("signed family member chooses a local helper and resumes in "+audience+" chat without a goal",async()=>{
+    const f=await fixture(false,async()=>{}, {workshop:true,familyMember:true,audience});
+    try {
+      const config={agents:{entries:{main:{...buildWorkshopProfile(f.configuration.execution.workshop!),model:"strata/qwen4-35b-a3b"}}}};
+      await writeFile(f.configuration.execution.nativeConfigPath,JSON.stringify(config));
+      f.runtime.configureNativePolicyReader(()=>config);
+      f.configuration.profiles.natasha.domains=[];
+      f.configuration.profiles.natasha.sharedDomains=[];
+      const parent=await f.binding();
+      assert.ok((await f.runtime.taskPrompt(parent)).toolsAllow.includes("sessions_spawn"));
+      assert.equal((await f.runtime.taskGuard(parent,{toolName:"sessions_spawn",params:{task:"Collect one page",model:"strata/qwen4-35b-a3b"}},f.context)).allow,true);
+      const parentKey="agent:main:"+f.conversation.sessionKey;
+      const childKey="agent:main:subagent:wake-child",childRun="analysis-wake-child-run";
+      await f.runtime.registerNativeChild({childSessionKey:childKey,agentId:"main",runId:childRun},{requesterSessionKey:parentKey});
+      await f.runtime.getTaskContext({...f.context,sessionKey:childKey,sessionId:"analysis-child-session",runId:childRun});
+      const childContext={...f.context,sessionKey:childKey,sessionId:"analysis-child-session",runId:childRun};
+      assert.ok(f.runtime.catalog(childContext).some(tool=>tool.nativeName==="household_email_search"));
+      assert.ok(!f.runtime.catalog({...childContext,runId:"wrong-run"}).some(tool=>tool.nativeName==="household_email_search"));
+      f.setAnalysisChildState("deleted");
+      const wake={...f.context,sessionKey:parentKey,runId:"announce:v1:"+childKey+":"+childRun,
+        inputProvenance:{kind:"inter_session",sourceTool:"subagent_announce",sourceSessionKey:childKey}};
+      f.setNativeRunId(null);
+      await f.runtime.admitNativeTurn({},wake,wake);
+      const source=f.database.submissions.get("fixture-source")!;
+      assert.equal(source.receipt.runId,wake.runId);
+      assert.equal(source.receipt.profileId,"natasha");
+      assert.equal(source.receipt.goalId,null);
+      assert.equal(f.analysisChildReads(),0,"The delivered result outlives the disposable native child");
+      assert.equal(f.runtime.admission.authority.childReturned(f.conversation.id,source.receipt.submissionId,childKey,childRun),true);
+      await f.runtime.admitNativeTurn({},wake,wake);
+      assert.ok(!f.runtime.catalog(childContext).some(tool=>tool.nativeName==="household_email_search"));
+    } finally {await f.close();}
+  });
+}
 
 for(const sourceTool of ["subagent_settle","subagent_announce"]){
 test("only the exact native analysis "+sourceTool+" adopts a running signed goal-free source",async()=>{
@@ -757,9 +840,9 @@ test("Natasha keeps her private SOUL and uses only granted Household capabilitie
         }
       }
       const guidance = prompt.prependSystemContext ?? "";
-      assert.equal(guidance.includes("The household owner uses separate calendars and email."), entry.profileId === "natasha");
-      assert.equal(guidance.includes("Use a Household chat for the Household Calendar."), entry.introduce);
-      assert.equal(guidance.includes("Use connectionId household-calendar."), entry.audience === "household");
+      assert.equal(guidance.includes("Use the signed speaker’s Google connection"), entry.profileId === "natasha");
+      assert.equal(guidance.includes("Select the family calendar"), entry.introduce);
+      assert.equal(guidance.includes("List Calendar connections"), entry.audience === "household");
       assert.equal(guidance.includes("introduce yourself briefly as Jarvis"), entry.introduce);
       assert.equal(guidance.includes(persona), entry.introduce && process.platform === "linux");
       if (entry.introduce) {

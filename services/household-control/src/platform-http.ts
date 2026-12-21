@@ -4,6 +4,7 @@ import type { AuthenticatedDevice } from "./device-auth.ts";
 import type { HouseholdStoreApi } from "./household-store.ts";
 import { sendJson, parseJson, requireCapability } from "./http-codec.ts";
 import { ArtifactStore, NativeExecutionPolicies, inspectPlatformDependencies, artifactResponseHeaders, PlatformError } from "./platform/index.ts";
+import { chatFileType } from "./platform/artifacts.ts";
 import { canSpeak } from "./family-routing.ts";
 import { pipeline } from "node:stream/promises";
 
@@ -75,9 +76,9 @@ export function createPlatformRoutes(store: HouseholdStoreApi, platform: Platfor
         }
         const body = parseJson(bytes);
         if (Object.keys(body).some(key => !["filename", "mimeType", "contentBase64", "idempotencyKey", "audience"].includes(key)) ||
-          typeof body.filename !== "string" || body.filename.length > 180 || typeof body.mimeType !== "string" ||
-          typeof body.contentBase64 !== "string" || body.contentBase64.length > Math.ceil(platform.artifacts.maxBytes / 3) * 4 ||
-          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body.contentBase64) ||
+          typeof body.filename !== "string" || body.filename.length > 180 || (body.mimeType !== undefined && typeof body.mimeType !== "string") ||
+          typeof body.contentBase64 !== "string" || !body.contentBase64.length || body.contentBase64.length > Math.ceil(platform.artifacts.maxBytes / 3) * 4 ||
+          body.contentBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(body.contentBase64) ||
           typeof body.idempotencyKey !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{7,127}$/.test(body.idempotencyKey) ||
           body.audience !== undefined && body.audience !== "private" && body.audience !== "household") {
           sendJson(response, 400, { error: "invalid_artifact_request" }); return true;
@@ -91,7 +92,7 @@ export function createPlatformRoutes(store: HouseholdStoreApi, platform: Platfor
         const metadata = await platform.artifacts.put({
           ownerProfileId: context.profile.id, conversationId, taskId: "conversation:" + conversationId,
           audience: conversation.audience,
-        }, principal, { bytes: Buffer.from(body.contentBase64, "base64"), filename: body.filename, mimeType: body.mimeType, kind: "input", idempotencyKey: body.idempotencyKey });
+        }, principal, { bytes: Buffer.from(body.contentBase64, "base64"), filename: body.filename, mimeType: chatFileType(body.mimeType), kind: "input", idempotencyKey: body.idempotencyKey });
         sendJson(response, 201, { artifact: metadata }); return true;
       }
       if (item && request.method === "GET") {

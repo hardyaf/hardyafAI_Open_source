@@ -351,6 +351,13 @@
                     },
                     "imageRequests": {
                       "$ref": "#/components/schemas/LocalImageRequests"
+                    },
+                    "steeringTarget": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Run accepting corrections from the signed speaker in this conversation."
                     }
                   }
                 }
@@ -2089,6 +2096,7 @@
     "/v1/connections/{connectionId}": {
       "delete": {
         "operationId": "disconnectConnection",
+        "summary": "Disconnect an account or remove its disconnected entry and routing settings",
         "parameters": [
           {
             "name": "connectionId",
@@ -2112,6 +2120,12 @@
                   "operationId"
                 ],
                 "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "removeDisconnected"
+                    ]
+                  },
                   "operationId": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{7,95}$"
@@ -2123,10 +2137,13 @@
         },
         "responses": {
           "200": {
-            "description": "Disconnected metadata. Google grant revocation completed before success."
+            "description": "Disconnected metadata, or a removal acknowledgement for a disconnected entry. Removing a disconnected entry makes no provider call."
           },
           "403": {
             "description": "Owner required"
+          },
+          "409": {
+            "description": "The connection is active or an operation is in progress"
           },
           "503": {
             "description": "Outcome needs reconciliation"
@@ -2792,6 +2809,348 @@
           }
         }
       }
+    },
+    "/v1/conversations/{conversationId}/steer": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ConversationId"
+        }
+      ],
+      "post": {
+        "operationId": "steerConversation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "operationId",
+                  "runId",
+                  "text"
+                ],
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 128
+                  },
+                  "runId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "required": [
+                    "result"
+                  ],
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "type": "object",
+                      "required": [
+                        "state"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "waiting",
+                            "received",
+                            "ended"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Delivery state for this exact run"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/planes": {
+      "post": {
+        "operationId": "openHouseholdPlanes",
+        "responses": {
+          "200": {
+            "description": "Plane and project layout for the signed profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "main",
+                    "tasks",
+                    "private",
+                    "pins",
+                    "used"
+                  ],
+                  "properties": {
+                    "main": {
+                      "type": "string"
+                    },
+                    "tasks": {
+                      "type": "string"
+                    },
+                    "private": {
+                      "type": "string"
+                    },
+                    "pins": {
+                      "type": "array",
+                      "maxItems": 3,
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "used": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Device enrollment required"
+          },
+          "403": {
+            "description": "Profile or project action unavailable"
+          }
+        }
+      }
+    },
+    "/v1/planes/projects": {
+      "put": {
+        "operationId": "changeHouseholdProject",
+        "responses": {
+          "200": {
+            "description": "Plane and project layout for the signed profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "main",
+                    "tasks",
+                    "private",
+                    "pins",
+                    "used"
+                  ],
+                  "properties": {
+                    "main": {
+                      "type": "string"
+                    },
+                    "tasks": {
+                      "type": "string"
+                    },
+                    "private": {
+                      "type": "string"
+                    },
+                    "pins": {
+                      "type": "array",
+                      "maxItems": 3,
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "used": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Device enrollment required"
+          },
+          "403": {
+            "description": "Profile or project action unavailable"
+          },
+          "400": {
+            "description": "Invalid action or index"
+          },
+          "404": {
+            "description": "Project unavailable"
+          },
+          "409": {
+            "description": "Three projects already pinned"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "action"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "enum": [
+                      "pin",
+                      "unpin",
+                      "use",
+                      "private"
+                    ]
+                  },
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/household/stop": {
+      "post": {
+        "operationId": "stopHouseholdWork",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "snapshot",
+                  "operationId"
+                ],
+                "properties": {
+                  "operationId": {
+                    "type": "string"
+                  },
+                  "snapshot": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact observed items processed. Includes stopped and unconfirmed counts."
+          },
+          "409": {
+            "description": "Work changed. Refresh before stopping."
+          }
+        }
+      }
+    },
+    "/v1/conversations/{conversationId}/messages/{messageId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ConversationId"
+        },
+        {
+          "name": "messageId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "operationId": "deleteExchange",
+        "summary": "Remove your exchange from chat history for everyone. Native records and actions remain.",
+        "responses": {
+          "200": {
+            "description": "Exchange removed from the chat window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "deleted",
+                    "retained"
+                  ],
+                  "properties": {
+                    "deleted": {
+                      "const": true
+                    },
+                    "retained": {
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid sidebar metadata"
+          },
+          "401": {
+            "description": "Signed device authentication required"
+          },
+          "403": {
+            "description": "Chat capability required"
+          },
+          "404": {
+            "description": "Conversation or folder not visible to the current profile"
+          },
+          "409": {
+            "description": "The exchange has not finished"
+          },
+          "503": {
+            "description": "Native conversation state cannot be verified"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3029,6 +3388,18 @@
           },
           "recoveryRequiredRuns": {
             "type": "integer"
+          },
+          "work": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "stopSnapshot": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -3177,6 +3548,23 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "steering": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "received",
+              "ended"
+            ]
+          },
+          "speakerId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "canDeleteExchange": {
+            "type": "boolean"
           }
         }
       },

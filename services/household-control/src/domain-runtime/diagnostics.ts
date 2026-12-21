@@ -1,3 +1,4 @@
+import { operationalFailure } from "../platform/diagnostic-native.ts";
 import type { ArtifactStore } from "../platform/artifacts.ts";
 import { readNativeDiagnosticEvents } from "./native-diagnostic-events.ts";
 import type { HouseholdDatabase } from "../database.ts";
@@ -99,4 +100,29 @@ export async function readTaskDiagnosticEvidence(options:DiagnosticReaderOptions
       compactionsBasis:compactionsObserved>0?"observed_native_hook_events_for_exact_run":"native_session_counter_when_available"},
     nativeEvidence:{source:"native_hook_artifact_projection",records:ordered,captureTruncated:captured.truncated,compactionEventsObserved:compactionsObserved},
     recentEffects,recentRequests,policy:"diagnosis_only_no_repair",rawContentIncluded:false};
+}
+
+/** Read-only household totals and recent failures. No request bodies, result JSON, account
+ * identifiers, headers, credential material or other members' message text. */
+export function operationalOverview(database:HouseholdDatabase,tools:ReadonlySet<string>){
+  const db=database.domainConnection();
+  const section=(sql:string,project:(r:Row)=>unknown)=>{
+    try{return (db.prepare(sql).all() as Row[]).map(project);}
+    catch{return {unavailable:true};}
+  };
+  const counted=(row:Row)=>({status:row.status,count:row.n});
+  const tool=(value:unknown)=>typeof value==="string"&&tools.has(value)?value:"other";
+  const when=(value:unknown)=>typeof value==="string"&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():null;
+  return {
+    queue:section("SELECT CASE WHEN status IN ('queued','sent','accepted','dispatching','running','recovering','blocked','complete','failed','cancelled','pending','interrupted','acknowledged') THEN status ELSE 'other' END AS status, COUNT(*) AS n FROM submissions GROUP BY 1",counted),
+    connections:section("SELECT CASE WHEN kind IN ('google','google_client','password') THEN kind ELSE 'other' END AS provider, CASE WHEN status IN ('connected','disconnected','pending','needs_verification','needs_reauthorization','unknown','revoked','expired','error') THEN status ELSE 'other' END AS status,COUNT(*) AS n FROM credential_connections GROUP BY 1,2",
+      row=>({provider:row.provider,...counted(row)})),
+    recentDeliveryFailures:section("SELECT last_error,updated_at,attempt_count,recovery_required FROM submissions WHERE last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 20",
+      row=>({at:when(row.updated_at),attempts:Number(row.attempt_count),recoveryRequired:row.recovery_required===1,failure:operationalFailure(row.last_error)})),
+    recentOperations:section("SELECT tool_name,state,error_code,updated_at FROM domain_effects ORDER BY updated_at DESC LIMIT 20",
+      row=>({tool:tool(row.tool_name),at:when(row.updated_at),state:["committed","pending","unknown","failed","in_flight","not_sent","started"].includes(String(row.state))?row.state:"other",
+        ...(row.error_code?{failure:operationalFailure(row.error_code)}:{})})),
+    recentToolFailures:section("SELECT tool_name,error_code,updated_at FROM domain_effects WHERE error_code IS NOT NULL ORDER BY updated_at DESC LIMIT 20",
+      row=>({tool:tool(row.tool_name),at:when(row.updated_at),failure:operationalFailure(row.error_code)})),
+  };
 }

@@ -13,6 +13,7 @@ const contentTypes = {
   "library.mjs": "text/javascript; charset=utf-8",
   "media.mjs": "text/javascript; charset=utf-8",
   "workspace.mjs": "text/javascript; charset=utf-8",
+  "planes.mjs": "text/javascript; charset=utf-8",
   "sidebar.mjs": "text/javascript; charset=utf-8",
   "fitbit.mjs": "text/javascript; charset=utf-8",
   "connections.mjs": "text/javascript; charset=utf-8",
@@ -64,5 +65,5 @@ export function createDisplayAssetRoutes(options:{root:string}) {
 }
 
 export function createHomeAssetRoutes(options:{root:string}) {
-  return createAssetRoutes(options, "/home", ["index.html","styles.css","app.mjs","signing.mjs","api.mjs","library.mjs","media.mjs","workspace.mjs","sidebar.mjs","fitbit.mjs","connections.mjs","connections.css","chat.mjs","markdown.mjs","dictation.mjs","receipts.mjs","diagnostics.mjs","notifications.mjs","household-ca.cer"], "home");
+  return createAssetRoutes(options, "/home", ["index.html","styles.css","app.mjs","signing.mjs","api.mjs","library.mjs","media.mjs","workspace.mjs","sidebar.mjs","planes.mjs","fitbit.mjs","connections.mjs","connections.css","chat.mjs","markdown.mjs","dictation.mjs","receipts.mjs","diagnostics.mjs","notifications.mjs","household-ca.cer"], "home");
 }

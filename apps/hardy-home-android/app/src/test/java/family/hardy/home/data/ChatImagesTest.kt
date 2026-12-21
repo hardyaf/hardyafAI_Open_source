@@ -10,6 +10,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatImagesTest {
+    @Test fun acceptsGenericFileTypesAndRetainsExtensions() {
+        assertEquals("model/step", attachmentMime("MODEL/STEP; charset=utf-8"))
+        assertEquals("application/octet-stream", attachmentMime(null))
+        assertEquals("application/octet-stream", attachmentMime(" "))
+        assertEquals("BASIC_RAIL.stp", attachmentName("BASIC_RAIL.stp", "application/octet-stream"))
+        assertEquals("part_1.fcstd", attachmentName("part/1.fcstd", "application/x-freecad"))
+        val long = attachmentName("模型".repeat(60) + ".step", "model/step")
+        assertTrue(long.endsWith(".step") && long.toByteArray().size <= 200)
+        assertEquals("Attachment.bin", attachmentName(null, "application/octet-stream"))
+    }
+
     private val chat = "conv-current"
     private val dog = image('a')
 

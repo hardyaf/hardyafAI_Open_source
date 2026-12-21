@@ -28,19 +28,27 @@ MAX_ROWS = 16
 NVIDIA = ("/usr/bin/nvidia-smi",
           "--query-gpu=index,name,memory.used,memory.total,memory.free,utilization.gpu,temperature.gpu,power.draw,power.limit",
           "--format=csv,noheader,nounits")
-SYSTEMCTL = ("/usr/bin/systemctl", "show", "openclaw-gateway.service",
-             "hardy-home-credentials.service", "--property=Id",
+SYSTEM_UNITS = ("openclaw-gateway.service", "hardy-home-credentials.service", "hardy-strata.service",
+                "hardy-embeddings.service", "hardy-image-worker.service", "hardy-ticket-board.service", "cloudflared.service")
+USER_UNITS = ("household-control.service", "hardy-family-review.service")
+BOARD = "hardy-ticket-board.service"
+BOARD_SOCKETS = ("hardy-ticket-workshop.socket", "hardy-ticket-lan.socket")
+SYSTEMCTL = ("/usr/bin/systemctl", "show", *SYSTEM_UNITS, *BOARD_SOCKETS,
+             "--property=SubState", "--property=Result", "--property=Id",
              "--property=ActiveState", "--property=LoadState", "--no-pager")
-USERCTL = ("/usr/bin/systemctl", "--user", "show", "household-control.service",
+USERCTL = ("/usr/bin/systemctl", "--user", "show", *USER_UNITS,
            "--property=Id", "--property=ActiveState", "--property=LoadState", "--no-pager")
-OLLAMA_PS = "http://127.0.0.1:11434/api/ps"
+STRATA_MODELS = "http://127.0.0.1:18768/v1/models"
 SERVICE_IDS = {"openclaw-gateway.service": "native_gateway",
                "hardy-home-credentials.service": "credential_ingress",
-               "household-control.service": "household_control"}
+               "household-control.service": "household_control",
+               "hardy-strata.service": "strata", "hardy-embeddings.service": "embeddings", "hardy-image-worker.service": "image_worker",
+               "hardy-ticket-board.service": "ticket_board", "cloudflared.service": "tunnel",
+               "hardy-family-review.service": "family_review"}
 SERVICE_STATES = {"active", "activating", "inactive", "failed", "unknown"}
 ERROR_CODES = {"command_missing", "command_timeout", "command_output_limit",
                "command_failed", "invalid_response", "host_metric_unavailable",
-               "owner_session_unavailable", "ollama_unavailable", "collection_deadline"}
+               "owner_session_unavailable", "strata_unavailable", "collection_deadline"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:/@+()=-]{0,159}\Z")
 
 
@@ -215,36 +223,52 @@ def disk():
 
 def parse_services(text, units):
     found = {}
+    sockets = {}
+    board_result = None
     for block in text.strip().split("\n\n"):
         fields = {}
         for line in block.splitlines():
             if "=" not in line:
                 raise Unavailable("invalid_response")
             key, value = line.split("=", 1)
-            if key not in ("Id", "ActiveState", "LoadState") or key in fields:
+            if key not in ("Id", "ActiveState", "LoadState", "SubState", "Result") or key in fields:
                 raise Unavailable("invalid_response")
             fields[key] = value
         unit = fields.get("Id")
+        if BOARD in units and unit in BOARD_SOCKETS:
+            if unit in sockets:
+                raise Unavailable("invalid_response")
+            sockets[unit] = (fields.get("LoadState") == "loaded" and fields.get("ActiveState") == "active"
+                             and fields.get("SubState") in ("listening", "running") and fields.get("Result") == "success")
+            continue
+        if unit == BOARD:
+            board_result = fields.get("Result")
         if unit not in units or unit in found or "ActiveState" not in fields or "LoadState" not in fields:
             raise Unavailable("invalid_response")
         if fields["LoadState"] != "loaded":
             found[unit] = service_unavailable((unit,), "host_metric_unavailable")[0]
             continue
         state = fields["ActiveState"]
-        found[unit] = {"id": SERVICE_IDS[unit], "scope": "user" if unit == "household-control.service" else "system",
+        found[unit] = {"id": SERVICE_IDS[unit], "scope": "user" if unit in USER_UNITS else "system",
                        "status": state if state in SERVICE_STATES else "unknown"}
     if set(found) != set(units):
         raise Unavailable("invalid_response")
+    # A sleeping socket-activated worker is healthy only with both routes listening.
+    if BOARD in found and found[BOARD]["status"] in ("inactive", "active"):
+        if not all(sockets.get(u) for u in BOARD_SOCKETS) or board_result != "success":
+            found[BOARD] = service_unavailable((BOARD,), "host_metric_unavailable")[0]
+        elif found[BOARD]["status"] == "inactive":
+            found[BOARD]["status"] = "on_demand"
     return [found[u] for u in units]
 
 
 def service_unavailable(units, code):
-    return [{"id": SERVICE_IDS[u], "scope": "user" if u == "household-control.service" else "system",
+    return [{"id": SERVICE_IDS[u], "scope": "user" if u in USER_UNITS else "system",
              "status": "unavailable", "errorCode": code} for u in units]
 
 
 def services(deadline):
-    units = ("openclaw-gateway.service", "hardy-home-credentials.service")
+    units = SYSTEM_UNITS
     try:
         result = parse_services(run_fixed(SYSTEMCTL, deadline, timeout=0.7), units)
     except Unavailable as error:
@@ -253,7 +277,7 @@ def services(deadline):
         result = service_unavailable(units, "collection_deadline")
     except Exception:
         result = service_unavailable(units, "invalid_response")
-    owner = ("household-control.service",)
+    owner = USER_UNITS
     try:
         runtime_bus = pathlib.Path("/run/user") / str(os.getuid()) / "bus"
         info = runtime_bus.stat()
@@ -272,21 +296,26 @@ def services(deadline):
 
 
 def parse_models(value):
-    # Ollama size is resident allocation including cache, not the GGUF file size.
-    if not isinstance(value, dict) or not isinstance(value.get("models"), list) or len(value["models"]) > MAX_ROWS:
+    if not isinstance(value, dict) or not isinstance(value.get("data"), list) or len(value["data"]) > MAX_ROWS:
         raise Unavailable("invalid_response")
-    rows = []
-    for model in value["models"]:
-        if not isinstance(model, dict):
+    rows, aliases = [], set()
+    for model in value["data"]:
+        if not isinstance(model, dict) or not isinstance(model.get("status"), dict):
             raise Unavailable("invalid_response")
-        size = number(model.get("size"), 2 ** 60, integer=True)
-        vram = number(model.get("size_vram"), 2 ** 60, integer=True)
-        if vram > size:
+        name = label(model.get("id"))
+        if model["status"].get("value") != "loaded":
+            continue
+        names = model.get("aliases", [])
+        if not isinstance(names, list) or len(names) > MAX_ROWS:
             raise Unavailable("invalid_response")
+        # Strata publishes the same loaded model under its canonical ID and each alias.
+        if name in aliases:
+            continue
+        aliases.update(label(alias) for alias in names)
         context = model.get("context_length")
-        rows.append({"name": label(model.get("name")),
+        rows.append({"name": name,
                      "contextTokens": None if context is None else number(context, 2 ** 31, integer=True),
-                     "modelSizeBytes": size, "modelVramBytes": vram})
+                     "modelSizeBytes": None, "modelVramBytes": None})
     return {"status": "ok", "items": rows}
 
 
@@ -298,17 +327,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def models(deadline):
     timeout = remaining(deadline, 0.8)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    request = urllib.request.Request(OLLAMA_PS, headers={"Accept": "application/json"}, method="GET")
+    request = urllib.request.Request(STRATA_MODELS, headers={"Accept": "application/json"}, method="GET")
     try:
         with opener.open(request, timeout=timeout) as response:
             if response.status != 200:
-                raise Unavailable("ollama_unavailable")
+                raise Unavailable("strata_unavailable")
             raw = response.read(MAX_HTTP_BYTES + 1)
             if len(raw) > MAX_HTTP_BYTES:
                 raise Unavailable("invalid_response")
         value = json.loads(raw.decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError):
-        raise Unavailable("ollama_unavailable") from None
+        raise Unavailable("strata_unavailable") from None
     except (ValueError, UnicodeError):
         raise Unavailable("invalid_response") from None
     return parse_models(value)

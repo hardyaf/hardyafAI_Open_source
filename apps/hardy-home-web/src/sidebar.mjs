@@ -2,7 +2,7 @@ export function createSidebar({ api, element, context, select, changed, removed,
   const $ = id => document.getElementById(id);
   const rail = $('conversation-sidebar');
   const mobile = matchMedia('(max-width: 720px)');
-  const usesDrawer = () => mobile.matches || context().profile?.webLayout === 'simple';
+  const usesDrawer = () => true;
   let folders = [];
   let foldersReady = false;
   let active = false;

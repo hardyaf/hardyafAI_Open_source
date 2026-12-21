@@ -52,7 +52,7 @@ test("native Google broker reuses admitted private source and filters discovery 
   const f = await fixture();
   try {
     const discovered = await f.client.list(f.context) as any;
-    assert.equal(discovered.connections.length, 1); assert.equal(discovered.connections[0].preset, "gmail_read");
+    assert.equal(discovered.connections.length, 1); assert.equal(discovered.connections[0].service, "gmail");
     const runner = { async runJson() { throw new Error("legacy provider must not run for selected connection"); } };
     const google = new GoogleDomain({ gogBinary: "/trusted/gog", account: "bot@example.invalid", client: "house", calendarId: "house", timeZone: "America/New_York" }, runner, f.client);
     const result = await google.execute("household_email_search", { connectionId: discovered.connections[0].id, query: "from:school" }, f.context);
@@ -84,9 +84,9 @@ test("native Google broker rejects shared audience and revoked device before pri
 test("Google read provider uses fixed read URLs and rejects caller-selected accounts and write shapes", async () => {
   const provider = await createGoogleProvider(), previous = globalThis.fetch;
   const calls: string[] = [];
-  globalThis.fetch = async (input, options) => { calls.push(String(input)); assert.equal((options?.headers as any).authorization, "Bearer fixture-access"); return new Response(JSON.stringify({ messages: [] }), { status: 200 }); };
+  globalThis.fetch = async (input, options) => { calls.push(String(input)); assert.equal((options?.headers as any).authorization, "Bearer fixture-access"); return new Response(JSON.stringify({ resultSizeEstimate:0,nextPageToken:"page2" }), { status: 200 }); };
   try {
-    await provider.read("fixture-access", "gmail.search", { query: "from:school", limit: 10 });
+    assert.deepEqual(await provider.read("fixture-access", "gmail.search", { query: "from:school", limit: 10 }),{messages:[],resultSizeEstimate:0,nextPageToken:"page2"});
     assert.equal(new URL(calls[0]).origin, "https://gmail.googleapis.com"); assert.equal(new URL(calls[0]).pathname, "/gmail/v1/users/me/messages");
     await assert.rejects(provider.read("fixture-access", "gmail.search", { query: "from:school", account: "other" }), /invalid_connection_request/);
     await provider.read("fixture-access", "calendar.list", { from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z", calendarId: "other@example.invalid" });
@@ -138,8 +138,8 @@ test("a Household calendar write uses the virtual calendar ID before broker reso
     start: "2026-12-15T10:00:00-05:00", end: "2026-12-15T11:00:00-05:00" };
   await domain.execute("household_calendar_create", event, context);
   assert.equal((submitted as {calendarId: string}).calendarId, "household-calendar");
-  await assert.rejects(domain.execute("household_calendar_create", { ...event, attendees: ["other@example.invalid"] }, context),
-    { code: "attendee_not_authorized" });
+  await domain.execute("household_calendar_create", { ...event, attendees: ["other@example.invalid"] }, context);
+  assert.deepEqual((submitted as {attendees:string[]}).attendees,["other@example.invalid"]);
 });
 
 test("connected calendar date windows retain configured midnight offsets across DST", async () => {

@@ -38,18 +38,51 @@ fun HouseholdExperience(
     dictation: DictationState = DictationState(),
     onDiscardDictation: () -> Unit = {},
 ) {
+    var detailsOpen by rememberSaveable(state.selectedConversationId) { mutableStateOf(false) }
+    val deleteScope = rememberCoroutineScope()
+    val currentChat = state.conversations.firstOrNull { it.id == state.selectedConversationId }
+    var pendingDelete by remember(state.selectedConversationId, state.currentProfile.id) { mutableStateOf<String?>(null) }
+    var deleteError by remember(state.selectedConversationId) { mutableStateOf<String?>(null) }
+    if (currentChat != null) pendingDelete?.let { target ->
+        val project = target.isEmpty()
+        val action = if (project) "Delete project chat" else "Delete exchange"
+        val audience = if (currentChat.isShared) "for everyone" else "from your private chat"
+        val detail = if (project) "Remove this entire project chat $audience?" else "Remove your message and Jarvis’s replies $audience? Later messages will stay."
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("$action?") },
+            text = { Text("$detail Jarvis may remember the conversation. Files and completed actions stay.") },
+            confirmButton = { TextButton(enabled = !state.organizationBusy, onClick = {
+                pendingDelete = null
+                deleteScope.launch {
+                    deleteError = if (project) repository.deleteConversation(currentChat.id)
+                                  else repository.deleteExchange(currentChat.id, target)
+                    if (project && deleteError == null) detailsOpen = false
+                }
+            }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
+        )
+    }
+    deleteError?.let { error ->
+        AlertDialog(onDismissRequest = { deleteError = null }, text = { Text(error) },
+            confirmButton = { TextButton(onClick = { deleteError = null }) { Text("OK") } })
+    }
     var attachmentMenu by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
     var editingConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     val connected = state.capabilities.isNotEmpty()
     val isChat = state.workspaceTab == WorkspaceTab.Chat
-    var detailsOpen by rememberSaveable(connected, isChat) { mutableStateOf(false) }
 
-    val chat: @Composable () -> Unit = {
+
+    val chat: @Composable ((@Composable () -> Unit)?, (@Composable () -> Unit)?) -> Unit = { rail, projectsButton ->
         HardyHomeScreen(
             state = state,
+            transcriptRail = rail,
+            projectsButton = projectsButton,
             onDraftChange = repository::setDraft,
             onSend = repository::sendDraft,
+            onSteer = repository::steerDraft,
+            onSteerFollowup = repository::sendSteeringFollowup,
             onAttachment = { if (!state.sending && HouseholdCapability.AttachImages in state.capabilities) attachmentMenu = true },
             onVoiceInput = onVoice,
             dictation = dictation,
@@ -58,8 +91,10 @@ fun HouseholdExperience(
             onEnrollmentCodeChange = repository::setEnrollmentCode,
             onEnroll = onEnroll,
             onRefresh = repository::refresh,
+            onSwitchRoute = repository::switchRoute,
             loadThumbnail = repository::loadArtifactThumbnail,
             onOpenArtifact = repository::openArtifact,
+            onDeleteExchange = { pendingDelete = it.id },
             onImageControl = repository::controlImage,
             onImageRefresh = repository::refreshImageChat,
         )
@@ -68,6 +103,10 @@ fun HouseholdExperience(
     if (connected) {
         Surface(color = AppCanvas) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+                val planes=state.planes
+                if(isChat && planes!=null){
+                    PlaneScreen(state,repository,openInfo={repository.setDrawerOpen(true)},openDetails={detailsOpen=true},chat=chat)
+                }else{
                 HouseholdToolbar(
                     state = state,
                     onNavigation = { detailsOpen = false; repository.setDrawerOpen(true) },
@@ -75,21 +114,29 @@ fun HouseholdExperience(
                 )
                 if (isChat) ChatChoices(state, repository)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (isChat) chat() else HouseholdLibraryScreen(state, repository)
+                    if (isChat) chat(null, null) else HouseholdLibraryScreen(state, repository)
+                }
                 }
             }
         }
     } else {
-        chat()
+        chat(null, null)
     }
 
     if (connected && detailsOpen && isChat) {
         HouseholdDrawer("Chat details", atEnd = true, onClose = { detailsOpen = false }) {
+            if (currentChat?.canWrite == true && currentChat.id.startsWith("conv-") && !currentChat.id.startsWith("conv-plane-")) {
+                TextButton(onClick = { pendingDelete = "" }) { Text("Delete project chat", color = MaterialTheme.colorScheme.error) }
+            }
             WorkspacePanel(state, repository, close = { detailsOpen = false }, confirm = { confirm = it })
         }
     } else if (connected && state.drawerOpen) {
         HouseholdDrawer("Hardy Home", atEnd = false, onClose = { repository.setDrawerOpen(false) }) {
-            ConversationOrganizer(state, repository, edit = { editingConversationId = it }, close = { repository.setDrawerOpen(false) })
+            state.routeLabel?.let { Text("Connection · $it") }
+            state.routeAction?.let { action ->
+                TextButton(onClick = { repository.setDrawerOpen(false); repository.switchRoute() }) { Text(action) }
+            }
+            if(state.planes==null)ConversationOrganizer(state, repository, edit = { editingConversationId = it }, close = { repository.setDrawerOpen(false) })
             HorizontalDivider(Modifier.padding(vertical = 10.dp))
             TextButton(onClick = { repository.setDrawerOpen(false); repository.refresh() }) { Text("Refresh") }
             TextButton(onClick = { repository.setDrawerOpen(false); confirm = "disconnect" }) { Text("Disconnect phone") }
@@ -107,8 +154,8 @@ fun HouseholdExperience(
     }
     if (connected && attachmentMenu) AlertDialog(
         onDismissRequest = { attachmentMenu = false },
-        title = { Text("Add a photo or document") },
-        text = { Text("Attach a business card, receipt, or another document. Tell Jarvis what you would like done with it.") },
+        title = { Text("Attach a file") },
+        text = { Text("Choose any file up to 25 MB, including a CAD model, photo or document.") },
         confirmButton = { TextButton(onClick = { attachmentMenu = false; onCamera() }) { Text("Take photo") } },
         dismissButton = { TextButton(onClick = { attachmentMenu = false; onPick() }) { Text("Choose file") } },
     )
@@ -371,7 +418,6 @@ private fun WorkspacePanel(state: HouseholdUiState, repository: HouseholdReposit
                 TextButton(onClick = { close(); confirm("complete") }, enabled = !state.sending) { Text("Finish goal") }
             }
             if (adult && (task.goalId != null || task.runId != null) && task.status !in listOf("complete", "completed", "cancelled")) {
-                TextButton(onClick = { close(); confirm("stop") }, enabled = !state.sending) { Text("Stop task") }
             }
         }
     }

@@ -24,6 +24,25 @@ enum class ConnectionMode {
     Error,
 }
 
+enum class JarvisActivity(val label: String) {
+    Checking("Checking Jarvis…"),
+    Working("Jarvis working"),
+    Queued("Jarvis queued"),
+    Idle("Jarvis idle"),
+    Recovering("Jarvis recovering"),
+    Unavailable("Jarvis status unavailable");
+
+    companion object {
+        fun fromCounts(active: Int, queued: Int, recovering: Int): JarvisActivity = when {
+            active < 0 || queued < 0 || recovering !in 0..active -> Unavailable
+            active > recovering -> Working
+            recovering > 0 -> Recovering
+            queued > 0 -> Queued
+            else -> Idle
+        }
+    }
+}
+
 data class PersonSummary(
     val id: String,
     val displayName: String,
@@ -46,7 +65,10 @@ data class ConversationSummary(
     val canReply: Boolean = canWrite,
     val agentId: String? = null,
     val ownerProfileId: String? = null,
+    val updatedAtMs: Long = 0L,
 )
+
+data class PlaneAlert(val conversationId:String,val title:String,val preview:String)
 
 internal const val TASKS_TITLE = "Tasks"
 internal const val TASKS_SETUP_TITLE = "Tasks · Hardy Home setup"
@@ -81,6 +103,9 @@ data class ChatMessage(
     val text: String,
     val timeLabel: String,
     val delivery: String? = null,
+    val canDeleteExchange: Boolean = false,
+    val steering: String? = null,
+    val speakerId: String? = null,
 )
 
 data class DiagnosticsSummary(
@@ -92,6 +117,7 @@ data class DiagnosticsSummary(
 
 data class ImageRequest(val id: String, val state: String, val stopping: Boolean)
 
+data class PlaneLayout(val main:String,val tasks:String,val privateChat:String,val pins:List<String>,val used:Map<String,Long>)
 data class HouseholdUiState(
     val currentProfile: PersonSummary,
     val capabilities: Set<HouseholdCapability>,
@@ -110,6 +136,8 @@ data class HouseholdUiState(
     val imageRequests: List<ImageRequest> = emptyList(),
     val connectionMode: ConnectionMode = ConnectionMode.Connected,
     val serverUrl: String = "",
+    val routeAction: String? = null,
+    val routeLabel: String? = null,
     val enrollmentCode: String = "",
     val sending: Boolean = false,
     val contextMode: ContextMode = ContextMode.Fast,
@@ -122,6 +150,14 @@ data class HouseholdUiState(
     val interactionMode: InteractionMode = InteractionMode.Conversation,
     val availableViews: Set<String> = emptySet(),
     val taskWorkspace: TaskWorkspace = TaskWorkspace(),
+    val steeringChat: String? = null,
+    val steeringRun: String? = null,
+    val stopSnapshot: String? = null,
+    val workLabels: List<String> = emptyList(),
+    val draftSteeringChat: String? = null,
+    val draftSteeringRun: String? = null,
+    val endedSteerDraft: String? = null,
+    val endedSteerId: String? = null,
     val replyingToQuestionId: String? = null,
     val focus: ConversationFocus? = null,
     val attachments: List<PendingAttachment> = emptyList(),
@@ -138,7 +174,9 @@ data class HouseholdUiState(
     val wikiCards: List<WikiCard> = emptyList(),
     val wikiPage: WikiPage? = null,
     val receiptReviews: List<ReceiptReviewCard> = emptyList(),
+    val planes: PlaneLayout? = null,
+    val jarvisActivity: JarvisActivity = JarvisActivity.Unavailable,
 ) {
     val tasksConversationId: String?
-        get() = conversations.findTasksConversation()?.id
+        get() = planes?.tasks ?: conversations.findTasksConversation()?.id
 }

@@ -40,12 +40,12 @@ print(json.dumps(result))
   await vault.bootstrap({accessToken:'fixture-machine-token',organizationId:'00000000-0000-4000-8000-000000000001',projectId:'00000000-0000-4000-8000-000000000002'});
   const rows=new Map<string,ConnectionRecord>();let auth:GoogleAuthorization,exchanges=0;
   const google:GoogleProvider={authorizationUrl:async value=>{auth=value;return 'https://accounts.google.com/?state='+value.state;},exchange:async value=>({email:value.expectedEmail,accountId:'fixture-account',scopes:value.scopes,refreshToken:'fixture-refresh-'+(++exchanges)}),refresh:async()=>({accessToken:'fixture-access'}),read:async()=>({}),revoke:async()=>{}};
-  const service=new ConnectionsService({store:{list:owner=>[...rows.values()].filter(x=>x.ownerProfileId===owner),get:(owner,id)=>rows.get(id)?.ownerProfileId===owner?rows.get(id):undefined,save:r=>{rows.set(r.id,r);}},vault,google,securityReady:()=>true});
+  const service=new ConnectionsService({store:{removeDisconnected:(owner,id)=>rows.get(id)?.ownerProfileId===owner && rows.get(id)?.status==="disconnected" && rows.delete(id),list:owner=>[...rows.values()].filter(x=>x.ownerProfileId===owner),get:(owner,id)=>rows.get(id)?.ownerProfileId===owner?rows.get(id):undefined,save:r=>{rows.set(r.id,r);}},vault,google,securityReady:()=>true});
   await service.configureGoogle('owner',{operationId:'real-vault-config-001',clientId:'fixture.apps.googleusercontent.com',clientSecret:'fixture-client-secret',redirectUri:'http://localhost:8787/oauth2/callback'},()=>{});
   async function connect(preset:string,operationId:string){const start=await service.startGoogle('owner',{preset,operationId,label:'Fixture',expectedEmail:'owner@example.invalid'},()=>{});return service.completeGoogle('owner',{flowId:start.flowId,callbackUrl:'http://localhost:8787/oauth2/callback?state='+auth!.state+'&code=fixture-code'},()=>{});}
   const initial=await connect('calendar_read','real-vault-read-001'),before=JSON.parse(await readFile(path.join(root,'sdk-state.json'),'utf8'));
   const upgraded=await connect('calendar_manage','real-vault-write-001'),after=JSON.parse(await readFile(path.join(root,'sdk-state.json'),'utf8'));
-  assert.equal(upgraded.connection.id,initial.connection.id);assert.equal(upgraded.connection.access,'write');assert.equal(after.creates,before.creates);assert.equal(after.updates,1);
+  assert.equal(upgraded.connection.id,initial.connection.id);assert.equal(Object.values(upgraded.connection.permissions!).includes('write'),true);assert.equal(after.creates,before.creates);assert.equal(after.updates,1);
   assert.equal(JSON.parse(after.items.find((x:any)=>x.key===upgraded.connection.id).value).refreshToken,'fixture-refresh-2');
   assert.doesNotMatch(JSON.stringify(await service.snapshot('owner')),/fixture-refresh|fixture-client-secret|secretId/);
  }finally{await rm(root,{recursive:true,force:true});}

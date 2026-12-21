@@ -7,7 +7,9 @@
     "onStartup": true
   },
   "contracts": {
-    "imageGenerationProviders": ["hardy-local"],
+    "imageGenerationProviders": [
+      "hardy-local"
+    ],
     "tools": [
       "household_image_controls",
       "household_analysis_publish_output",
@@ -42,6 +44,18 @@
       "household_email_connections",
       "household_email_draft_get",
       "household_email_drafts",
+      "household_email_draft_delete",
+      "household_email_draft_save",
+      "household_email_filter_create",
+      "household_email_filter_delete",
+      "household_email_filters",
+      "household_email_label_delete",
+      "household_email_label_save",
+      "household_email_modify",
+      "household_email_trash",
+      "household_email_history",
+      "household_email_profile",
+      "household_email_thread",
       "household_email_labels",
       "household_email_read",
       "household_email_search",
@@ -98,6 +112,7 @@
       "household_receipts_review_respond",
       "household_receipts_source_get",
       "household_receipts_source_intake",
+      "household_notify_member",
       "household_schedule_cancel",
       "household_schedule_create",
       "household_schedule_get",
@@ -113,7 +128,16 @@
       "household_task_select_domains",
       "household_task_stop",
       "household_task_verify_outcome",
-      "household_bank"
+      "household_bank",
+      "household_email_gog",
+      "household_email_gog_write",
+      "household_calendar_gog",
+      "household_calendar_gog_write",
+      "household_fitbit_stats",
+      "household_fitbit_status",
+      "household_fitbit_sync",
+      "household_website_read",
+      "household_website_publish"
     ],
     "trustedToolPolicies": [
       "hardy-household-task-boundary"
@@ -208,6 +232,42 @@
       "optional": true
     },
     "household_email_drafts": {
+      "optional": true
+    },
+    "household_email_draft_delete": {
+      "optional": true
+    },
+    "household_email_draft_save": {
+      "optional": true
+    },
+    "household_email_filter_create": {
+      "optional": true
+    },
+    "household_email_filter_delete": {
+      "optional": true
+    },
+    "household_email_filters": {
+      "optional": true
+    },
+    "household_email_label_delete": {
+      "optional": true
+    },
+    "household_email_label_save": {
+      "optional": true
+    },
+    "household_email_modify": {
+      "optional": true
+    },
+    "household_email_trash": {
+      "optional": true
+    },
+    "household_email_history": {
+      "optional": true
+    },
+    "household_email_profile": {
+      "optional": true
+    },
+    "household_email_thread": {
       "optional": true
     },
     "household_email_labels": {
@@ -366,6 +426,9 @@
     "household_receipts_source_intake": {
       "optional": true
     },
+    "household_notify_member": {
+      "optional": true
+    },
     "household_schedule_cancel": {
       "optional": true
     },
@@ -433,6 +496,33 @@
       "optional": true
     },
     "household_bank": {
+      "optional": true
+    },
+    "household_email_gog": {
+      "optional": true
+    },
+    "household_email_gog_write": {
+      "optional": true
+    },
+    "household_calendar_gog": {
+      "optional": true
+    },
+    "household_calendar_gog_write": {
+      "optional": true
+    },
+    "household_website_read": {
+      "optional": true
+    },
+    "household_website_publish": {
+      "optional": true
+    },
+    "household_fitbit_stats": {
+      "optional": true
+    },
+    "household_fitbit_status": {
+      "optional": true
+    },
+    "household_fitbit_sync": {
       "optional": true
     }
   },

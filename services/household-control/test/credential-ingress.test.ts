@@ -62,6 +62,49 @@ test("protected ingress keeps credential bodies outside control traffic and reje
     assert.equal(JSON.stringify(database.domainConnection().prepare("SELECT * FROM credential_connections").all()).includes("SYNTHETIC-SECRET"),false);
     assert.deepEqual(forwarded,["/ordinary"]);
     assert.equal((await tls("POST",path,body,headers)).status,401);
+    const repo=new ConnectionRepository(database.domainConnection());
+    const sql=database.domainConnection(), stale="connection-"+"1".repeat(32), active="connection-"+"2".repeat(32);
+    const example={ownerProfileId:"alex",kind:"google" as const,label:"My calendar",account:"fixture@example.invalid",
+      accountId:"same-google-subject",secretId:"unused-on-removal",scopes:[],createdAt:"2026-12-01",updatedAt:"2026-12-01"};
+    repo.save({...example,id:stale,preset:"calendar_read",status:"disconnected"});
+    repo.save({...example,id:active,preset:"calendar_manage",status:"connected",secretId:"independent-active-secret"});
+    for(const id of [stale,active])sql.prepare("INSERT INTO connection_destinations VALUES(?,?,?)").run(id,"primary","{}");
+    async function remove(id:string) {
+      const route="/v1/connections/"+id, body=JSON.stringify({operationId:"remove-"+randomUUID(),action:"removeDisconnected"});
+      const nonce=randomUUID(),timestamp=String(Date.now()),bytes=Buffer.from(body);
+      const signature=sign("sha256",Buffer.from(canonicalDeviceRequest({method:"DELETE",path:route,timestamp,nonce,body:bytes})),keys.privateKey).toString("base64");
+      return tls("DELETE",route,body,{"content-length":String(bytes.length),"x-hardy-device-id":device.deviceId,
+        "x-hardy-timestamp":timestamp,"x-hardy-nonce":nonce,"x-hardy-signature":signature});
+    }
+    const activeBefore=repo.get("alex",active);
+    assert.equal(repo.removeDisconnected("natasha",stale),false);
+    assert.equal((await remove(active)).status,409);
+    assert.equal((await remove(stale)).status,200);
+    assert.equal((await remove(stale)).status,200);
+    assert.equal(repo.get("alex",stale),undefined);
+    assert.deepEqual(repo.get("alex",active),activeBefore);
+    assert.deepEqual(sql.prepare("SELECT source_id FROM connection_destinations").all().map(x=>x.source_id),[active]);
+    assert.equal((await service.snapshot("alex")).connections.some(row=>row.id===stale),false);
+    const memberKeys=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+    const memberInvite=database.createInvitation("natasha");
+    const member=database.claimInvitation({code:memberInvite.code,displayName:"Website fixture",publicKeyDerBase64:
+      memberKeys.publicKey.export({type:"spki",format:"der"}).toString("base64")})!;
+    database.setProfileStatus("natasha","available","Fixture");
+    const memberCall=async(method:string,path:string,body="")=>{
+      const timestamp=String(Date.now()),nonce=randomUUID();
+      const signature=sign("sha256",Buffer.from(canonicalDeviceRequest({method,path,timestamp,nonce,body:Buffer.from(body)})),memberKeys.privateKey).toString("base64");
+      return tls(method,path,body,{"content-length":String(Buffer.byteLength(body)),"x-hardy-device-id":member.deviceId,"x-hardy-timestamp":timestamp,"x-hardy-nonce":nonce,"x-hardy-signature":signature});
+    };
+    const website="/v1/connections/website";
+    const connected=await memberCall("POST",website,JSON.stringify({provider:"github",account:"fixture-studio",label:"Studio",token:"SITE-FIXTURE-TOKEN",
+      shareWithFamily:false,operationId:"website-fixture-setup"}));
+    assert.equal(connected.status,200);assert.ok(!connected.text.includes("SITE-FIXTURE-TOKEN"));
+    const publisher=JSON.parse(connected.text).connection.id;
+    assert.equal(JSON.parse((await memberCall("GET",website)).text).connections[0].id,publisher);
+    assert.equal((await memberCall("DELETE",website+"/"+active,JSON.stringify({operationId:"website-fixture-removal"}))).status,404);
+    assert.equal((await memberCall("DELETE",website+"/"+publisher,JSON.stringify({operationId:"website-fixture-removal"}))).status,200);
+    assert.ok(!JSON.stringify(sql.prepare("SELECT * FROM credential_connections").all()).includes("SITE-FIXTURE-TOKEN"));
+    assert.deepEqual(forwarded,["/ordinary"]);
   } finally {
     application.closeConnections();
     await new Promise<void>(resolve=>secure.close(()=>resolve()));

@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ArtifactStore } from "../src/platform/artifacts.ts";
+import { defaultChatMediaPolicy, NativeChatImages } from "../src/native-chat-images.ts";
+import type { Conversation } from "../src/domain.ts";
+
+test("chat images preserve order and originals, skip documents, and recheck the signed speaker and conversation",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"chat-photo-"));
+  t.after(()=>rm(root,{force:true,recursive:true}));
+  const store=new ArtifactStore({root});await store.initialize();
+  const chat={id:"chat",audience:"household"} as Conversation;
+  const principal={profileId:"alex",canReadHousehold:true};
+  const scope={ownerProfileId:"alex",conversationId:chat.id,taskId:"upload",audience:chat.audience};
+  const image=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7EQAAAAASUVORK5CYII=","base64");
+  const put=(filename:string,mimeType:string,bytes:Buffer)=>store.put(scope,principal,{filename,mimeType,bytes,kind:"input"});
+  const a=await put("one.png","image/png",image), b=await put("two.png","image/png",image), note=await put("note.txt","text/plain",Buffer.from("test"));
+  const images=new NativeChatImages(store,"ws://localhost",async()=>{throw Error("unexpected download");});
+  const prepare=(ids:string[],speaker="alex",target=chat,check=()=>{})=>images.forTurn(ids,target,speaker,defaultChatMediaPolicy,"What do you see?",check);
+  const result=await prepare([b.id,note.id,a.id]);
+  assert.deepEqual(result.map(i=>[i.fileName,i.mimeType,i.content]),[b,a].map(i=>[i.filename,i.mimeType,image.toString("base64")]));
+  assert.deepEqual(await prepare([note.id]),[]);
+  assert.deepEqual(await prepare([]),[]);
+  await assert.rejects(prepare([a.id],"natasha"));
+  await assert.rejects(prepare([a.id],"alex",{...chat,id:"other"}));
+  await assert.rejects(prepare([a.id],"alex",{...chat,audience:"private"}));
+  let checks=0;
+  await assert.rejects(prepare([a.id],"alex",chat,()=>{if(++checks===3)throw Error("revoked");}),/revoked/);
+  assert.deepEqual((await store.read(a.id,principal)).bytes,image);
+});

@@ -1,5 +1,13 @@
 # One household Jarvis
 
+## Hardy Home records work and Jarvis chooses the method
+
+For a signed household request, Jarvis decides whether to answer directly, use the workshop, write a script, start a local helper, or track work with a goal. A helper can start and return to the original conversation in either audience. A formal goal is optional. The native runtime owns tool schemas and the configured workshop capabilities. Enabling an additional native workshop tool should require one configuration change. Hardy Home authenticates the source, keeps work and results associated with it, honors cancellation and delivery destinations, and uses the credential broker for connected accounts. Use the recorded tools, outcomes and errors to review an inefficient approach afterward.
+
+A schedule runs under its originating member and delivery route. Each occurrence uses the currently available tools from its saved declaration. The submission records which names were unavailable. Repeat callbacks for that same occurrence reuse its receipt.
+
+Maintain an outcome scenario for each household skill in `tools/skill-guidance-cases.json`. Run `python3 tools/skill-guidance-audit.py --skills PATH_TO_SHARED_SKILLS --run` on Hardybot to give the installed Markdown and synthetic cases to local Qwen. The report identifies the tested file hash and any mismatched result. A new skill is available to Jarvis immediately. Missing scenarios and failed answers are findings for subsequent review. The backend integration tests independently exercise actual tool dispatch and writes against disposable stores.
+
 ## Signed app and web instruction contract
 
 For current family turns the signed device identifies the speaker in either chat audience. The speaker’s SOUL.md selects the canonical household knowledge page using a line such as `[Member wiki](jarvis-notes/theodore.md)`. The provider hook reads the current page from the configured shared wiki and includes its actual body and hash in the same request record as the four guidance files. Missing or oversized pages use the direct file-reading instructions in CORE.md. Shared behavioral edits belong in `/opt/jarvis-data/family/CORE.md`. A workshop `/workspace/SOUL.md` edit does not change signed turn guidance. Personal memory for an authenticated family turn is available in both audiences. Jarvis applies the sharing instructions before responding.
@@ -12,15 +20,19 @@ Household behavior and account-selection instructions belong in Markdown. OpenCl
 
 ## What happens on a turn
 
+OpenClaw delivers a household turn and its helpers’ reports to Jarvis. Hardy Home records the signed speaker, request, helper, effects and outcome. A helper can report success, a blocker or a mistake. Jarvis receives that report in each case, including when the helper’s disposable session has already been cleaned up.
+
+A tracking failure is data for Jarvis. Preserve the incoming message and native tools, expose the failed operation and error code, and let Jarvis choose whether to continue, retry, use a different method or tell the person. A failure to attribute a return cannot grant access to an earlier speaker’s account. The credential broker checks the account and its grant on each actual operation. An explicit user Stop still cancels work. A tracking error alone must never cancel it or mark the underlying task successful.
+
 Hardy Home for Android and the web authenticate the device. The service binds the household, speaker, conversation and audience internally. Only the verified speaker ID is added as automatic model-facing metadata. Family ID identifies the household. The member ID selects the speaker's Markdown preferences. An existing signed enrollment can supply both meanings without a new client-editable identity field.
 
-One OpenClaw household agent runs the core Jarvis instructions with local Ollama inference. Jarvis reads the relevant member's notes for voice, preferences and relationships, and can consult any other member's space when it helps. The same person receives their personalization in a private chat or a family chat. In a conversation with multiple speakers the current author selects the notes, including on follow-ups. Keep conversations, histories, delivery and attribution distinct. Concurrent turns must never overwrite a shared active persona file. Optional task workers serve the household agent.
+One OpenClaw household agent runs the core Jarvis instructions with local Strata inference. Jarvis reads the relevant member's notes for voice, preferences and relationships, and can consult any other member's space when it helps. The same person receives their personalization in a private chat or a family chat. In a conversation with multiple speakers the current author selects the notes, including on follow-ups. Keep conversations, histories, delivery and attribution distinct. Concurrent turns must never overwrite a shared active persona file. Optional task workers serve the household agent.
 
 ## How 0.19.0 handles existing data
 
 A new chat gets a distinct session key on Main. SQLite retains the author and originating device of each submission. An idle existing app chat moves to Main on its next signed message. The app keeps the conversation ID, joins the old and new native histories, and supplies recent prior messages for continuity. Active work and pending replies retain their original binding while they settle. Existing enrollment IDs and scheduled origins stay resolvable.
 
-Speaker notes enter the outgoing Ollama request from the current signed turn. The common session prompt stays stable. The native plugin needs its model-request hook enabled in the protected configuration. The installer seeds missing member notes from their existing workspaces and preserves subsequent Jarvis edits. The shared library keeps each existing method and records differing imported guidance in its references directory. The [source review procedure](family-source-review.md) gives the workshop and owner commands for proposal branches.
+Speaker notes enter the outgoing Strata request from the current signed turn. The common session prompt stays stable. The native plugin needs its model-request hook enabled in the protected configuration. The installer seeds missing member notes from their existing workspaces and preserves subsequent Jarvis edits. The shared library keeps each existing method and records differing imported guidance in its references directory. The [source review procedure](family-source-review.md) gives the workshop and owner commands for proposal branches.
 
 ## What Jarvis owns
 

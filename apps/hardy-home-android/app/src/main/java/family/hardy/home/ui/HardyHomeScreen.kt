@@ -1,6 +1,16 @@
 package family.hardy.home.ui
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import family.hardy.home.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,7 +40,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
@@ -61,12 +70,12 @@ import family.hardy.home.data.MockHouseholdRepository
 import family.hardy.home.model.ArtifactCard
 import family.hardy.home.model.ChatMessage
 import family.hardy.home.model.ConnectionMode
-import family.hardy.home.model.ConversationActivity
 import family.hardy.home.model.ConversationSummary
 import family.hardy.home.model.DictationPhase
 import family.hardy.home.model.DictationState
 import family.hardy.home.model.HouseholdCapability
 import family.hardy.home.model.HouseholdUiState
+import family.hardy.home.model.JarvisActivity
 import family.hardy.home.model.MessageRole
 import family.hardy.home.model.PersonStatus
 import family.hardy.home.model.PersonSummary
@@ -97,12 +106,18 @@ fun HardyHomeScreen(
     onEnrollmentCodeChange: (String) -> Unit,
     onEnroll: () -> Unit,
     onRefresh: () -> Unit,
+    onSwitchRoute: () -> Unit = {},
     loadThumbnail: suspend (ArtifactCard) -> Bitmap? = { null },
     onOpenArtifact: (ArtifactCard) -> Unit = {},
     onImageControl: (String, String) -> Unit = { _, _ -> },
     onImageRefresh: () -> Unit = {},
+    onSteer: () -> Unit = {},
+    onDeleteExchange: (ChatMessage) -> Unit = {},
+    onSteerFollowup: (ChatMessage) -> Unit = {},
     dictation: DictationState = DictationState(),
     onDiscardDictation: () -> Unit = {},
+    transcriptRail: (@Composable () -> Unit)? = null,
+    projectsButton: (@Composable () -> Unit)? = null,
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = AppCanvas) {
         if (state.capabilities.isEmpty() && state.connectionMode != ConnectionMode.Connected) {
@@ -112,22 +127,30 @@ fun HardyHomeScreen(
                 onEnrollmentCodeChange = onEnrollmentCodeChange,
                 onEnroll = onEnroll,
                 onRefresh = onRefresh,
+                onSwitchRoute = onSwitchRoute,
             )
         } else {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    key(state.selectedConversationId) {
-                        val images = remember(state.artifacts, state.selectedConversationId) {
-                            state.artifacts.filter { it.isConversationImage(state.selectedConversationId) }.associateBy { it.id }
+                Row(Modifier.fillMaxWidth().weight(1f)) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        key(state.selectedConversationId) {
+                            val images = remember(state.artifacts, state.selectedConversationId) {
+                                state.artifacts.filter { it.isConversationImage(state.selectedConversationId) }.associateBy { it.id }
+                            }
+                            TranscriptPanel(state.messages, images, loadThumbnail, onOpenArtifact, Modifier.widthIn(max = 760.dp).fillMaxSize(), state.currentProfile.id, onSteerFollowup, onDeleteExchange)
                         }
-                        TranscriptPanel(state.messages, images, loadThumbnail, onOpenArtifact, Modifier.widthIn(max = 760.dp).fillMaxSize())
+                    }
+                    if (transcriptRail != null) {
+                        VerticalDivider(color = OutlineSoft)
+                        transcriptRail()
                     }
                 }
-                LaunchedEffect(state.selectedConversationId, state.imageRequests.isNotEmpty()) {
-                    while (state.imageRequests.isNotEmpty()) {
+                val awaitingSteer = state.messages.any { it.steering == "waiting" }
+                LaunchedEffect(state.selectedConversationId, state.imageRequests.isNotEmpty(), awaitingSteer) {
+                    while (state.imageRequests.isNotEmpty() || awaitingSteer) {
                         kotlinx.coroutines.delay(4000)
                         onImageRefresh()
                     }
@@ -156,7 +179,13 @@ fun HardyHomeScreen(
                         }
                     }
                 }
-                Composer(state, onDraftChange, onSend, onAttachment, onVoiceInput, dictation)
+                val target = state.steeringChat == state.selectedConversationId && state.steeringRun != null ||
+                    state.draftSteeringChat == state.selectedConversationId && state.draftSteeringRun != null
+                val followup = state.endedSteerDraft != null && state.draft.trim() == state.endedSteerDraft
+                val steer = target && state.attachments.isEmpty() && !followup
+                if (steer) TextButton(onClick = onSend, enabled = state.draft.isNotBlank() && !state.sending && !dictation.blocksSend) { Text("Send after task") }
+                val sendLabel = when { followup -> "Send as follow-up"; steer -> "Steer"; target -> "Send after task"; else -> "Send" }
+                Composer(state, onDraftChange, if (steer) onSteer else onSend, onAttachment, onVoiceInput, dictation, sendLabel, projectsButton)
             }
         }
     }
@@ -164,26 +193,32 @@ fun HardyHomeScreen(
 
 @Composable
 private fun ChatStatusRow(state: HouseholdUiState) {
-    val activity = when {
-        state.connectionMode == ConnectionMode.Error -> null
-        state.sending -> "Sending…"
-        state.taskWorkspace.activity == ConversationActivity.Running -> "Jarvis is thinking…"
-        state.taskWorkspace.activity == ConversationActivity.Dispatching -> "Starting request…"
-        state.taskWorkspace.activity == ConversationActivity.Queued -> "Request queued"
-        else -> null
-    }
-    val label = state.statusNotice ?: activity ?: return
+    val receipt = state.statusNotice ?: if (state.sending) "Sending…" else null
+    val showActivity = state.planes == null && HouseholdCapability.ViewHouseholdStatus in state.capabilities
+    if (receipt == null && !showActivity) return
     Row(
         modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp)
-            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            .padding(horizontal = 14.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (activity != null) {
-            CircularProgressIndicator(Modifier.size(14.dp), color = BrandBlue, strokeWidth = 2.dp)
+        if (receipt != null) {
+            Text(receipt, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                color = BrandBlue, style = MaterialTheme.typography.bodySmall)
         }
-        Text(label, color = BrandBlue, style = MaterialTheme.typography.bodySmall)
+        if (showActivity) {
+            val activity = state.jarvisActivity
+            val color = when (activity) {
+                JarvisActivity.Working -> Success
+                JarvisActivity.Queued, JarvisActivity.Recovering -> Warning
+                else -> MutedInk
+            }
+            Row(modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).background(color, CircleShape))
+                Text(activity.label, color = Ink, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 
@@ -194,6 +229,7 @@ private fun EnrollmentScreen(
     onEnrollmentCodeChange: (String) -> Unit,
     onEnroll: () -> Unit,
     onRefresh: () -> Unit,
+    onSwitchRoute: () -> Unit,
 ) {
     Box(
         contentAlignment = Alignment.Center,
@@ -208,6 +244,14 @@ private fun EnrollmentScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.padding(24.dp),
             ) {
+                if (state.routeAction != null) {
+                    Text("Connect Hardy Home", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(state.serverUrl)
+                    Text(state.statusNotice ?: "Connecting with your saved enrollment…", color = MutedInk)
+                    Button(onClick = onRefresh) { Text("Retry connection") }
+                    TextButton(onClick = onSwitchRoute) { Text(state.routeAction) }
+                    return@Column
+                }
                 Text("Connect Hardy Home", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(
                     if (state.connectionMode == ConnectionMode.Error) {
@@ -308,10 +352,16 @@ private fun TranscriptPanel(
     loadThumbnail: suspend (ArtifactCard) -> Bitmap?,
     onOpenArtifact: (ArtifactCard) -> Unit,
     modifier: Modifier = Modifier,
+    speakerId: String? = null,
+    onFollowup: (ChatMessage) -> Unit = {},
+    onDeleteExchange: (ChatMessage) -> Unit = {},
 ) {
     if (messages.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text("Start a conversation", color = MutedInk, style = MaterialTheme.typography.bodyLarge)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(painterResource(R.drawable.ic_jarvis_chat), null, tint = MutedInk, modifier = Modifier.size(26.dp))
+                Text("Start a conversation", color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+            }
         }
     } else {
         val listState = rememberLazyListState()
@@ -333,7 +383,7 @@ private fun TranscriptPanel(
         ) {
             items(messages.asReversed(), key = { it.id }) { message ->
                 val images = remember(message, authorizedImages) { chatImages(message, authorizedImages) }
-                MessageBubble(message, images, loadThumbnail, onOpenArtifact)
+                MessageBubble(message, images, loadThumbnail, onOpenArtifact, if (message.speakerId == speakerId && message.steering == "ended") onFollowup else null, onDeleteExchange)
             }
         }
     }
@@ -345,6 +395,8 @@ private fun MessageBubble(
     images: List<ArtifactCard>,
     loadThumbnail: suspend (ArtifactCard) -> Bitmap?,
     onOpenArtifact: (ArtifactCard) -> Unit,
+    onFollowup: ((ChatMessage) -> Unit)? = null,
+    onDeleteExchange: (ChatMessage) -> Unit = {},
 ) {
     val fromUser = message.role == MessageRole.User
     Row(
@@ -379,7 +431,14 @@ private fun MessageBubble(
                     ChatImageThumbnail(artifact, loadThumbnail, onOpenArtifact, Modifier.padding(top = 6.dp))
                 }
             }
-            Text(listOfNotNull(message.timeLabel.takeIf { it.isNotBlank() }, message.delivery).joinToString(" · "), color = MutedInk, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+            if (onFollowup != null) TextButton(onClick = { onFollowup(message) }) { Text("Send as follow-up") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(listOfNotNull(message.timeLabel.takeIf { it.isNotBlank() }, message.delivery).joinToString(" · "), color = MutedInk, fontSize = 11.sp)
+                if (fromUser && message.canDeleteExchange) {
+                    Text("Delete exchange", color = BrandBlue, fontSize = 12.sp,
+                        modifier = Modifier.clickable { onDeleteExchange(message) }.padding(horizontal = 10.dp, vertical = 8.dp))
+                }
+            }
         }
     }
 }
@@ -415,64 +474,76 @@ private fun Composer(
     onAttachment: () -> Unit,
     onVoiceInput: () -> Unit,
     dictation: DictationState,
+    sendLabel: String,
+    projectsButton: (@Composable () -> Unit)?,
 ) {
     val focusManager = LocalFocusManager.current
     val writable = state.conversations.firstOrNull { it.id == state.selectedConversationId }?.canReply != false
     val canSend = !dictation.blocksSend && !state.sending && writable &&
         (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && HouseholdCapability.Chat in state.capabilities
-    Surface(color = Color.White, shadowElevation = 2.dp) {
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-        ) {
-            if (HouseholdCapability.AttachImages in state.capabilities && !state.sending && writable && !dictation.blocksSend) ComposerButton("+", "Attach a photo or document", onAttachment)
-            OutlinedTextField(
-                value = state.draft,
-                enabled = !state.sending && writable,
-                onValueChange = onDraftChange,
-                placeholder = { Text("Ask ${state.currentProfile.displayName}'s agent…") },
-                maxLines = 5,
-                keyboardActions = KeyboardActions(onDone = {
-                    if (canSend) onSend()
-                    focusManager.clearFocus()
-                }),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.weight(1f),
-            )
-            if (HouseholdCapability.VoiceInput in state.capabilities && writable && !state.sending) {
-                when (dictation.phase) {
-                    DictationPhase.Recording -> OutlinedButton(onClick = onVoiceInput) { Text("Stop") }
-                    DictationPhase.Idle -> ComposerButton("🎙", "Start recording", onVoiceInput)
-                    DictationPhase.Transcribing, DictationPhase.Saved -> Unit
+    val canEdit = !state.sending && writable
+    Surface(color = Color.White) {
+        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+            HorizontalDivider(color = OutlineSoft)
+            Row(
+                Modifier.fillMaxWidth().padding(start = if (projectsButton == null) 12.dp else 2.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                projectsButton?.invoke()
+                Row(
+                    modifier = Modifier.weight(1f)
+                        .border(BorderStroke(1.dp, OutlineSoft), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 3.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (HouseholdCapability.AttachImages in state.capabilities && canEdit && !dictation.blocksSend) {
+                        IconButton(onClick = onAttachment) {
+                            Icon(painterResource(R.drawable.ic_jarvis_add), "Attach a file", tint = MutedInk)
+                        }
+                    }
+                    BasicTextField(
+                        value = state.draft, onValueChange = onDraftChange, enabled = canEdit,
+                        maxLines = 5, textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink),
+                        cursorBrush = SolidColor(BrandBlue), modifier = Modifier.weight(1f),
+                        keyboardActions = KeyboardActions(onDone = {
+                            if (canSend) onSend()
+                            focusManager.clearFocus()
+                        }),
+                        decorationBox = { field ->
+                            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart) {
+                                if (state.draft.isEmpty()) Text("Message Jarvis…", color = MutedInk,
+                                    style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                field()
+                            }
+                        },
+                    )
+                    if (HouseholdCapability.VoiceInput in state.capabilities && canEdit) {
+                        when (dictation.phase) {
+                            DictationPhase.Recording -> TextButton(onClick = onVoiceInput) { Text("Stop") }
+                            DictationPhase.Idle -> IconButton(onClick = onVoiceInput) {
+                                Icon(painterResource(R.drawable.ic_jarvis_mic), "Start recording", tint = MutedInk)
+                            }
+                            DictationPhase.Transcribing, DictationPhase.Saved -> Unit
+                        }
+                    }
+                    if (sendLabel == "Send") {
+                        IconButton(onClick = onSend, enabled = canSend) {
+                            Box(Modifier.size(36.dp).background(
+                                if (canSend) BrandBlue else AppCanvas, RoundedCornerShape(13.dp)),
+                                contentAlignment = Alignment.Center) {
+                                Icon(painterResource(R.drawable.ic_jarvis_send), "Send",
+                                    tint = if (canSend) Color.White else MutedInk, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    } else {
+                        Button(onClick = onSend, enabled = canSend, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                            Text(sendLabel)
+                        }
+                    }
                 }
             }
-            Button(
-                onClick = onSend,
-                enabled = canSend,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.heightIn(min = 48.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
-            ) {
-                Text("Send")
-            }
         }
-    }
-}
-
-@Composable
-private fun ComposerButton(label: String, description: String, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        contentPadding = PaddingValues(0.dp),
-        modifier = Modifier.size(48.dp).semantics { contentDescription = description },
-    ) {
-        Text(label, fontSize = 18.sp)
     }
 }
 

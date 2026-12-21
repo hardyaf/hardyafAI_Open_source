@@ -186,3 +186,35 @@ test("native deletion inspection rechecks current device and profile authority a
   }finally{await f.close();}
  }
 });
+
+test("a signed-in author can remove an earlier exchange from shared history without deleting other turns",async()=>{
+ const f=await fixture();
+ try{
+  const chat=await f.conversation(f.alex,"household"),path="/v1/conversations/"+chat.id+"/messages";
+  const entries:any[]=[];
+  for(const [source,owner] of [["first","alex"],["second","natasha"],["third","alex"]]){
+   enqueue(f,chat,source);
+   f.sql.prepare("UPDATE submissions SET profile_id=?,status='complete' WHERE id=?").run(owner,source);
+   for(const [suffix,role] of [["q","user"],["plan","assistant"],["a","assistant"]])
+     entries.push({role,content:"Fixture",timestamp:Date.now(),__openclaw:{id:source+"-"+suffix,...(role==="user"?{idempotencyKey:source+":user"}:{})}});
+  }
+  const {OpenClawAgentAdapter}=await import("../src/openclaw-adapter.ts");
+  const native=Object.create(OpenClawAgentAdapter.prototype);
+  Object.assign(native,{track(){},async connected(){},client:{async request(){return {messages:entries};}}});
+  f.adapter.listMessages=()=>native.listMessages(chat);
+  const read=async(actor="alex")=>(await f.request(path,"GET",undefined,actor)).body.messages;
+  const all=await read();
+  assert.equal(all.length,9);
+  assert.deepEqual(all.filter((r:any)=>r.canDeleteExchange).map((r:any)=>r.id),["first-q","third-q"]);
+  assert.ok(!JSON.stringify(all).includes("exchangeSource"));
+  assert.equal((await f.request(path+"/first-q","DELETE",undefined,"natasha")).status,404);
+  assert.equal((await f.request(path+"/first-a","DELETE")).status,404);
+  f.sql.prepare("UPDATE submissions SET status='running' WHERE id='third'").run();
+  assert.equal((await f.request(path+"/third-q","DELETE")).status,409);
+  assert.equal((await f.request(path+"/first-q","DELETE")).status,200);
+  assert.equal((await f.request(path+"/first-q","DELETE")).status,200);
+  for(const actor of ["alex","natasha"])assert.deepEqual((await read(actor)).map((r:any)=>r.id),all.slice(3).map((r:any)=>r.id));
+  assert.equal((await native.listMessages(chat)).length,9);
+  assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM hidden_exchanges").get().n,1);
+ }finally{await f.close();}
+});

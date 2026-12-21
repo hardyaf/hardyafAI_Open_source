@@ -343,7 +343,7 @@ def prepare(source):
     prepare_skill_cache(OWNER)
     managed = {}
     for key in ("DISCORD_BOT_TOKEN", "GOG_HOME", "GOG_KEYRING_BACKEND",
-                "GOG_KEYRING_PASSWORD", "OLLAMA_API_KEY", "OPENCLAW_GATEWAY_TOKEN"):
+                "GOG_KEYRING_PASSWORD", "OPENCLAW_GATEWAY_TOKEN"):
         encoded = key.encode()
         if encoded in process_environment:
             managed[key] = process_environment[encoded].decode()

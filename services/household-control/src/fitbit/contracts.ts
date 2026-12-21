@@ -4,8 +4,14 @@ export type FitbitSnapshot = {
   startedAt: string | null; endsAt: string | null;
   lastSyncTime: null; syncVerified: false; dataConnection: "not_connected";
 };
+export type FitbitCloudBinding = { expectedIdentity: string; credentialSecretId: string };
+export type FitbitCloudConfiguration = {
+  profiles: Record<string, FitbitCloudBinding>;
+  defaultSourceFamily?: "all-sources" | "google-wearables";
+};
 export type FitbitConfiguration = {
   controller: string; locationLabel?: string; profiles: Record<string, { guestId: "guest1" | "guest2" }>;
+  cloud?: FitbitCloudConfiguration;
 };
 export interface FitbitController {
   execute(action: "status" | "start" | "stop", guestId: "guest1" | "guest2", assertCurrent: () => void): Promise<unknown>;

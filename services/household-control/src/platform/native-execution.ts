@@ -136,7 +136,7 @@ export class NativeExecutionPolicies {
     if (Object.keys(env).some((key) => !["LANG", "LC_ALL", "HOME", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "MPLCONFIGDIR"].includes(key))) invalid();
     const primary = agent.model ?? record(agents.defaults).model;
     const model = typeof primary === "string" ? primary : record(primary).primary;
-    if (typeof model !== "string" || !model.startsWith("ollama/")) invalid();
+    if (typeof model !== "string" || (model !== "strata/qwen4-35b-a3b" && model !== "strata/qwen4-35b-a3b-256k")) invalid();
     if (Array.isArray(record(primary).fallbacks) && (record(primary).fallbacks as unknown[]).length) invalid();
   }
 

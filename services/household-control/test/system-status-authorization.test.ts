@@ -17,7 +17,7 @@ function snapshot(){
   ram:{status:"ok",totalMiB:64000,availableMiB:32000,usedMiB:32000},
   disk:{status:"ok",path:"/",totalGiB:1000,availableGiB:600,usedGiB:400},
   services:[{id:"native_gateway",scope:"system",status:"active"},{id:"credential_ingress",scope:"system",status:"active"},{id:"household_control",scope:"user",status:"activating"}],
-  models:{status:"ok",items:[{name:"qwen3.8:27b-q4_K_M",contextTokens:131072,modelSizeBytes:26000000000,modelVramBytes:26000000000}]}};
+  models:{status:"ok",items:[{name:"qwen4-35b-a3b",contextTokens:131072,modelSizeBytes:null,modelVramBytes:null}]}};
 }
 async function fixture(audience:"private"|"household"="private"){
  const root=await mkdtemp(path.join(tmpdir(),"hardy-system-status-")),workspace=path.join(root,"workspace"),skills=path.join(root,"skills");
@@ -56,8 +56,15 @@ test("ordinary private operator invocation returns safe live status without crea
  const f=await fixture();try{
   await f.load();const before=f.sql.prepare("SELECT COUNT(*) AS n FROM domain_effects").get()as any;
   assert(f.runtime.catalog(f.context).some(t=>t.nativeName==="household_diagnostics_system_status"));
-  const raw=snapshot()as any;raw.secret="private-sentinel";raw.gpus.devices[0].uuid="private-sentinel";raw.models.items[0].environment="private-sentinel";f.setRead(async()=>raw);
+  const raw=snapshot()as any;
+  raw.services.push({id:"strata",status:"active",scope:"system",password:"private-sentinel"},
+    {id:"tunnel",status:"inactive",scope:"system",environment:"private-sentinel"});
+  raw.secret="private-sentinel";raw.gpus.devices[0].uuid="private-sentinel";raw.models.items[0].environment="private-sentinel";f.setRead(async()=>raw);
   const result=await f.invoke()as any;assert.equal(result.gpus.devices[0].memoryTotalMiB,24576);assert.equal(result.models.items[0].contextTokens,131072);
+  assert.equal(result.services.find((s:any)=>s.id==="strata").status,"active");
+  assert.equal(result.services.find((s:any)=>s.id==="tunnel").status,"inactive");
+  assert.ok(result.operations.queue.some((r:any)=>r.status==="running"&&r.count===1));
+  assert.ok(Array.isArray(result.operations.recentOperations));
   assert.equal(JSON.stringify(result).includes("private-sentinel"),false);assert.equal(f.reads(),1);assert.equal(f.native.goal,null);
   assert.equal(f.database.getSubmissionDomainBinding("fixture-source")?.goalBound,false);
   assert.deepEqual(f.sql.prepare("SELECT COUNT(*) AS n FROM domain_effects").get(),before);
@@ -119,8 +126,8 @@ test("collector failures expose fixed timeout or unavailable codes without raw p
  }
 });
 test("partial and unavailable sections remain explicit and unmeasured",()=>{
- const raw=snapshot()as any;raw.status="partial";raw.gpus={status:"unavailable",errorCode:"command_missing",devices:[{secret:"private-sentinel"}]};raw.models={status:"unavailable",errorCode:"ollama_unavailable"};
- const result=projectSystemStatus(raw);assert.deepEqual(result.gpus,{status:"unavailable",errorCode:"command_missing"});assert.deepEqual(result.models,{status:"unavailable",errorCode:"ollama_unavailable"});
+ const raw=snapshot()as any;raw.status="partial";raw.gpus={status:"unavailable",errorCode:"command_missing",devices:[{secret:"private-sentinel"}]};raw.models={status:"unavailable",errorCode:"strata_unavailable"};
+ const result=projectSystemStatus(raw);assert.deepEqual(result.gpus,{status:"unavailable",errorCode:"command_missing"});assert.deepEqual(result.models,{status:"unavailable",errorCode:"strata_unavailable"});
 });
 test("invalid measurements service identifiers unknown errors and oversized row counts fail closed",()=>{
  for(const mutate of [
@@ -157,4 +164,12 @@ test("native captured plugin uses the configured source collector rather than it
  const reader=new LocalSystemStatusReader({async runJson(binary,args,options){captured={binary,args,options};return snapshot();}},expected);
  await readSystemStatus(reader,{assertCurrent(){}});assert.deepEqual(captured.args,["-I",expected]);
  assert.throws(()=>new LocalSystemStatusReader({async runJson(){return snapshot();}},"relative/collector.py"));
+});
+
+test("only the ticket board can be available on demand",()=>{
+  const raw:any=snapshot();
+  raw.services.push({id:"ticket_board",scope:"system",status:"on_demand"});
+  assert.equal(projectSystemStatus(raw).services.at(-1)?.status,"on_demand");
+  raw.services[0].status="on_demand";
+  assert.throws(()=>projectSystemStatus(raw));
 });

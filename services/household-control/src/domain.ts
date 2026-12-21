@@ -14,7 +14,7 @@ export type Conversation = {
   id: string; ownerProfileId: string; agentId: string; sessionKey: string; title: string; tags?: string[]; folderId?:string|null; deletedAt?:string|null;
   presetId: string | null; audience: "private" | "household"; updatedAt: string;
 };
-export type ChatMessage = { id: string; conversationId: string; role: "user" | "assistant" | "system"; text: string; createdAt: string };
+export type ChatMessage = { exchangeSource?: string; canDeleteExchange?: boolean; id: string; conversationId: string; role: "user" | "assistant" | "system"; text: string; createdAt: string };
 
 export type SubmissionReceipt = {
   submissionId: string; conversationId: string; profileId: string; agentId: string;
@@ -81,6 +81,7 @@ export interface HouseholdAgentAdapter {
   submitMessage(args: HouseholdSubmitMessage): Promise<SubmissionReceipt>;
   getRunState(conversation: Conversation, expectedRunId?: string, expectedGoalId?: string): Promise<HouseholdAgentRunState>;
   /** Exact submitted turn observation without borrowing another goal's continuation. */
+  getScheduledRunState?(conversation:Conversation, jobId:string, sessionId:string, runId:string, createdAt:string):Promise<HouseholdAgentRunState>;
   getExactRunState?(conversation:Conversation,expectedRunId:string):Promise<HouseholdAgentRunState>;
   getContext?(conversation: Conversation): Promise<HouseholdConversationContext>;
   getProgress?(conversation: Conversation): Promise<HouseholdNativeProgress | null>;

@@ -1,5 +1,5 @@
 // Generated from contracts/household-api/openapi.json. Do not edit by hand.
-// Contract SHA-256: 0054cd711eb0ab463e1e759dffc18c73251aff2ae9a8a6264be89574df346994
+// Contract SHA-256: ca99861467c3f7f69bfefbe77976cbe7186018a1f40043f1e87a445fee0ca56c
 package family.hardy.home.api.generated
 
 import java.net.HttpURLConnection
@@ -24,7 +24,7 @@ class GeneratedHouseholdApiClient(
 
     companion object {
         const val contractVersion = "0.12.0"
-        const val contractSha256 = "0054cd711eb0ab463e1e759dffc18c73251aff2ae9a8a6264be89574df346994"
+        const val contractSha256 = "ca99861467c3f7f69bfefbe77976cbe7186018a1f40043f1e87a445fee0ca56c"
     }
 
     suspend fun getHealth(): ApiResponse =
@@ -201,6 +201,21 @@ class GeneratedHouseholdApiClient(
 
     suspend fun controlImageRequest(conversationId: String, requestId: String, action: String): ApiResponse =
         execute("POST", "/v1/conversations/${encodePath(conversationId)}/image-requests/${encodePath(requestId)}/${encodePath(action)}", null, true)
+
+    suspend fun steerConversation(conversationId: String, body: String): ApiResponse =
+        execute("POST", "/v1/conversations/${encodePath(conversationId)}/steer", body, true)
+
+    suspend fun openHouseholdPlanes(): ApiResponse =
+        execute("POST", "/v1/planes", null, true)
+
+    suspend fun changeHouseholdProject(body: String): ApiResponse =
+        execute("PUT", "/v1/planes/projects", body, true)
+
+    suspend fun stopHouseholdWork(body: String): ApiResponse =
+        execute("POST", "/v1/household/stop", body, true)
+
+    suspend fun deleteExchange(conversationId: String, messageId: String): ApiResponse =
+        execute("DELETE", "/v1/conversations/${encodePath(conversationId)}/messages/${encodePath(messageId)}", null, true)
 
     private fun withQuery(path: String, parameters: List<Pair<String, String?>>): String {
         val query = parameters.filter { it.second != null }

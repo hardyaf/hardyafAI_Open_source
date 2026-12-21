@@ -53,5 +53,5 @@ export function assertWorkshopProfile(configuration: WorkshopConfiguration, agen
     inherited[key] !== undefined && !(Array.isArray(inherited[key]) && !inherited[key].length))) bad();
   const primary = agent.model ?? config.agents.defaults.model;
   const selected = typeof primary === "string" ? primary : primary?.primary;
-  if (!(selected?.startsWith("ollama/") || selected === "strata/qwen4-35b-a3b" || selected === "strata/qwen4-35b-a3b-256k") || primary?.fallbacks?.length) bad();
+  if (!(selected === "strata/qwen4-35b-a3b" || selected === "strata/qwen4-35b-a3b-256k") || primary?.fallbacks?.length) bad();
 }

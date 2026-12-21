@@ -23,7 +23,7 @@ function schema(properties:Record<string,unknown>,required:string[]){return {typ
 receiptTools.push(
   {name:"receipts.record_extraction",capability:"receipts",effect:"write",description:"Attach committed local document-extraction evidence to a receipt. Validates original source SHA and extraction provenance; never labels model-provided text as OCR.",
     inputSchema:schema({operationId,receiptId:{type:"string",minLength:1,maxLength:128},extractionArtifactId:artifact},["operationId","receiptId","extractionArtifactId"])},
-  {name:"receipts.record_user_statement",capability:"receipts",effect:"write",description:"Attach an exact current human quote. Optional semantic clarification requires the trusted current receipt/revision reply binding; its interpretation remains attributed and cannot waive money, source, grants or revisions.",
+  {name:"receipts.record_user_statement",capability:"receipts",effect:"write",description:"Attach an exact current human quote. A signed reviewer can clarify the selected current revision in ordinary chat; its interpretation remains attributed and cannot waive money, source, grants or revisions.",
     inputSchema:schema({operationId,receiptId:{type:"string",minLength:1,maxLength:128},quote:{type:"string",minLength:1,maxLength:20000},clarification},["operationId","receiptId","quote"])},
   {name:"receipts.record_project_context",capability:"receipts",effect:"write",description:"Attach the current maintained context of one granted project. Fetches its actual text/revision; the model cannot fabricate project context or grant itself access.",
     inputSchema:schema({operationId,receiptId:{type:"string",minLength:1,maxLength:128},projectCode:{type:"string",minLength:1,maxLength:64}},["operationId","receiptId","projectCode"])}

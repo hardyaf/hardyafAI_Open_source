@@ -1,5 +1,6 @@
 package family.hardy.home.data
 
+import family.hardy.home.model.ChatMessage
 import family.hardy.home.model.HouseholdUiState
 import kotlinx.coroutines.flow.StateFlow
 
@@ -10,12 +11,15 @@ interface HouseholdRepository {
 
 
     fun setConversationQuery(value: String) {}
+    suspend fun recentPlaneAlerts():List<family.hardy.home.model.PlaneAlert> = emptyList()
+    fun changeProject(id:String,action:String,index:Int?=null) {}
     fun openTasks()
     suspend fun createNamedConversation(title: String, audience: String, presetId: String?): String? = null
     suspend fun createFolder(name: String, folderId: String): String? = null
     suspend fun renameFolder(id: String, name: String): String? = null
     suspend fun deleteFolder(id: String): String? = null
     suspend fun moveConversation(id: String, folderId: String?): String? = null
+    suspend fun deleteExchange(id: String, messageId: String): String? = "Exchange deletion unavailable"
     suspend fun deleteConversation(id: String): String? = null
     fun refreshFitbit() {}
     fun controlFitbit(start: Boolean) {}
@@ -31,6 +35,8 @@ interface HouseholdRepository {
     fun createConversation()
     suspend fun updateConversationMetadata(id: String, title: String, tags: List<String>): String?
 
+    fun steerDraft() {}
+    fun sendSteeringFollowup(message: ChatMessage) {}
     fun sendDraft()
 
     fun setDrawerOpen(open: Boolean)
@@ -39,6 +45,7 @@ interface HouseholdRepository {
 
     fun setStatusNotice(message: String?)
 
+    fun switchRoute() {}
     fun setServerUrl(value: String) {}
 
     fun setEnrollmentCode(value: String) {}
@@ -68,6 +75,7 @@ interface HouseholdRepository {
     fun closePreview() {}
     fun controlGoal(action: String) {}
     fun cancelTask() {}
+    fun stopJarvis(snapshot: String) {}
     fun retryDelivery(id: String) {}
     fun dismissDelivery(id: String) {}
     fun forgetDevice() {}

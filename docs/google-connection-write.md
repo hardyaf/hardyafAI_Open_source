@@ -1,5 +1,9 @@
 # Google connection access
 
+## Current Gmail management policy
+
+The mailbox owner enables write access in Connections and completes Google consent. The signed speaker can then organize their own inbox in Private and Household chats. Supported operations include bulk labeling, archiving, trash and restore, drafts, and incoming-mail filters. The credential adapter exposes local filing actions for filters. It blocks message delivery, sending drafts, forwarding rules and automatic replies. An existing read-only or legacy grant requires explicit upgrade. Downgrading to read only takes effect locally immediately. Earlier release notes below describe their own versions.
+
 Household control 0.14.0 deployed and independently verified November 27, 2026. Candidate acceptance and protected activation are complete. The owner requested a write-access option for all currently connected Google services; this implementation covers the existing Gmail and Calendar connection surfaces.
 
 | Responsibility | Decision | Owner |

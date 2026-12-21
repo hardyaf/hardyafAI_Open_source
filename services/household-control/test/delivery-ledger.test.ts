@@ -80,6 +80,42 @@ test("durable FIFO admission counts actual runs, including multiple conversation
   } finally { await f.store.close(); }
 });
 
+test("household Stop cancels the observed queue across chats and refuses a changed snapshot", async () => {
+  const f = await fixture();
+  try {
+    const deviceId="device-global-stop";
+    const lookup=f.database.getDevice.bind(f.database);
+    f.database.getDevice=(id:string)=>id===deviceId?{profileId:f.profile.id,deviceKind:"personal",status:"active"} as any:lookup(id);
+    const enqueue=(i:number)=>f.store.submitMessage({profile:f.profile,conversationId:f.conversations[i].id,text:"Request",submissionId:"queued-"+i});
+    await enqueue(0);
+    const first=f.store.workStatus(f.profile);
+    await enqueue(1);
+    await assert.rejects(f.store.stopWork(f.profile,deviceId,first.stopSnapshot!,"stop-global-001"),/work_changed/);
+    const all=f.store.workStatus(f.profile);
+    assert.deepEqual(all.work,["Queued · Fixture 1","Queued · Fixture 2"]);
+    await assert.rejects(f.store.stopWork(f.profile,"foreign-device",all.stopSnapshot!,"stop-global-002"),/authorization_revoked/);
+    assert.deepEqual(await f.store.stopWork(f.profile,deviceId,all.stopSnapshot!,"stop-global-003"),{stopped:2,unconfirmed:0});
+    assert.equal(f.store.getSnapshot().queuedRuns,0);
+    assert.equal(f.adapter.sends,0);
+    await enqueue(2);
+    await assert.rejects(f.store.stopWork(f.profile,deviceId,all.stopSnapshot!,"stop-global-003"),/work_changed/);
+    assert.equal(f.store.getSnapshot().queuedRuns,1);
+    await f.store.reconcileRuns();
+    const active=f.store.workStatus(f.profile);
+    const expected="run-queued-2", observed:string[]=[];
+    const getContext=f.adapter.getContext.bind(f.adapter);
+    Object.assign(f.adapter,{
+      getContext:async(chat:Conversation)=>({...await getContext(chat),runId:expected,goal:null}),
+      cancelTarget:async(chat:Conversation,target:{runId:string},check:()=>void)=>{
+        check();assert.equal(chat.id,f.conversations[2].id);observed.push(target.runId);
+      }
+    });
+    assert.deepEqual(await f.store.stopWork(f.profile,deviceId,active.stopSnapshot!,"stop-global-004"),{stopped:1,unconfirmed:0});
+    assert.deepEqual(observed,[expected]);
+    assert.equal(f.store.getSnapshot().activeRuns,0);
+  } finally { await f.store.close(); }
+});
+
 test("a conversation's second submission cannot overtake its first active turn", async () => {
   const f = await fixture();
   try {

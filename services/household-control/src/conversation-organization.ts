@@ -2,6 +2,8 @@ import type {DatabaseSync} from "node:sqlite";
 import type {ConversationFolder} from "./domain.ts";
 
 export const conversationOrganizationMigration=[
+ "CREATE TABLE IF NOT EXISTS hidden_exchanges(conversation_id TEXT NOT NULL REFERENCES conversations(id), submission_id TEXT NOT NULL REFERENCES submissions(id), message_id TEXT NOT NULL, profile_id TEXT NOT NULL, hidden_at TEXT NOT NULL, PRIMARY KEY(conversation_id,submission_id));",
+ "CREATE TABLE IF NOT EXISTS project_preferences(profile_id TEXT NOT NULL REFERENCES profiles(id),conversation_id TEXT NOT NULL REFERENCES conversations(id),used INTEGER,pin INTEGER CHECK(pin BETWEEN 0 AND 2),PRIMARY KEY(profile_id,conversation_id),UNIQUE(profile_id,pin));",
  "CREATE TABLE IF NOT EXISTS conversation_folders(id TEXT PRIMARY KEY,owner_profile_id TEXT NOT NULL REFERENCES profiles(id),name TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,deleted_at TEXT);",
  "CREATE INDEX IF NOT EXISTS conversation_folders_owner ON conversation_folders(owner_profile_id,deleted_at,name);",
  "CREATE TABLE IF NOT EXISTS conversation_folder_placements(profile_id TEXT NOT NULL REFERENCES profiles(id),conversation_id TEXT NOT NULL REFERENCES conversations(id),folder_id TEXT NOT NULL REFERENCES conversation_folders(id),PRIMARY KEY(profile_id,conversation_id));",

@@ -1,3 +1,8 @@
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { HouseholdDispatchError } from "./gateway-errors.ts";
+import type { ArtifactMetadata } from "./platform/artifacts.ts";
 import type { Conversation } from "./domain.ts";
 import { ArtifactStore } from "./platform/artifacts.ts";
 
@@ -5,6 +10,42 @@ const managedImage = /^artifact_managed_image_([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]
 const extensions = new Map([["image/png","png"],["image/jpeg","jpg"],["image/webp","webp"]]);
 const maximum = 25 * 1024 * 1024;
 const standalone = /^artifact-[a-f0-9]{64}$/;
+
+/** Clean the chat view only. Keep native history, user messages, code samples
+ * and attachment references intact. Never execute text from a model reply. */
+export function displayAssistantReply(raw:string):string {
+  const lines=raw.split(/\r?\n/);
+  const output:string[]=[];
+  let fence="";
+  for(let i=0;i<lines.length;i++){
+    let line=lines[i];
+    const marker=/^\s*(\x60{3,}|~{3,})/.exec(line)?.[1];
+    if(marker||fence){
+      if(!fence)fence=marker!;
+      else if(marker?.[0]===fence[0]&&marker.length>=fence.length&&line.trim()===marker)fence="";
+      output.push(line);continue;
+    }
+    const pos=line.indexOf("<tool_call>");
+    if(pos>=0&&!/^\s*(?:>| {4})/.test(line)&&/^(?:\s*|.*[.:!?]\s*)$/.test(line.slice(0,pos))){
+      const tail=[line.slice(pos),...lines.slice(i+1)].join("\n").trimEnd();
+      if(/^<tool_call>\s*(?:<function=[\w.-]+>|\{\s*"name"\s*:)/.test(tail)&&
+          (!tail.includes("</tool_call>")||tail.endsWith("</tool_call>"))){
+        // Discard the failed-call preamble too. It can claim an action succeeded.
+        output.push("The tool request was returned as text and did not run.");
+        break;
+      }
+    }
+    if(!/^(?: {4}|\t|>)/.test(line)){
+      // Protect code and links before removing presentation markers from prose.
+      line=line.replace(/^ {0,3}#{1,6}\s+/, "").replace(/^(\s*)[-*]\s+/, "$1• ");
+      line=line.replace(/(\x60[^\x60\n]+\x60|\[[^\]\n]+\]\([^\s)]+\)|https?:\/\/[^\s]+)|\*\*([^\n*]+)\*\*|(?<!\w)__([^_\n]+)__(?!\w)/g,
+        (token,protectedText,bold,underlined)=>protectedText??bold??underlined??token);
+      line=line.replace(/(^|[\s(])\x60([A-Za-z0-9][A-Za-z0-9 -]{0,48})\x60(?=[\s,.)!?]|$)/g,"$1$2");
+    }
+    output.push(line);
+  }
+  return output.join("\n");
+}
 
 export function displayAssistantMedia(text: string) {
   const lines = text.split(/\r?\n/);
@@ -31,7 +72,23 @@ function object(value: unknown): Row {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
 }
 
-/** Project only delivered, typed native image blocks. Message text is never a file or network source. */
+// The pinned Gateway advertises these limits in hello.policy. Its frame also carries the message and base64 envelope.
+export const defaultChatMediaPolicy = {maxPayload:25*1024*1024, attachments:{maxBytes:20*1024*1024, maxImageBytes:6*1024*1024}};
+async function jpegPreview(bytes:Buffer, limit:number):Promise<Buffer> {
+  // A bundled service can use the SDK shipped alongside its Node executable.
+  let url:string;
+  try { url=import.meta.resolve("openclaw/plugin-sdk/web-media"); }
+  catch {
+    const runtime=createRequire(resolve(dirname(process.execPath),"../lib/node_modules/openclaw/package.json"));
+    url=pathToFileURL(runtime.resolve("openclaw/plugin-sdk/web-media")).href;
+  }
+  const {optimizeImageToJpeg}=await import(url);
+  const {buffer}=await optimizeImageToJpeg(bytes,limit);
+  if(!buffer?.length || buffer.length>limit)throw Error("image_preview_too_large");
+  return buffer;
+}
+
+/** Map signed app attachment IDs to native chat images and delivered native images back to app artifacts. */
 export class NativeChatImages {
   private readonly origin: string;
   private readonly active = new Map<string, Promise<string>>();
@@ -45,6 +102,36 @@ export class NativeChatImages {
     const base = new URL(gateway);
     base.protocol = base.protocol === "wss:" ? "https:" : "http:";
     this.origin = base.origin;
+  }
+
+  async forTurn(ids:string[], conversation:Conversation, speaker:string, policy:typeof defaultChatMediaPolicy,
+                text:string, check:()=>void) {
+    const principal={profileId:speaker,canReadHousehold:false};
+    const images:ArtifactMetadata[]=[];
+    for(const id of ids) {
+      check();
+      const item=await this.store.get(id,principal);
+      if(item.ownerProfileId!==speaker || item.conversationId!==conversation.id || item.audience!==conversation.audience)
+        throw new HouseholdDispatchError("chat_attachment_scope_changed","not_sent");
+      if(extensions.has(item.mimeType))images.push(item);
+    }
+    if(!images.length)return [];
+    const frameBudget=Math.floor((policy.maxPayload-256*1024-Buffer.byteLength(JSON.stringify(text)))*3/4);
+    const maxImage=Math.min(policy.attachments.maxBytes,policy.attachments.maxImageBytes);
+    const cappedTotal=images.reduce((total,img)=>total+Math.min(img.byteLength,maxImage),0);
+    const limit=cappedTotal>frameBudget ? Math.min(maxImage,Math.floor(frameBudget/images.length)) : maxImage;
+    if(limit<1)throw new HouseholdDispatchError("chat_attachment_frame_full","not_sent");
+    const attachments=[];
+    for(const item of images) {
+      check();
+      const {bytes}=await this.store.read(item.id,principal);
+      const resize=bytes.length>limit;
+      const body=resize ? await jpegPreview(bytes,limit) : bytes;
+      attachments.push({type:"image",mimeType:resize?"image/jpeg":item.mimeType,
+        fileName:resize?"preview.jpg":item.filename,sizeBytes:body.length,content:body.toString("base64")});
+    }
+    check();
+    return attachments;
   }
 
   async project(conversation: Conversation, history: unknown): Promise<unknown> {

@@ -127,3 +127,21 @@ login/bond state and requires a separate explicit removal decision.
 
 Scheduling remains off. Other family grants, OpenClaw configuration, model
 selection and household data ownership are unchanged.
+
+## Conversational control
+
+A signed speaker can ask Jarvis to start a session, check its status or stop it in
+Private or Main. The chat tool uses the same protected profile-to-guest mapping as
+the phone button. The caller supplies no guest or account. A profile without a
+binding gets `fitbit_not_bound`. Pair and verify a new guest before binding it.
+The family tools work without enabling any unrelated child profile grants.
+
+- `household_fitbit_status` reports session state and where to keep the tracker.
+- `household_fitbit_sync` accepts start or stop. Hardy Home records the operation.
+  The controller manages the Bluetooth lock and ends a session after 20 minutes.
+  A busy radio can require a retry after another session finishes.
+- `household_fitbit_stats` reports `fitbit_cloud_not_configured` until cloud access
+  is available. See [Google Health setup](fitbit-health-data.md).
+
+Keep the tracker near the home server. A session starting or ending does not
+confirm a tracker upload. Existing device routes and buttons are unchanged.

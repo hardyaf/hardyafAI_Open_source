@@ -44,11 +44,12 @@ class ReminderService : Service() {
             listening = true
             scope.launch {
                 val preferences = getSharedPreferences(PREFS, MODE_PRIVATE)
-                val owner = identity.serverUrl + "|" + identity.deviceId
+                val owner = identity.enrollmentServerUrl + "|" + identity.deviceId
+                val routeObserver = identity.homeReachable?.let { route -> launch { route.collect {} } }
                 val cursorKey = "cursor:" + owner
                 val transport = SignedHouseholdTransport(identity)
                 var retryMs = 2_000L
-                while (isActive && identity.isEnrolled && owner == identity.serverUrl + "|" + identity.deviceId) {
+                while (isActive && identity.isEnrolled && owner == identity.enrollmentServerUrl + "|" + identity.deviceId) {
                     try {
                         if (!allowed(this@ReminderService)) break
                         val cursor = if (preferences.contains(cursorKey)) preferences.getLong(cursorKey, 0L) else null
@@ -84,6 +85,7 @@ class ReminderService : Service() {
                         delay(retryMs); retryMs = (retryMs * 2).coerceAtMost(60_000L)
                     }
                 }
+                routeObserver?.cancel()
                 stopSelf()
             }
         }

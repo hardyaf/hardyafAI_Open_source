@@ -1,3 +1,4 @@
+import {createPlanes} from "./planes.mjs";
 import {createReminderNotifications} from './notifications.mjs';
 import { binaryRequest, localDraft, listLocalDrafts, clearLocalDrafts, artifactBytes, attachmentDraft, clearAttachmentDrafts, clearDelivery, encode, enroll, listDelivery, openStorage, readEvents, request, saveDelivery, storedIdentity } from './api.mjs';
 import { createLibrary } from './library.mjs';
@@ -44,6 +45,12 @@ let preferredConversationId;
 const timeline = new LocalTimeline();
 const histories = new Map();
 const drafts = new Map();
+const steeringTargets = new Map();
+const followupDrafts = new Map();
+const draftTargets = new Map();
+function draftTarget(id) { return draftTargets.get(id) ?? steeringTargets.get(id); }
+let steeringRefresh;
+const steerLabels = { waiting:'Awaiting Jarvis', received:'Steering received', ended:'This task has ended' };
 const receipts = new Map();
 const remembered = new Map();
 const reconciled = new Set();
@@ -97,7 +104,10 @@ function storeDraft(id, text) {
   if (!id) return;
   if (text) drafts.set(id, text); else drafts.delete(id);
   const device = identity;
-  if (device) void localDraft(database, device.deviceId, 'chat:' + id, text || null).catch(() => notice('Could not save this draft in the browser.'));
+  if (device) {
+    const value=text ? {text,runId:draftTargets.get(id),followup:followupDrafts.get(id)} : null;
+    void localDraft(database, device.deviceId, 'chat:' + id, value).catch(() => notice('Could not save this draft in the browser.'));
+  }
 }
 function appendDraft(id, text) {
   if (id !== selectedId || !canReply(selected())) return false;
@@ -134,7 +144,10 @@ const workspace = createWorkspace({
       mode: 'task', replyToQuestionId: questionId, approval: { questionId, decision },
     });
   },
-  control(task, action) {
+  control: controlTask,
+});
+
+function controlTask(task, action) {
     if (context().locked || !context().chat) return;
     if (['complete', 'cancel'].includes(action) &&
       !confirm(action === 'complete' ? 'Mark this goal complete?' : 'Stop this task? Completed actions stay recorded.')) return;
@@ -145,10 +158,10 @@ const workspace = createWorkspace({
     if (action !== 'cancel') target.action = action;
     pending = { id: selectedId, resource: action === 'cancel' ? 'cancel' : 'goal', operationId, body: target, consumeDraft: false };
     void sendPending();
-  },
-});
+}
 
-function renderList() { sidebar.render(); }
+const planes=createPlanes({api,context:()=>({chats:conversations,selectedId,profile}),select,refresh,notice,newProject:()=>openConversationDialog()});
+function renderList() { sidebar.render(); planes.render(); }
 
 function conversationChanged(conversation) {
   listRequest++;
@@ -185,7 +198,8 @@ function renderHeader() {
   $('chat-title').textContent = chat?.title ?? 'Chat with Jarvis';
   $('audience').textContent = chat ? (chat.audience === 'household' ? 'Household chat' : 'Private chat') : 'Hardy Home';
   $('tags').replaceChildren(...(chat?.tags ?? []).map(tag => element('span', tag, 'tag')));
-  $('edit').hidden = !owned(chat);
+  $('delete-project').hidden = !owned(chat) || !chat.id.startsWith('conv-') || chat.id.startsWith('conv-plane-');
+  $('edit').hidden = !owned(chat) || !!chat?.id.startsWith('conv-plane-');
   $('send-form').hidden = !writable;
   const retry = !pending ? failedSend() : null;
   const uncertain = pending?.uncertain && pending.id === selectedId;
@@ -196,6 +210,11 @@ function renderHeader() {
   $('dismiss-delivery').disabled = sending;
   $('draft').disabled = sending || pending?.id === selectedId;
   $('send').disabled = voice.blocksSend || sending || Boolean(pending) || media.loading || (!$('draft').value.trim() && !media.hasFiles);
+  const steerTarget = draftTarget(selectedId);
+  const followup = followupDrafts.get(selectedId)?.text === $('draft').value.trim();
+  $('send').textContent = followup ? 'Send as follow-up' : steerTarget && !media.hasFiles ? 'Steer' : steerTarget ? 'Send after task' : 'Send';
+  $('send-after').hidden = !steerTarget || media.hasFiles || followup;
+  $('send-after').disabled = $('send').disabled;
   $('disconnect').disabled = sending;
   media.render();
   voice.render();
@@ -211,8 +230,24 @@ function renderTranscript(id, scrollToEnd = false) {
   const nearBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
   transcript.replaceChildren(...messages.filter(message => ['user', 'assistant'].includes(message.role)).map(message => {
     const card = element('article', '', 'message ' + message.role); card.dataset.messageId = message.id;
-    const speaker = message.role === 'assistant' ? 'Jarvis' : selected()?.audience === 'private' ? 'You' : 'Household member';
+    const speaker = message.role === 'assistant' ? 'Jarvis' : message.speakerId === profile?.id || selected()?.audience === 'private' ? 'You' :
+      message.speakerId ? message.speakerId[0].toUpperCase()+message.speakerId.slice(1) : 'Household member';
     card.append(element('small', [speaker, stamp(message.createdAt), message.delivery].filter(Boolean).join(' · '), 'byline'), renderMarkdown(message.text));
+    if (message.role === 'user' && message.canDeleteExchange) {
+      const remove = element('button', 'Delete exchange', 'delete-exchange');
+      remove.type = 'button';
+      remove.onclick = () => void removeFromChat(id, message.id);
+      card.querySelector('.byline').append(remove);
+    }
+    if(message.steering){
+      card.append(element('small',steerLabels[message.steering] ?? '', 'byline'));
+      if(message.steering==='ended' && message.speakerId===profile?.id){
+        const follow=element('button','Send as follow-up'); follow.type='button';
+        follow.disabled=Boolean(pending || sending);
+        follow.onclick=()=>void prepareSend(message.text,{mode:'conversation'},'follow-'+message.id.slice(9));
+        card.append(follow);
+      }
+    }
     return card;
   }));
   const images = new Map(workspace.artifacts.filter(a => a.kind === 'output' && ['image/png','image/jpeg','image/webp'].includes(a.mimeType)).map(a => [a.id,a]));
@@ -258,10 +293,14 @@ async function loadHistory(scrollToEnd = false) {
   const id = selectedId, device = identity, revision = ++historyRequest;
   if (!id || !device) return;
   try {
-    const {messages,imageRequests} = await api('GET',pathFor(id,'messages'));
+    const {messages,imageRequests,steeringTarget} = await api('GET',pathFor(id,'messages'));
     if (historyRequest !== revision || id !== selectedId || identity !== device) return;
     await workspace.load(id);
     if (historyRequest !== revision || id !== selectedId || identity !== device) return;
+    if(steeringTarget)steeringTargets.set(id,steeringTarget);else steeringTargets.delete(id);
+    clearTimeout(steeringRefresh);
+    if(messages.some(m=>m.steering==='waiting'))steeringRefresh=setTimeout(()=>{if(selectedId===id)void loadHistory();},2500);
+    renderHeader();
     showImageRequests(id,imageRequests);
     histories.set(id,messages);renderTranscript(id,scrollToEnd);
   } catch(error) { if(historyRequest === revision)showError(error,'Could not load the conversation.'); }
@@ -315,7 +354,7 @@ async function refresh() {
     conversations = result.conversations;
     if (!selected()) {
       const first = simpleHome() ? conversations.find(chat => owned(chat) && !chat.tags?.includes('hardy-home-tasks')) : conversations[0];
-      select(conversations.find(chat => chat.id === pending?.id)?.id ?? conversations.find(chat => chat.id === preferredConversationId)?.id ?? first?.id);
+      select(conversations.find(chat => chat.id === pending?.id)?.id ?? planes.main ?? first?.id);
       return;
     }
     renderList();
@@ -338,6 +377,7 @@ function showError(error, fallback) {
 async function disconnect(message = '') {
   openingTasks = undefined;
   document.body.classList.remove('simple-home');
+  planes.reset(); $('plane-alerts').hidden=true;
   fitbit.disconnect();
   voice.disconnect();
   receiptCapture.disconnect();
@@ -353,6 +393,7 @@ async function disconnect(message = '') {
   identity = profile = selectedId = editingId = pending = undefined;
   conversations = [];
   drafts.clear();
+  steeringTargets.clear();draftTargets.clear();followupDrafts.clear();clearTimeout(steeringRefresh);
   receipts.clear();
   remembered.clear();
   reconciled.clear();
@@ -502,10 +543,20 @@ async function connect(device) {
     return;
   }
   profile = result.profile;
+  await planes.connect();
+  $('plane-alerts').hidden=false;
   document.body.classList.toggle('simple-home', simpleHome());
   const local = await listLocalDrafts(database,device.deviceId);
   if(identity !== device)return;
-  drafts.clear();for(const row of local)if(row.key.startsWith('chat:')&&typeof row.value === 'string')drafts.set(row.key.slice(5),row.value);
+  drafts.clear();
+  for(const row of local){
+    if(!row.key.startsWith('chat:'))continue;
+    const id=row.key.slice(5), value=typeof row.value==='string'?{text:row.value}:row.value;
+    if(typeof value?.text!=='string')continue;
+    drafts.set(id,value.text);
+    if(value.runId)draftTargets.set(id,value.runId);
+    if(value.followup?.id)followupDrafts.set(id,value.followup);
+  }
   preferredConversationId=local.find(row=>row.key==='selected-conversation')?.value;
   const setting=local.find(row=>row.key==='context-mode')?.value;contextMode=['fast','middle','high'].includes(setting)?setting:defaultContextMode;
   if (!simpleHome()) {
@@ -546,7 +597,7 @@ async function loadOptions(device) {
   } catch { /* Optional profile views can be refreshed on a later connection. */ }
 }
 
-async function prepareSend(text, override) {
+async function prepareSend(text, override, followupId) {
   const chat = selected();
   if (!text || pending || sending || media.loading || !chat || !canReply(chat)) return;
   const device = identity;
@@ -561,7 +612,7 @@ async function prepareSend(text, override) {
   try {
     const artifactIds = override ? [] : await media.upload(chat);
     if (identity !== device) return;
-    const operationId = 'web-' + crypto.randomUUID();
+    const operationId = followupId ?? 'web-' + crypto.randomUUID();
     const body = { text, submissionId: operationId, ...metadata, ...(artifactIds.length ? { artifactIds } : {}) };
     pending = { id: chat.id, resource: 'messages', body, operationId, consumeDraft: !override, messageBaseline, displayTime:new Date().toISOString() };
   } catch (error) {
@@ -583,6 +634,7 @@ async function sendPending() {
   const device = identity;
   try {
     await saveDelivery(database, device.deviceId, sent);
+    if (sent.consumeDraft) { draftTargets.delete(sent.id);followupDrafts.delete(sent.id); }
     if (sent.replaces) {remembered.delete(sent.replaces);timeline.dismiss(sent.replaces);}
     timeline.add(sent);timeline.status(sent.operationId,'Sending');
     if(sent.consumeDraft){storeDraft(sent.id,'');if(selectedId===sent.id)$('draft').value='';}
@@ -602,7 +654,15 @@ async function sendPending() {
       if (receipt.submissionId !== sent.operationId || receipt.conversationId !== sent.id ||
         receipt.profileId !== profile?.id) throw new Error('unexpected_receipt');
       recordReceipt(receipt);
-    } else if (sent.resource !== 'messages' && response.result) {
+    } else if (sent.resource==='steer' && Object.hasOwn(steerLabels,response.result?.state)) {
+      const state=response.result.state;
+      if(state==='ended'){
+        followupDrafts.set(sent.id,{text:sent.body.text,id:'follow-'+sent.operationId});storeDraft(sent.id,sent.body.text);
+        if(selectedId===sent.id)$('draft').value=sent.body.text;
+        sent.consumeDraft=false;
+      }
+      accepted(sent);notice(steerLabels[state]);
+    } else if (sent.resource !== 'messages' && sent.resource !== 'steer' && response.result) {
       accepted(sent);
       notice('Task control saved.');
     } else throw new Error('unexpected_receipt');
@@ -630,13 +690,13 @@ async function sendPending() {
 
 function openConversationDialog(chat) {
   editingId = chat?.id;
-  $('dialog-title').textContent = chat ? 'Edit name and tags' : 'New conversation';
+  $('dialog-title').textContent = chat ? 'Edit project' : 'New project';
   $('name').value = chat?.title ?? '';
   $('tag-input').value = (chat?.tags ?? []).join(', ');
   $('tag-field').hidden = !chat;
   const canShare = canStartHouseholdConversation(profile);
   $('audience-field').hidden = Boolean(chat) || !canShare;
-  $('visibility').value = chat?.audience ?? (canShare && profile.role !== 'child' && !simpleHome() ? 'household' : 'private');
+  $('visibility').value = chat?.audience ?? (canShare && profile.role !== 'child' ? 'household' : 'private');
   $('preset-field').hidden = Boolean(chat);
   $('preset').value = '';
   $('dialog-status').textContent = '';
@@ -663,9 +723,9 @@ $('conversation-form').addEventListener('submit', async event => {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     $('conversation-dialog').close();
     $('filter').value = '';
-    select(conversation.id);
+    planes.open(conversation.id);
   } catch (error) {
-    showError(error, 'Could not save this conversation.');
+    showError(error, 'Could not save this project.');
   } finally {
     $('save').disabled = $('close-dialog').disabled = false;
   }
@@ -690,9 +750,18 @@ $('enroll-form').addEventListener('submit', async event => {
 $('send-form').addEventListener('submit', event => {
   event.preventDefault();
   const text = $('draft').value.trim() || (media.hasFiles ? 'Please review these attachments.' : '');
-  void prepareSend(text);
+  const runId=draftTarget(selectedId);
+  if(runId && !media.hasFiles && followupDrafts.get(selectedId)?.text!==text){
+    if(!text || sending || pending)return;
+    const operationId='web-'+crypto.randomUUID();
+    pending={id:selectedId,resource:'steer',operationId,body:{operationId,runId,text},consumeDraft:true};
+    void sendPending();
+  }else void prepareSend(text,undefined,followupDrafts.get(selectedId)?.text===text && !media.hasFiles ? followupDrafts.get(selectedId).id : undefined);
 });
+$('send-after').addEventListener('click',()=>void prepareSend($('draft').value.trim()));
 $('draft').addEventListener('input', () => {
+  if(!$('draft').value.trim()){draftTargets.delete(selectedId);followupDrafts.delete(selectedId);}
+  else if(!draftTargets.has(selectedId) && steeringTargets.has(selectedId))draftTargets.set(selectedId,steeringTargets.get(selectedId));
   storeDraft(selectedId, $('draft').value);
   renderHeader();
 });
@@ -751,6 +820,27 @@ $('open-tasks').addEventListener('click', async () => {
     if (openingTasks === device) { openingTasks = undefined; renderHeader(); }
   }
 });
+async function removeFromChat(id, messageId) {
+  const device = identity, chat = selected();
+  if (!device || !chat || id !== selectedId) return;
+  const what = messageId ? 'your message and Jarvis’s replies' : 'the entire project chat “' + chat.title + '”';
+  const where = chat.audience === 'household' ? 'for everyone' : 'from your private chats';
+  const keep = messageId ? 'Later messages will stay. ' : '';
+  if (!confirm('Delete ' + what + ' ' + where + '?\n\n' + keep + 'Jarvis may remember the conversation. Files and completed actions stay.')) return;
+  try {
+    await api('DELETE', messageId ? pathFor(id,'messages/' + encode(messageId)) : '/v1/conversations/' + encode(id));
+    if (identity !== device) return;
+    if (!messageId) {
+      await conversationRemoved(id);
+      await planes.connect();
+      await refresh();
+    } else if (selectedId === id) await loadHistory();
+    else histories.delete(id);
+  } catch (error) {
+    if (device === identity) showError(error, 'Could not delete. Wait for active work to finish and refresh.');
+  }
+}
+$('delete-project').onclick = () => void removeFromChat(selectedId);
 $('edit').addEventListener('click', () => openConversationDialog(selected()));
 $('close-dialog').addEventListener('click', () => $('conversation-dialog').close());
 $('conversation-dialog').addEventListener('cancel', event => { if ($('save').disabled) event.preventDefault(); });

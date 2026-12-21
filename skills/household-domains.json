@@ -3,7 +3,7 @@
   "domains": {
     "email": {
       "path": "gog/SKILL.md",
-      "description": "Read or manage approved connected Gmail accounts using their current permissions. Select the intended account and use search, messages, attachments, drafts, labels, sending or trash as needed. Account setup is in Connections."
+      "description": "Read or manage approved connected Gmail accounts using their current permissions. Select the intended account and use search, messages, attachments, drafts, labels, filters, archiving or trash as needed. Account setup is in Connections."
     },
     "calendar": {
       "path": "gog/SKILL.md",

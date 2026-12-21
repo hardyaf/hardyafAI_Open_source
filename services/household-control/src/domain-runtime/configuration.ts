@@ -127,11 +127,32 @@ export async function loadDomainConfiguration(filename:string):Promise<DomainCon
         throw new DomainError("fitbit_configuration_invalid", {httpStatus:503});
       used.add(guestId); bindings[id] = {guestId:guestId as "guest1"|"guest2"};
     }
-    if (Object.keys(fitbit).some(key => !["controller","profiles","locationLabel"].includes(key)) || used.size > 2)
+    if (Object.keys(fitbit).some(key => !["controller","profiles","locationLabel","cloud"].includes(key)) || used.size > 2)
       throw new DomainError("fitbit_configuration_invalid", {httpStatus:503});
-        const locationLabel = fitbit.locationLabel === undefined ? undefined : text(fitbit.locationLabel);
+    const locationLabel = fitbit.locationLabel === undefined ? undefined : text(fitbit.locationLabel);
     if (locationLabel && (locationLabel.length > 80 || /[\p{Cc}]/u.test(locationLabel))) throw new DomainError("fitbit_configuration_invalid",{httpStatus:503});
     configuration.fitbit = {controller:absolute(fitbit.controller),profiles:bindings,...(locationLabel?{locationLabel}:{})};
+    if (fitbit.cloud !== undefined) {
+      const cloud = record(fitbit.cloud);
+      if (Object.keys(cloud).some(key => !["profiles","defaultSourceFamily"].includes(key)))
+        throw new DomainError("fitbit_configuration_invalid", {httpStatus:503});
+      const cloudBindings: Record<string, {expectedIdentity:string;credentialSecretId:string}> = {};
+      for (const [id, value] of Object.entries(record(cloud.profiles))) {
+        const binding = record(value);
+        if (!profiles[id] || Object.keys(binding).some(key => !["expectedIdentity","credentialSecretId"].includes(key)))
+          throw new DomainError("fitbit_configuration_invalid", {httpStatus:503});
+        const expectedIdentity = text(binding.expectedIdentity);
+        const credentialSecretId = text(binding.credentialSecretId);
+        if (!bindings[id] || credentialSecretId.length>320 || !credentialSecretId.trim() || !/^[A-Za-z0-9-]{1,63}$/.test(expectedIdentity) ||
+            Object.values(cloudBindings).some(b=>b.expectedIdentity===expectedIdentity || b.credentialSecretId===credentialSecretId))
+          throw new DomainError("fitbit_configuration_invalid", {httpStatus:503});
+        cloudBindings[id] = {expectedIdentity, credentialSecretId};
+      }
+      const defaultSourceFamily = cloud.defaultSourceFamily;
+      if (defaultSourceFamily !== undefined && (typeof defaultSourceFamily!=="string" || !["all-sources","google-wearables"].includes(defaultSourceFamily)))
+        throw new DomainError("fitbit_configuration_invalid", {httpStatus:503});
+      configuration.fitbit.cloud = {profiles:cloudBindings,...(defaultSourceFamily?{defaultSourceFamily:String(defaultSourceFamily) as "all-sources"|"google-wearables"}:{})};
+    }
   }
   // This object originates in protected operator configuration and is never merged with tool arguments.
   return configuration;

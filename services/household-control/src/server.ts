@@ -209,10 +209,24 @@ export function createHouseholdServer(options: ServerOptions = {}) {
         sendJson(response, 200, { profile: {...profile,agentId:familyAgentId} });
         return;
       }
+      if (request.method === "POST" && url.pathname === "/v1/household/stop") {
+        if (!requireCapability(response,context,"chat")) return;
+        if (authenticated?.kind!=="signed" || context.device.deviceKind!=="personal" || profile.role==="child") {
+          sendJson(response,403,{error:"signed_adult_required"});return;
+        }
+        const body=parseJson(bodyBuffer);
+        if (Object.keys(body).some(key=>!["operationId","snapshot"].includes(key)) ||
+            typeof body.snapshot!=="string" || !/^[a-f0-9]{64}$/.test(body.snapshot) ||
+            typeof body.operationId!=="string" || !/^[a-zA-Z0-9._:-]{8,128}$/.test(body.operationId)) {
+          sendJson(response,400,{error:"invalid_household_stop"});return;
+        }
+        if (!store.stopWork) {sendJson(response,503,{error:"targeted_cancel_unavailable"});return;}
+        sendJson(response,200,await store.stopWork(profile,authenticated.deviceId,body.snapshot,body.operationId));return;
+      }
       if (request.method === "GET" && url.pathname === "/v1/household/status") {
         if (!requireCapability(response, context, "viewHouseholdStatus")) return;
         await store.reconcileRuns();
-        sendJson(response, 200, store.getSnapshot());
+        sendJson(response, 200, {...store.getSnapshot(),...(context.device.deviceKind==="personal" ? store.workStatus?.(profile):{})});
         return;
       }
       if (request.method === "GET" && url.pathname === "/v1/presets") {
@@ -331,7 +345,7 @@ export function createHouseholdServer(options: ServerOptions = {}) {
           sendJson(response, 404, { error: "conversation_not_found" });
           return;
         }
-        sendJson(response, 200, {messages:result,...(options.images && context.device.deviceKind==="personal"
+        sendJson(response, 200, {messages:result,steeringTarget:context.device.deviceKind==="personal" ? store.steeringTarget?.(profile,conversationId)??null : null,...(options.images && context.device.deviceKind==="personal"
           ? {imageRequests:options.images.forChat(conversationId,profile.id)} : {})});
         return;
       }
@@ -403,6 +417,20 @@ export function createHouseholdServer(options: ServerOptions = {}) {
           throw error;
         }
         return;
+      }
+
+      const steerMatch=url.pathname.match(/^\/v1\/conversations\/([^/]+)\/steer$/);
+      if(steerMatch && request.method==="POST"){
+        if(!requireCapability(response,context,"chat"))return;
+        if(context.device.kind!=="signed" || context.device.deviceKind!=="personal"){sendJson(response,403,{error:"personal_device_required"});return;}
+        const body=parseJson(bodyBuffer);
+        if(Object.keys(body).some(k=>!["operationId","runId","text"].includes(k)) ||
+          typeof body.operationId!=="string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(body.operationId) ||
+          typeof body.runId!=="string" || !body.runId || body.runId.length>200 || /[\x00-\x1f\x7f]/.test(body.runId) ||
+          typeof body.text!=="string" || !body.text.trim() || body.text.length>32000){sendJson(response,400,{error:"invalid_steering"});return;}
+        if(!store.steer){sendJson(response,503,{error:"steering_unavailable"});return;}
+        const result=await store.steer(profile,decodeURIComponent(steerMatch[1]),{operationId:body.operationId,runId:body.runId,text:body.text},context.device.deviceId);
+        sendJson(response,200,{result});return;
       }
 
       const cancelMatch = url.pathname.match(/^\/v1\/conversations\/([^/]+)\/cancel$/);
@@ -513,7 +541,10 @@ export function createHouseholdServer(options: ServerOptions = {}) {
   return Object.assign(server, { shutdown });
 }
 
+import {installedRuntimeIdentity} from "./runtime-identity.ts";
+
 function createRuntime() {
+  const buildIdentity=installedRuntimeIdentity();
   const databasePath = process.env.HARDY_HOME_DATABASE ?? resolve("data", "household-control.sqlite");
   const database = new HouseholdDatabase(databasePath);
   const gatewayUrl = process.env.OPENCLAW_GATEWAY_URL;
@@ -549,7 +580,7 @@ function createRuntime() {
   const displayAssets=createDisplayAssetRoutes({root:process.env.HARDY_HOME_DISPLAY_ROOT??resolve("../../apps/kitchen-display/dist")});
   const homeAssets=createHomeAssetRoutes({root:resolve("../../apps/hardy-home-web/dist")});
   const publicRoute = async (request:IncomingMessage,response:ServerResponse,url:URL) =>
-    await displayAssets(request,response,url) || await homeAssets(request,response,url);
+    buildIdentity(request,response,url) || await displayAssets(request,response,url) || await homeAssets(request,response,url);
   const assertDeviceCurrent=(context:RequestContext)=>{
     const device=database.getDevice(context.device.deviceId),profile=database.getProfile(context.profile.id);
     if(context.device.kind!=="signed"||!device||device.status!=="active"||device.deviceKind!=="personal"||device.profileId!==context.profile.id||!profile?.capabilities.includes("chat")||profile.agentId!==context.profile.agentId)throw Object.assign(new Error("device_authority_revoked"),{statusCode:403});

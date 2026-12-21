@@ -37,11 +37,19 @@
   ],
   memory: {
     search: {
-      model: 'qwen3-embedding:8b',
+      provider: 'openai', // Wire format for the local CPU service. No external API key.
+      model: 'qwen3-embedding-8b',
+      fallback: 'none',
+      remote: {
+        baseUrl: 'http://127.0.0.1:18779/v1',
+        apiKey: 'local-embeddings',
+        batch: { enabled: false },
+      },
     },
   },
   plugins: {
     entries: {
+      openai: { enabled: true },
       'active-memory': {
         enabled: true,
         config: {

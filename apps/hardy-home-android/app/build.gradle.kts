@@ -11,11 +11,20 @@ android {
         applicationId = "family.hardy.home"
         minSdk = 31
         targetSdk = 37
-        versionCode = 25
-        versionName = "0.13.0-alpha"
+        versionCode = 34
+        versionName = "0.16.5-alpha"
+        resValue("string", "household_public_origin", providers.gradleProperty("householdPublicOrigin").getOrElse(""))
+        resValue("string", "household_lan_origins", providers.gradleProperty("householdLanOrigins").getOrElse(""))
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
+    }
+
+    providers.gradleProperty("householdRouteResources").orNull?.let { directory ->
+        sourceSets.getByName("debug") {
+            manifest.srcFile(file("$directory/AndroidManifest.xml"))
+            res.srcDir(file("$directory/res"))
+        }
     }
 
     buildTypes {
@@ -33,6 +42,7 @@ android {
 
     buildFeatures {
         compose = true
+        resValues = true
         buildConfig = true
     }
 

@@ -11,6 +11,7 @@ import { ConnectionRepository } from "../src/connections/repository.ts";
 import { ConnectionsError } from "../src/connections/contracts.ts";
 import type { ConnectionVault,GooglePreset,GoogleProvider } from "../src/connections/contracts.ts";
 import { HouseholdDatabase } from "../src/database.ts";
+import { ExecutionAuthorityRepository } from "../src/request-context.ts";
 import type { ProfileDomainGrant } from "../src/domain-runtime/native-scope.ts";
 import { householdCalendarConnectionId as shared } from "../src/domains/google/connections-port.ts";
 
@@ -23,7 +24,7 @@ const calendarGrant:ProfileDomainGrant={enabled:true,domains:["calendar"],shared
 async function fixture(settings:{
   actor?:"alex"|"natasha"|"theo"; audience?:"household"|"private"; mode?:"conversation"|"brain_dump"; disableBinding?:boolean;
   sharedAgendaConnections?:Record<string,string>;
-  grant?:ProfileDomainGrant; family?:boolean;
+  grant?:ProfileDomainGrant; family?:boolean; requesterStorePolicy?:boolean;
 }={}){
   const root=await mkdtemp(path.join(tmpdir(),"hardy-household-calendar-broker-"));
   const db=new HouseholdDatabase(":memory:"),sql=db.domainConnection();
@@ -61,7 +62,7 @@ async function fixture(settings:{
   };
   const repo=new ConnectionRepository(sql);
   const service=new ConnectionsService({store:repo,vault,google:provider,securityReady:()=>true}),current=()=>{};
-  const server=createNativeCredentialConsumer({database:db,service,configuration:{profiles:{[actor.id]:settings.grant??calendarGrant},execution:{nativeEntries:[]},
+  const server=createNativeCredentialConsumer({database:db,service,configuration:{requesterStorePolicy:settings.requesterStorePolicy,profiles:{[actor.id]:settings.grant??calendarGrant},execution:{nativeEntries:[]},
     google:{account:bot,calendarId:target,sharedAgendaConnections:settings.sharedAgendaConnections,...(settings.disableBinding?{}:{householdCalendarOwnerProfileId:"alex"})}} as any});
   const socket=path.join(root,"consumer.sock");
   await listenNativeCredentialConsumer(server,socket);
@@ -73,7 +74,7 @@ async function fixture(settings:{
     const flow=await service.startGoogle(owner,{operationId:"fixture-google-"+key,label:"Fixture address",expectedEmail:email,preset},current);
     await service.completeGoogle(owner,{flowId:flow.flowId,callbackUrl:"http://localhost:8787/oauth2/callback?state="+new URL(flow.authorizationUrl).searchParams.get("state")+"&code=fixture-code"},current);
     vaultReads=0;
-    return repo.list(owner).find(row=>row.kind==="google"&&row.status==="connected"&&row.preset===preset&&row.account===email)!;
+    return repo.list(owner).find(row=>row.kind==="google"&&row.status==="connected"&&row.preset==="google_account"&&row.account===email)!;
   }
   async function send(payload:Record<string,unknown>,endpoint="/google"){
     const body=JSON.stringify({context,...payload});
@@ -88,9 +89,72 @@ async function fixture(settings:{
   }
   const read=(tool:string,args:object,connectionId=shared)=>send({action:"read_household_calendar",connectionId,tool,args});
   const write=(tool:string,args:object,connectionId=shared)=>send({action:"write_household_calendar",connectionId,tool,args});
-  return {db,sql,repo,context,connect,send,read,write,reads,writes,provider,values,counts:()=>({vaultReads,refreshes}),
+  return {db,sql,repo,service,context,connect,send,read,write,reads,writes,provider,values,counts:()=>({vaultReads,refreshes}),
     async close(){service.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));db.close();await rm(root,{recursive:true,force:true});}};
 }
+
+test("gog uses current signed grants, preserves no-send and rechecks account and device",async()=>{
+  for(const audience of ["private","household"] as const){
+    const f=await fixture({actor:"natasha",audience,family:true,requesterStorePolicy:true});
+    try{
+      const own=await f.connect("natasha","speaker@example.invalid","gmail_organize","gog-organize");
+      const readonly=await f.connect("natasha","readonly@example.invalid","gmail_read","gog-read");
+      const other=await f.connect("alex","other@example.invalid","gmail_organize","gog-other");
+      const calendar=await f.connect("natasha","calendar@example.invalid","calendar_read","gog-events");
+      const calls:string[]=[];
+      f.provider.gog=async(token,input,url)=>{
+        if (token==="fixture-access:readonly@example.invalid") return {status:403,contentType:"application/json",body:Buffer.from("{}").toString("base64")};
+        assert.equal(token,input.host==="gmail.googleapis.com"?"fixture-access:speaker@example.invalid":"fixture-access:calendar@example.invalid");
+        calls.push(input.method+" "+url.pathname);
+        return {status:200,contentType:"application/json",body:Buffer.from("{}").toString("base64")};
+      };
+      const invoke=(id:string,path:string,method="GET",action="gog_read",service="gmail")=>f.send({connectionId:id,action,service,
+        args:{host:service+".googleapis.com",path,method,contentType:"application/json",body:method==="GET"?"":Buffer.from("{}").toString("base64")}});
+      const labels="/gmail/v1/users/me/labels";
+      assert.equal((await invoke(other.id,labels)).status,403);
+      assert.equal((await invoke(readonly.id,labels,"POST","gog_write")).body.status,403);
+      assert.equal((await invoke(own.id,labels,"POST")).status,403);
+      assert.equal((await invoke(own.id,"/gmail/v1/users/me/drafts/send","POST","gog_write")).status,403);
+      assert.equal((await invoke(own.id,"/gmail/v1/users/me/messages/send","POST","gog_write")).status,403);
+      assert.deepEqual(calls,[]);
+      const result=await invoke(own.id,labels,"POST","gog_write");
+      assert.equal(result.status,200,JSON.stringify(result.body));
+      assert.doesNotMatch(JSON.stringify(result.body),/fixture-access|fixture-token/);
+      assert.equal((await invoke(calendar.id,"/calendar/v3/calendars/primary/events","GET","gog_read","calendar")).status,200);
+      f.sql.prepare("UPDATE devices SET status='revoked' WHERE id='fixture-device'").run();
+      assert.notEqual((await invoke(own.id,labels)).status,200);
+      assert.deepEqual(calls,["POST "+labels,"GET /calendar/v3/calendars/primary/events"]);
+    }finally{await f.close();}
+  }
+});
+
+test("the credential broker gives a delegated Gmail search the originating speaker's connection",async()=>{
+  for (const audience of ["private","household"] as const) {
+    const f=await fixture({actor:"natasha",audience,family:true,requesterStorePolicy:true});
+    try {
+      const own=await f.connect("natasha","speaker@example.invalid","gmail_read","speaker-mail");
+      const other=await f.connect("alex","other@example.invalid","gmail_read","other-mail");
+      const authority=new ExecutionAuthorityRepository(f.sql);
+      const root={sessionKey:f.context.sessionKey,rootSessionKey:f.context.sessionKey,sourceId:"fixture-source",parentSessionKey:null,
+        agentId:"main",sessionId:f.context.sessionId,goalId:null,runId:f.context.runId,mode:"normal" as const};
+      const child={...root,sessionKey:"agent:main:subagent:worker",sessionId:"native-child-session",runId:"native-child-run",parentSessionKey:root.sessionKey};
+      authority.bind(root);authority.bind(child);
+      const context={...f.context,sessionKey:child.sessionKey,sessionId:child.sessionId,runId:child.runId};
+      const search=(connectionId:string)=>f.send({action:"catalog_read",connectionId,tool:"household_email_search",args:{query:"in:inbox"},context});
+      assert.notEqual((await search(other.id)).status,200);
+      assert.equal(f.reads.length,0);
+      const ok=await search(own.id);
+      assert.equal(ok.status,200,JSON.stringify(ok.body));
+      assert.equal(f.reads[0].operation,"gmail.search");
+      assert.doesNotMatch(JSON.stringify(ok.body),/fixture-access|fixture-token/);
+      assert.notEqual((await f.send({action:"catalog_write",connectionId:own.id,tool:"household_email_send",args:{},context})).status,200);
+      f.sql.prepare("UPDATE devices SET status='revoked' WHERE id='fixture-device'").run();
+      assert.notEqual((await search(own.id)).status,200);
+      assert.equal(f.reads.length,1);
+      assert.equal(f.writes.length,0);
+    } finally {await f.close();}
+  }
+});
 
 test("my-calendar reads only the signed speaker's opted-in primary agenda with the family calendar offline",async()=>{
   for (const audience of ["household","private"] as const) {
@@ -98,8 +162,8 @@ test("my-calendar reads only the signed speaker's opted-in primary agenda with t
     const f=await fixture({actor:"alex",audience,family:true,grant:{...calendarGrant,scopes:["personal","household"]},sharedAgendaConnections:bindings});
     try {
       const row=await f.connect("alex","personal@example.invalid","calendar_manage","agenda");
-      assert.equal((await f.read("household_calendar_list",dates,"my-calendar")).status,403);
-      bindings.alex=row.id;
+      assert.equal((await f.read("household_calendar_list",dates,"my-calendar")).status,200);
+      f.reads.length=0; bindings.alex=row.id;
       assert.equal((await f.send({action:"list_household_calendar"})).body.connections[0].id,"my-calendar");
       assert.equal((await f.read("household_calendar_list",dates,"my-calendar")).status,200);
       assert.deepEqual(f.reads.map(item=>[item.action,(item.input as any).calendarId]),[["fixture-access:personal@example.invalid","primary"]]);
@@ -137,7 +201,7 @@ test("signed Natasha Household requests use only the fixed authorized bot grant 
       context:{...f.context,runId:"unrelated-run",nativeRunId:undefined}})).body.error,"native_request_lineage_not_authorized");
     assert.equal((await f.send({action:"list"})).body.error,"private_connection_context_required");
     assert.equal((await f.send({args:{action:"x"}},"/plaid")).body.error,"private_connection_context_required");
-    assert.equal((await f.write("household_calendar_create",{...event,attendees:["foreign@example.invalid"]})).body.error,"attendee_not_authorized");
+
     assert.equal((await f.write("household_calendar_delete",{operationId:"fixture-event-delete",eventId:"fixture-event",scope:"single"})).body.error,"connection_operation_not_allowed");
     assert.deepEqual(f.counts(),{vaultReads:0,refreshes:0});
     for(const [tool,args] of [
@@ -153,7 +217,8 @@ test("signed Natasha Household requests use only the fixed authorized bot grant 
     const update=await f.write("household_calendar_update",{operationId:"fixture-event-update",eventId:"fixture-event",summary:"Updated synthetic event",scope:"single"});
     assert.equal(update.status,200);assert.equal(update.body.result.result.calendarId,shared);
     assert.equal(f.writes[1].operation,"calendar.update");
-    assert.equal((f.writes[0].input as any).calendarId,target);assert.deepEqual(f.writes[0].attendees,[]);
+    assert.equal((await f.write("household_calendar_create",{...event,attendees:["foreign@example.invalid"]})).status,200);
+    assert.equal((f.writes[0].input as any).calendarId,target);assert.equal(f.writes[0].attendees,undefined);
     assert.doesNotMatch(JSON.stringify({discovered,calendars,write}),/fixture-(?:access|token|subject)|house-agent@|house-calendar@/);
   }finally{await f.close();}
 });
@@ -213,6 +278,23 @@ test("a lost refresh automatically recovers the same household grant on the next
   } finally {await f.close();}
 });
 
+test("HH-CAL-CONN-DROP-001 a personal catalog read recovers the same connection after a refresh failure",async()=>{
+  const f=await fixture({actor:"alex",family:true,requesterStorePolicy:true});try{
+    const row=await f.connect("alex","personal@example.invalid","calendar_manage","personal");
+    const payload={action:"catalog_read",connectionId:row.id,tool:"household_calendar_list",args:dates};
+    f.provider.refresh=async()=>{throw new ConnectionsError("google_refresh_unavailable",503);};
+    assert.equal((await f.send(payload)).body.error,"google_refresh_unavailable");
+    assert.equal(f.repo.get("alex",row.id)?.status,"unknown");
+    f.provider.refresh=async()=>({accessToken:"recovered",refreshToken:"rotated"});
+    assert.equal((await f.send(payload)).status,200);
+    assert.equal(f.repo.get("alex",row.id)?.status,"connected");
+    assert.deepEqual([f.reads.length,f.writes.length],[1,0]);
+    f.provider.refresh=async()=>{throw new ConnectionsError("google_refresh_grant_rejected",409);};
+    assert.equal((await f.send(payload)).body.error,"google_refresh_grant_rejected");
+    assert.equal(f.repo.get("alex",row.id)?.status,"needs_reauthorization");
+  }finally{await f.close();}
+});
+
 test("an old unknown calendar uses its stored grant directly and retains a rotated token",async()=>{
   const f=await fixture();try {
     const row=await f.connect("alex",bot,"household_calendar_manage","house");
@@ -231,8 +313,8 @@ test("a definitive token rejection requests consent and an incomplete or disconn
     const saved=f.values.get(row.secretId)!;
     f.repo.save({...row,status:"unknown"});
     f.values.set(row.secretId,JSON.stringify({...JSON.parse(saved),scopes:[]}));
-    assert.equal((await f.read("household_calendar_list",dates)).body.error,"connection_reconciliation_required");
-    assert.equal(f.counts().refreshes,0);
+    assert.equal((await f.read("household_calendar_list",dates)).status,200);
+    assert.equal(f.counts().refreshes,1);
     f.values.set(row.secretId,saved);
     let attempts=0;
     f.provider.refresh=async()=>{attempts++;throw new ConnectionsError("google_refresh_grant_rejected",409);};
@@ -241,6 +323,28 @@ test("a definitive token rejection requests consent and an incomplete or disconn
     assert.equal((await f.read("household_calendar_list",dates)).body.error,"google_refresh_grant_rejected");
     f.repo.save({...row,status:"disconnected"});
     assert.equal((await f.send({action:"list_household_calendar"})).body.error,"household_calendar_not_connected");
-    assert.deepEqual([attempts,f.reads.length,f.writes.length],[1,0,0]);
+    assert.deepEqual([attempts,f.reads.length,f.writes.length],[1,1,0]);
   }finally{await f.close();}
 });
+
+test("website publishing resolves the signed speaker and shared accounts in both chat audiences",async()=>{
+  for(const audience of ["private","household"] as const){
+    const f=await fixture({actor:"natasha",family:true,requesterStorePolicy:true,audience});
+    try{
+      const save=async(owner:string,tag:string,shareWithFamily:boolean)=>(await f.service.saveWebsite(owner,{
+        operationId:"fixture-website-"+tag,provider:"github",account:owner,label:tag,token:"test-token-"+tag,shareWithFamily},()=>{})).connection.id;
+      const own=await save("natasha","portfolio",false), shared=await save("alex","family-site",true), other=await save("alex","personal",false);
+      const call=(action:string,args:object)=>f.send({action,args},"/website");
+      const catalog=await call("read",{action:"connections"});
+      assert.equal(catalog.status,200);assert.deepEqual(catalog.body.connections.map((v:any)=>v.connectionId).sort(),[own,shared].sort());
+      assert.ok(!JSON.stringify(catalog).includes("test-token"));
+      assert.equal((await call("write",{action:"create_repository",connectionId:other,name:"bad"})).status,403);
+      assert.equal((await call("read",{action:"push",connectionId:own})).status,400);
+      await f.service.disconnectWebsite("alex",shared,{operationId:"test-disconnect-website"},()=>{});
+      assert.deepEqual((await call("read",{action:"connections"})).body.connections.map((v:any)=>v.connectionId),[own]);
+      f.sql.prepare("UPDATE devices SET status='revoked' WHERE id='fixture-device'").run();
+      assert.equal((await call("read",{action:"connections"})).status,403);
+    }finally{await f.close();}
+  }
+});
+

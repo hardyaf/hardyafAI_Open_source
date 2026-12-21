@@ -5,22 +5,62 @@ import { mkdtemp, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ArtifactStore } from "../src/platform/artifacts.ts";
-import { workshopFileLinks,selectWorkshopContainer } from "../src/domain-runtime/workshop-deliveries.ts";
+import { workshopFileLinks,selectWorkshopContainer,sessionWorkshop } from "../src/domain-runtime/workshop-deliveries.ts";
 import { buildWorkshopProfile } from "../src/platform/workshop-profile.ts";
 import { verifyTaskArtifact } from "../src/task-flow/evidence.ts";
 test("final file links are optional and do not require output folders, prefixes or publisher calls",()=>{
   assert.deepEqual(workshopFileLinks({content:[{type:"text",text:"[report](workshop:/workspace/project/report.md) [script](/workspace/library/tool.py) [same](sandbox:/workspace/project/report.md) [public](https://example.com)"}]}),["/workspace/project/report.md","/workspace/library/tool.py"]);
   assert.deepEqual(workshopFileLinks({content:[{type:"thinking",thinking:"[hidden](/workspace/hidden.txt)"}]}),[]);
 });
-test("a linked path supplies container bytes, never a host path or unrelated container",()=>{
-  const config={ownerProfileId:"alex",image:"sha256:fixture",dataRoot:"/data/lab",sandboxRoot:"/data/lab/sandboxes"};
+function workshopRows(){
+  const config={ownerProfileId:"alex",image:"sha256:fixture",dataRoot:"/data/lab",sandboxRoot:"/data/lab/sandboxes",skillsRoot:"/agent/home/skills"};
   const Mounts=buildWorkshopProfile(config).sandbox.docker.binds.map(bind=>{const [Source,Destination,mode]=bind.split(":");return{Type:"bind",Source,Destination,RW:mode==="rw"};});
   Mounts.push({Type:"bind",Source:config.sandboxRoot+"/workspace-fixture",Destination:"/workspace",RW:true});
-  const row={Id:"a".repeat(64),Image:config.image,State:{Running:true},Config:{Labels:{"openclaw.sandbox":"1","openclaw.sessionKey":"agent:main:workspace:fixture"}},Mounts};
-  assert.equal(selectWorkshopContainer([row],config),row.Id);
-  for(const mutate of [(r:any)=>r.Image="other",(r:any)=>r.Config.Labels["openclaw.sessionKey"]="agent:other:fixture",(r:any)=>r.Mounts.push({Type:"bind",Source:"/etc",Destination:"/secrets",RW:false})]){
-    const bad=structuredClone(row);mutate(bad);assert.throws(()=>selectWorkshopContainer([bad],config));
+  const key="agent:main:workspace:"+createHash("sha256").update("/agent/home").digest("hex").slice(0,32);
+  const row={Id:"a".repeat(64),Image:config.image,State:{Running:true},Config:{Image:"workshop:current",Labels:{"openclaw.sandbox":"1","openclaw.sessionKey":key}},Mounts};
+  return {row,config};
+}
+test("workshop routing tolerates native Git, skill and unrelated runtime mounts",()=>{
+  const {row,config}=workshopRows();
+  const target=sessionWorkshop(config,"/workspace")!;
+  for(const [Type,Source,Destination,RW] of [
+    ["bind","/agent/tmp/agent-git","/openclaw/git-tools",false],
+    ["bind","/agent/skills","/workspace/.agents/skills",false],
+    ["volume","/volumes/cache","/opt/cache",true],
+  ] as const){
+    row.Mounts.push({Type,Source,Destination,RW});
+    assert.equal(selectWorkshopContainer([row],target),row.Id);
   }
+  assert.equal(selectWorkshopContainer([row],{...target,image:"workshop:current"}),row.Id);
+  for(const mutate of [(r:any)=>r.Image="other",(r:any)=>r.Config.Labels["openclaw.sessionKey"]="agent:other:fixture",
+    (r:any)=>r.Mounts.shift(),(r:any)=>r.Mounts.find((m:any)=>m.Destination==="/workspace").Source="/data/lab/sandboxes/../artifacts"]){
+    const bad=structuredClone(row);mutate(bad);assert.throws(()=>selectWorkshopContainer([bad],target));
+  }
+});
+test("concurrent workshops route by native workspace identity, independent of order",()=>{
+  const {row,config}=workshopRows();
+  const other=structuredClone(row);other.Id="b".repeat(64);
+  other.Mounts.at(-1)!.Source=config.sandboxRoot+"/workspace-other";
+  other.Config.Labels["openclaw.sessionKey"]="agent:main:workspace:"+"f".repeat(32);
+  const browser=structuredClone(row);browser.Id="c".repeat(64);browser.Image="browser";
+  for(const rows of [[other,browser,row],[row,browser,other]]){
+    assert.equal(selectWorkshopContainer(rows,sessionWorkshop(config)!),row.Id);
+    assert.equal(selectWorkshopContainer(rows,sessionWorkshop(config,other.Mounts.at(-1)!.Source)!),other.Id);
+    assert.throws(()=>selectWorkshopContainer(rows,config),{code:"workshop_workspace_ambiguous"});
+  }
+  assert.throws(()=>selectWorkshopContainer([other],sessionWorkshop(config)!),{code:"workshop_workspace_unavailable"});
+  assert.throws(()=>selectWorkshopContainer([browser],config),{code:"workshop_image_unavailable"});
+  assert.throws(()=>selectWorkshopContainer([],config),{code:"workshop_not_running"});
+});
+test("original storage stays separate from workshop mounts including ancestor and alias paths",async()=>{
+  const base=await mkdtemp(path.join(tmpdir(),"workshop-alias-"));
+  try{
+    const root=path.join(base,"store"),alias=path.join(base,"alias");
+    const store=new ArtifactStore({root});await store.initialize();
+    await symlink(root,alias,"junction");
+    for(const location of [root,base,alias,path.join(alias,"objects")])assert.equal(await store.overlapsStorage(location),true);
+    assert.equal(await store.overlapsStorage(path.join(base,"store-copies")),false);
+  }finally{await rm(base,{recursive:true,force:true});}
 });
 test("generated files exceed the model input buffer limit and download with actual integrity and owner scope",async()=>{
   const root=await mkdtemp(path.join(tmpdir(),"workshop-artifacts-"));

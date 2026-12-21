@@ -6,6 +6,7 @@ import type { ConnectionRecord, ConnectionsStore, ConnectionVault, GoogleProvide
 function fixture() {
   const rows = new Map<string, ConnectionRecord>(), secrets = new Map<string, string>();
   const store: ConnectionsStore = {
+    removeDisconnected: (owner, id) => store.get(owner, id)?.status === "disconnected" && rows.delete(id),
     list: owner => [...rows.values()].filter(row => row.ownerProfileId === owner),
     get: (owner, id) => rows.get(id)?.ownerProfileId === owner ? rows.get(id) : undefined,
     save: row => { rows.set(row.id, row); },

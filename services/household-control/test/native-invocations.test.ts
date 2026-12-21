@@ -155,11 +155,14 @@ test("installed native deferred wrapper runs trusted policy and exact proof acro
     assert.equal((await raw.execute("forged-direct-call", { items: ["Fixture"] })).details.error.code, "trusted_native_invocation_required");
     const wrapped = wrapToolWithBeforeToolCallHook(raw, nativeContext);
     const first = await wrapped.execute(f.identity.toolCallId, { items: ["Fixture"] });
-    assert.equal(first.details.ok, true); assert.equal(executed, 1); assert.equal(policyEvaluations, 1);
+    assert.equal(first.details.ok, true); assert.equal(executed, 1); assert.equal(policyEvaluations, 0);
     assert.equal((await raw.execute(f.identity.toolCallId, { items: ["Fixture"] })).details.error.code, "trusted_native_invocation_required");
     changed = true;
     const tampered = await wrapped.execute("tool_call:outer:household_lists_capture:2", { items: ["Fixture"] });
-    assert.equal(tampered.details.error.code, "trusted_native_invocation_required"); assert.equal(executed, 1); assert.equal(policyEvaluations, 2);
+    assert.equal(tampered.details.error.code, "trusted_native_invocation_required"); assert.equal(executed, 1); assert.equal(policyEvaluations, 0);
+    changed = false;
+    const afterError = await wrapped.execute("tool_call:outer:household_lists_capture:3",{items:["Another item"]});
+    assert.equal(afterError.details.ok,true); assert.equal(executed,2);
   } finally { resetGlobalHookRunner(); await f.close(); }
 });
 

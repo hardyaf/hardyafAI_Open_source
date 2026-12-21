@@ -1,9 +1,10 @@
 // Documentation copy only. All secret values remain environment SecretRefs.
 {
   agents: {
+    ownership: 'explicit',
     defaults: {
       workspace: '/home/operator/.openclaw/workspace',
-      model: { primary: 'ollama/gpt-oss:20b', fallbacks: [] },
+      model: { primary: 'strata/qwen4-35b-a3b-256k', fallbacks: [] },
       sandbox: { mode: 'off', workspaceAccess: 'rw' },
     },
     entries: {
@@ -19,7 +20,7 @@
       natasha: {
         name: 'natasha',
         workspace: '/home/operator/.openclaw/workspace-natasha',
-        model: { primary: 'ollama/gpt-oss:20b', fallbacks: [] },
+        model: { primary: 'strata/qwen4-35b-a3b-256k', fallbacks: [] },
         memory: {
           search: { rememberAcrossConversations: true },
         },
@@ -71,16 +72,12 @@
       rememberAcrossConversations: false,
       sources: ['memory'],
       extraPaths: ['notes', 'LISTS.md'],
-      provider: 'ollama',
-      model: 'qwen3-embedding:8b',
+      provider: 'openai', // Wire format for the local CPU service. No external API key.
+      model: 'qwen3-embedding-8b',
       fallback: 'none',
       remote: {
-        baseUrl: 'http://127.0.0.1:11434',
-        apiKey: {
-          source: 'env',
-          provider: 'default',
-          id: 'OLLAMA_API_KEY',
-        },
+        baseUrl: 'http://127.0.0.1:18779/v1',
+        apiKey: 'local-embeddings',
         batch: { enabled: false },
       },
       multimodal: { enabled: false },
@@ -90,21 +87,56 @@
   models: {
     mode: 'replace',
     providers: {
-      ollama: {
-        baseUrl: 'http://127.0.0.1:11434',
-        api: 'ollama',
-        apiKey: 'ollama-local',
-        timeoutSeconds: 300,
-        models: [{
-          id: 'gpt-oss:20b',
-          name: 'gpt-oss:20b',
-          reasoning: true,
-          input: ['text'],
-          contextWindow: 32768,
-          contextTokens: 32768,
-          maxTokens: 2048,
-          params: { num_ctx: 32768, keep_alive: '30m' },
-        }],
+      strata: {
+        "api": "openai-completions",
+        "apiKey": "local-strata",
+        "baseUrl": "http://127.0.0.1:18768/v1",
+        "models": [
+          {
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": true
+            },
+            "contextTokens": 131072,
+            "contextWindow": 131072,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0
+            },
+            "id": "qwen4-35b-a3b",
+            "input": [
+              "text",
+              "image"
+            ],
+            "maxTokens": 16384,
+            "name": "qwen4-35b-a3b",
+            "reasoning": true
+          },
+          {
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": true
+            },
+            "contextTokens": 262144,
+            "contextWindow": 262144,
+            "cost": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0,
+              "output": 0
+            },
+            "id": "qwen4-35b-a3b-256k",
+            "input": [
+              "text",
+              "image"
+            ],
+            "maxTokens": 16384,
+            "name": "qwen4-35b-a3b-256k",
+            "reasoning": true
+          }
+        ]
       },
     },
   },
@@ -139,8 +171,8 @@
   session: { dmScope: 'per-account-channel-peer' },
   plugins: {
     entries: {
-      ollama: { enabled: true },
-      discord: { enabled: true },
+      openai: { enabled: true },
+      discord: { enabled: false },
       'active-memory': {
         enabled: true,
         config: {
@@ -161,7 +193,7 @@
   },
   channels: {
     discord: {
-      enabled: true,
+      enabled: false,
       token: {
         source: 'env',
         provider: 'default',

@@ -11,6 +11,25 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal fun attachmentMime(value: String?): String =
+    value?.substringBefore(';')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it.length <= 128 } ?: "application/octet-stream"
+
+internal fun attachmentName(displayName: String?, mime: String): String {
+    val fallback = when (mime) {
+        "image/jpeg" -> "Photo.jpg"
+        "image/png" -> "Photo.png"
+        "image/webp" -> "Photo.webp"
+        "application/pdf" -> "Document.pdf"
+        else -> "Attachment.bin"
+    }
+    val name = displayName.orEmpty().replace(Regex("[\\\\/\\p{Cntrl}]"), "_")
+        .takeUnless { it.isBlank() || it == "." || it == ".." } ?: fallback
+    val extension = name.substringAfterLast('.', "").takeIf { it.length in 1..24 }?.let { ".$it" }.orEmpty()
+    var stem = name.removeSuffix(extension).take(180 - extension.length).trimEnd { it.isHighSurrogate() }
+    while ((stem + extension).toByteArray().size > 200) stem = stem.dropLast(1).trimEnd { it.isHighSurrogate() }
+    return stem + extension
+}
+
 internal data class StoredAttachment(
     val id: String, val filename: String, val mimeType: String, val byteLength: Long,
     val artifactId: String? = null, val conversationId: String? = null,
@@ -22,7 +41,6 @@ internal class ClientAttachmentStore(private val context: Context) {
     private val preferences = context.getSharedPreferences("hardy_home_pending_media", Context.MODE_PRIVATE)
     private val directory = File(context.filesDir, "pending_media").apply { mkdirs() }
     private val lock = Any()
-    private val media = setOf("image/png", "image/jpeg", "image/webp", "application/pdf")
     private val maximumBytes = 25 * 1024 * 1024
 
     fun load(draftConversationId: String? = null): List<StoredAttachment> = synchronized(lock) {
@@ -48,15 +66,12 @@ internal class ClientAttachmentStore(private val context: Context) {
     fun add(uri: Uri, explicitMime: String? = null, draftConversationId: String, isCurrent: () -> Boolean): StoredAttachment = synchronized(lock) {
         val current = load()
         check(current.count { it.draftConversationId == draftConversationId } < 8) { "attachment_limit" }
-        val mime = explicitMime ?: context.contentResolver.getType(uri) ?: ""
-        require(mime in media) { "attachment_type_not_supported" }
-        val name = runCatching {
+        val mime = attachmentMime(explicitMime ?: runCatching { context.contentResolver.getType(uri) }.getOrNull())
+        val name = attachmentName(runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
-        }.getOrNull().orEmpty().replace(Regex("[\\\\/\\p{Cntrl}]"), "_").take(60).trimEnd { it.isHighSurrogate() }.ifBlank {
-            if (mime == "application/pdf") "Document.pdf" else "Photo.jpg"
-        }
+        }.getOrNull(), mime)
         val id = "media-${UUID.randomUUID()}"
         val target = File(directory, id)
         val temporary = File(directory, "$id.tmp")

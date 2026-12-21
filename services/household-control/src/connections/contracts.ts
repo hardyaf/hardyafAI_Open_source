@@ -1,10 +1,10 @@
 import { isIP } from "node:net";
-export type GooglePreset = "gmail_read" | "gmail_manage" | "calendar_read" | "calendar_manage" | "household_calendar_manage" | "household_calendar_read";
+export type GooglePreset = "google_account" | "gmail_read" | "gmail_manage" | "gmail_organize" | "calendar_read" | "calendar_manage" | "household_calendar_manage" | "household_calendar_read";
 export type ConnectionStatus = "connected" | "disconnected" | "needs_reauthorization" | "unknown";
 export type ConnectionRecord = {
   id: string; ownerProfileId: string; label: string; kind: "password" | "google" | "google_client";
   account?: string; accountId?: string; origin?: string; preset?: GooglePreset; scopes: string[];
-  secretId: string; status: ConnectionStatus; createdAt: string; updatedAt: string;
+  pendingCredentialDigest?: string; secretId: string; status: ConnectionStatus; createdAt: string; updatedAt: string;
   clientId?: string; redirectUri?: string;
 };
 /** The existing household database owns non-secret connection metadata. */
@@ -12,6 +12,8 @@ export interface ConnectionsStore {
   list(ownerProfileId: string): ConnectionRecord[];
   get(ownerProfileId: string, id: string): ConnectionRecord | undefined;
   save(record: ConnectionRecord): void;
+  sharedWebsiteConnections?(): ConnectionRecord[];
+  removeDisconnected(ownerProfileId: string, id: string): boolean;
 }
 export type VaultReceipt = { secretId: string; revision: string };
 export interface ConnectionVault {
@@ -23,16 +25,17 @@ export interface ConnectionVault {
 }
 export type GoogleAuthorization = {
   clientId: string; clientSecret: string; redirectUri: string;
-  state: string; verifier: string; nonce: string; scopes: string[]; expectedEmail: string;
+  existingOfflineGrant?: boolean; state: string; verifier: string; nonce: string; scopes: string[]; expectedEmail: string;
 };
-export type GoogleGrant = { refreshToken: string; email: string; accountId: string; scopes: string[] };
-export type GoogleReadOperation = "gmail.search" | "gmail.get" | "gmail.drafts.list" | "gmail.drafts.get" | "gmail.labels.list" | "calendar.list" | "calendar.get" | "calendar.calendars" | "calendar.find_operation";
+export type GoogleGrant = { refreshToken?: string; email: string; accountId: string; scopes: string[] };
+export type GoogleReadOperation = "gmail.search" | "gmail.get" | "gmail.drafts.list" | "gmail.drafts.get" | "gmail.profile" | "gmail.history" | "gmail.thread" | "gmail.filters.list" | "gmail.labels.list" | "calendar.list" | "calendar.get" | "calendar.calendars" | "calendar.find_operation";
 import type {GoogleWriteOperation} from '../domains/google/write-input.ts';
 export type {GoogleWriteOperation} from '../domains/google/write-input.ts';
 export type GoogleWriteContext = {from:string;operationKey:string;signal?:AbortSignal;calendarAttendeeAllowlist?:readonly string[]};
 /** Trusted credential-service context; never accepted from tool or IPC input. */
 export type GoogleReadContext = { messageScope: string; operationKey?:string; signal?:AbortSignal };
 export interface GoogleProvider {
+  gog?(token:string,input:import("../domain-runtime/gog-runner.ts").GogRequest,url:URL,signal?:AbortSignal):Promise<import("../domain-runtime/gog-runner.ts").GogResponse>;
   authorizationUrl(input: GoogleAuthorization): Promise<string>;
   exchange(input: GoogleAuthorization, code: string): Promise<GoogleGrant>;
   write?(accessToken:string,operation:GoogleWriteOperation,input:unknown,context:GoogleWriteContext):Promise<unknown>;
@@ -47,7 +50,9 @@ export class ConnectionsError extends Error {
   }
 }
 export const presets: Record<GooglePreset, string[]> = {
+  google_account: [],
   gmail_read: ["https://www.googleapis.com/auth/gmail.readonly"],
+  gmail_organize: ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.settings.basic"],
   gmail_manage: ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.modify"],
   calendar_manage: ["https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events"],
   calendar_read: ["https://www.googleapis.com/auth/calendar.readonly"],
@@ -58,12 +63,52 @@ export function householdCalendarPreset(preset:unknown){return preset==="househo
 export function googleService(preset:unknown):"gmail"|"calendar"|undefined {
   return typeof preset==='string'&&preset.startsWith('gmail_')?'gmail':typeof preset==='string'&&(preset.startsWith('calendar_')||householdCalendarPreset(preset))?'calendar':undefined;
 }
-export function googleAccess(record:Pick<ConnectionRecord,'scopes'|'preset'>):'read'|'write'{if(googleService(record.preset)==='gmail'||record.preset==='calendar_read'||record.preset==='household_calendar_read')return 'read';return record.scopes.some(x=>[...presets.gmail_manage.filter(x=>!presets.gmail_read.includes(x)),...presets.household_calendar_manage].includes(x))?'write':'read';}
-export const readScopes:Record<GoogleReadOperation,string[]>={
- 'gmail.search':presets.gmail_manage,'gmail.get':presets.gmail_manage,'gmail.drafts.list':presets.gmail_manage,'gmail.drafts.get':presets.gmail_manage,'gmail.labels.list':presets.gmail_manage,
- 'calendar.find_operation':presets.calendar_manage,'calendar.list':presets.calendar_manage,'calendar.get':presets.calendar_manage,'calendar.calendars':presets.calendar_read,
-};
-export function writeScopes(operation:GoogleWriteOperation):string[]{return ['gmail.send','gmail.draft.save','gmail.draft.send','gmail.draft.delete','gmail.label.save','gmail.label.delete','gmail.modify','gmail.trash'].includes(operation)?['https://www.googleapis.com/auth/gmail.modify']:['calendar.create','calendar.update','calendar.delete'].includes(operation)?presets.household_calendar_manage:[];}
+export type GoogleService = "gmail" | "calendar";
+export const googleServices: GoogleService[] = ["gmail","calendar"];
+type AccountScopes = Pick<ConnectionRecord,"scopes"|"preset">;
+
+export function coversScope(granted: readonly string[], scope: string) {
+  return granted.includes(scope) ||
+    (scope === presets.gmail_read[0] && granted.includes(presets.gmail_organize[0]));
+}
+
+export function hasService(row: AccountScopes, service: string) {
+  if (row.preset !== "google_account") return googleService(row.preset) === service;
+  if (service === "gmail") return coversScope(row.scopes, presets.gmail_read[0]);
+  return service === "calendar" && presets.calendar_manage.some(scope => row.scopes.includes(scope));
+}
+
+export function chosenScopes(value: unknown): string[] {
+  const input = object(value);
+  fields(input, googleServices);
+  const scopes: string[] = [];
+  for (const service of googleServices) {
+    const level = input[service];
+    if (level === "off") continue;
+    if (level !== "read" && level !== "write") throw new ConnectionsError("invalid_google_permissions", 400);
+    const preset = service === "gmail" ? (level === "read" ? "gmail_read" : "gmail_organize")
+      : (level === "read" ? "calendar_read" : "calendar_manage");
+    scopes.push(...presets[preset]);
+  }
+  return scopes;
+}
+
+export function googleAccess(record: AccountScopes, service = googleService(record.preset)):'read'|'write' {
+  if (record.preset === "google_account") {
+    const write = service === "gmail" ? presets.gmail_organize[0] : service === "calendar" ? presets.household_calendar_manage[0] : undefined;
+    return write && record.scopes.includes(write) ? "write" : "read";
+  }
+  if (record.preset === 'gmail_organize' && presets.gmail_organize.every(scope => record.scopes.includes(scope))) return 'write';
+  if ((record.preset === 'calendar_manage' || record.preset === 'household_calendar_manage') &&
+      record.scopes.includes(presets.household_calendar_manage[0])) return 'write';
+  return 'read';
+}
+// This adapter implements these operations. Google checks the access token for each call.
+export const googleWrites = new Set<GoogleWriteOperation>([
+  "gmail.filter.create","gmail.filter.delete","gmail.draft.save","gmail.draft.delete",
+  "gmail.label.save","gmail.label.delete","gmail.modify","gmail.trash",
+  "calendar.create","calendar.update","calendar.delete",
+]);
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ConnectionsError("invalid_connection_request", 400);
   return value as Record<string, unknown>;

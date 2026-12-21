@@ -100,16 +100,33 @@ class CollectorTests(unittest.TestCase):
                      good.replace("household-control", "other"), good + "\n\n" + good]:
             self.expect_code("invalid_response", lambda: STATUS.parse_services(text, ("household-control.service",)))
 
+    def test_board_health_requires_both_sockets_and_successful_worker(self):
+        def block(unit, state, sub, result="success"):
+            return f"Id={unit}\nLoadState=loaded\nActiveState={state}\nSubState={sub}\nResult={result}"
+        sockets = [block(unit, "active", "listening") for unit in STATUS.BOARD_SOCKETS]
+        def check(state, routes, result="success"):
+            data = "\n\n".join([block(STATUS.BOARD, state, "dead", result), *routes])
+            return STATUS.parse_services(data, (STATUS.BOARD,))[0]["status"]
+        self.assertEqual(check("inactive", sockets), "on_demand")
+        self.assertEqual(check("active", sockets), "active")
+        self.assertEqual(check("failed", sockets, "exit-code"), "failed")
+        self.assertEqual(check("inactive", sockets, "exit-code"), "unavailable")
+        for bad in [sockets[:1], sockets[1:], [sockets[0], sockets[1].replace("listening", "dead")]]:
+            self.assertEqual(check("inactive", bad), "unavailable")
+        self.expect_code("invalid_response", lambda: check("inactive", sockets + sockets))
+
     def test_owner_bus_absent_does_not_query_other_user(self):
-        with mock.patch.object(STATUS, "run_fixed", return_value=
-                               "Id=openclaw-gateway.service\nActiveState=active\nLoadState=loaded\n\n"
-                               "Id=hardy-home-credentials.service\nActiveState=failed\nLoadState=loaded"), \
+        snapshot = "\n\n".join("Id=" + unit + "\nActiveState=" +
+                ("failed" if unit == "hardy-home-credentials.service" else "active") +
+                "\nLoadState=loaded" for unit in STATUS.SYSTEM_UNITS)
+        with mock.patch.object(STATUS, "run_fixed", return_value=snapshot), \
                 mock.patch.object(STATUS.pathlib.Path, "stat", side_effect=FileNotFoundError):
             rows = STATUS.services(100)
-        self.assertEqual(len(rows), 3)
-        self.assertEqual(rows[2], {"id": "household_control", "scope": "user",
+        self.assertEqual(len(rows), len(STATUS.SERVICE_IDS))
+        self.assertEqual(rows[-2], {"id": "household_control", "scope": "user",
                                   "status": "unavailable", "errorCode": "owner_session_unavailable"})
         self.assertEqual(rows[1]["status"], "failed")
+        self.assertEqual(rows[-1]["scope"], "user")
 
     def test_not_loaded_unit_is_unavailable_instead_of_inactive(self):
         for state in ("not-found", "unloaded", "masked", "error"):
@@ -119,31 +136,31 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(rows, [{"id": "household_control", "scope": "user",
                                      "status": "unavailable", "errorCode": "host_metric_unavailable"}])
 
-    def test_models_projection_keeps_context_and_vram_separate(self):
-        value = STATUS.parse_models({"models": [{"name": "example:27b", "size": 2000,
-            "size_vram": 1500, "context_length": 131072, "digest": "do-not-return",
-            "details": {"private": "do-not-return"}}]})
-        self.assertEqual(value, {"status": "ok", "items": [{"name": "example:27b",
-            "contextTokens": 131072, "modelSizeBytes": 2000, "modelVramBytes": 1500}]})
-        self.assertNotIn("do-not-return", json.dumps(value))
+    def test_loaded_model_excludes_aliases_and_unreported_allocations(self):
+        model = {"id": "qwen4", "aliases": ["qwen4-256k"], "status": {"value": "loaded"},
+                 "context_length": 262144, "digest": "do-not-return"}
+        value = STATUS.parse_models({"data": [model, {**model, "id": "qwen4-256k"},
+                                    {"id": "other", "status": {"value": "unloaded"}}]})
+        self.assertEqual(value, {"status": "ok", "items": [{"name": "qwen4",
+            "contextTokens": 262144, "modelSizeBytes": None, "modelVramBytes": None}]})
 
     def test_models_missing_context_is_null_not_inferred(self):
-        self.assertIsNone(STATUS.parse_models({"models": [{"name": "model", "size": 3, "size_vram": 2}]})
+        self.assertIsNone(STATUS.parse_models({"data": [{"id": "example", "status": {"value": "loaded"}}]})
                           ["items"][0]["contextTokens"])
-        self.assertEqual(STATUS.parse_models({"models": []}), {"status": "ok", "items": []})
+        self.assertEqual(STATUS.parse_models({"data": []}), {"status": "ok", "items": []})
 
-    def test_models_invalid_types_names_rows_and_size_refused(self):
-        model = {"name": "model", "size": 3, "size_vram": 2, "context_length": 100}
-        for bad in [{**model, "context_length": True}, {**model, "size_vram": 4},
-                    {**model, "name": "name\ninjected"}, {**model, "size": -1}]:
-            self.expect_code("invalid_response", lambda: STATUS.parse_models({"models": [bad]}))
-        self.expect_code("invalid_response", lambda: STATUS.parse_models({"models": [model] * 17}))
+    def test_models_invalid_types_names_rows_and_aliases_refused(self):
+        model = {"id": "model", "status": {"value": "loaded"}}
+        for bad in [{"context_length": True}, {"aliases": "x"}, {"status": None},
+                    {"id": "name\ninjected"}, {"context_length": -1}, {"aliases": ["x\n"]}]:
+            self.expect_code("invalid_response", lambda: STATUS.parse_models({"data": [{**model, **bad}]}))
+        self.expect_code("invalid_response", lambda: STATUS.parse_models({"data": [model] * 17}))
 
     def test_http_has_no_proxy_redirect_or_inference(self):
         response = mock.MagicMock()
         response.__enter__.return_value = response
         response.status = 200
-        response.read.return_value = b'{"models":[]}'
+        response.read.return_value = b'{"data":[]}'
         opener = mock.Mock()
         opener.open.return_value = response
         with mock.patch.object(STATUS.urllib.request, "build_opener", return_value=opener) as build:
@@ -153,13 +170,13 @@ class CollectorTests(unittest.TestCase):
         self.assertIsInstance(handlers[1], STATUS.NoRedirect)
         self.assertIsNone(handlers[1].redirect_request(None, None, 302, "", {}, "http://example.invalid"))
         request = opener.open.call_args.args[0]
-        self.assertEqual(request.full_url, "http://127.0.0.1:11434/api/ps")
+        self.assertEqual(request.full_url, "http://127.0.0.1:18768/v1/models")
         self.assertEqual(request.get_method(), "GET")
         self.assertIsNone(request.data)
         response.read.assert_called_once_with(STATUS.MAX_HTTP_BYTES + 1)
 
     def test_http_oversized_malformed_and_network_errors_are_fixed(self):
-        for raw in [b"x" * (STATUS.MAX_HTTP_BYTES + 1), b'{"models":NaN}', b"not-json"]:
+        for raw in [b"x" * (STATUS.MAX_HTTP_BYTES + 1), b'{"data":NaN}', b"not-json"]:
             response = mock.MagicMock()
             response.__enter__.return_value = response
             response.status = 200
@@ -171,7 +188,7 @@ class CollectorTests(unittest.TestCase):
         opener = mock.Mock()
         opener.open.side_effect = OSError("SECRET transport failure")
         with mock.patch.object(STATUS.urllib.request, "build_opener", return_value=opener):
-            self.expect_code("ollama_unavailable", lambda: STATUS.models(STATUS.time.monotonic() + 1))
+            self.expect_code("strata_unavailable", lambda: STATUS.models(STATUS.time.monotonic() + 1))
 
     def pipe_process(self, output, code=0):
         read_fd, write_fd = os.pipe()
@@ -230,14 +247,15 @@ class CollectorTests(unittest.TestCase):
             self.expect_code("command_timeout", lambda: STATUS.run_fixed(STATUS.NVIDIA, 10))
         self.kill_group.assert_called_once_with(123456, signal.SIGKILL)
 
-    def test_all_sections_and_exact_three_services_when_unavailable(self):
+    def test_all_sections_and_all_services_when_unavailable(self):
         with mock.patch.object(STATUS, "section", return_value={"status": "unavailable",
                                                               "errorCode": "collection_deadline"}), \
                 mock.patch.object(STATUS, "services", return_value=STATUS.service_unavailable(
                     tuple(STATUS.SERVICE_IDS), "collection_deadline")):
             value = STATUS.collect()
         self.assertEqual(value["status"], "unavailable")
-        self.assertEqual(len(value["services"]), 3)
+        self.assertEqual(len(value["services"]), len(STATUS.SERVICE_IDS))
+        self.assertIn("embeddings", {s["id"] for s in value["services"]})
         self.assertTrue(value["observedAt"].endswith("Z"))
         self.assertGreaterEqual(value["durationMs"], 0)
         self.assertEqual(set(value), {"version", "observedAt", "durationMs", "status",
@@ -265,7 +283,8 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(STATUS.main([]), 0)
         value = json.loads(out.getvalue())
         self.assertEqual(value["status"], "unavailable")
-        self.assertEqual(len(value["services"]), 3)
+        self.assertEqual(len(value["services"]), len(STATUS.SERVICE_IDS))
+        self.assertIn("embeddings", {s["id"] for s in value["services"]})
         self.assertEqual(value["models"]["errorCode"], "collection_deadline")
         self.assertLess(len(out.getvalue().encode()), STATUS.MAX_OUTPUT_BYTES)
 

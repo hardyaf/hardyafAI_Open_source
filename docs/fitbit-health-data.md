@@ -112,3 +112,18 @@ keep Google as the source of truth. No local fitness data store exists yet.
 - [Calendar aggregation semantics](https://developers.google.com/health/aggregate-data)
 
 - [Web OAuth redirect validation](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation)
+
+## Release status (2026-12-20)
+
+The Google Health client in `src/fitbit/health.ts` has fixture coverage only.
+Bind the exact `healthUserId` returned by Google Health to the correct profile.
+Each daily request uses a civil date range and the full data source family path.
+Read `rollupDataPoints`, the date in `civilStartTime`, and the decimal string in
+`steps.countSum`. Empty results have a null total. Device names come from
+`deviceVersion`. Reject incomplete pages before computing totals.
+
+The live service has no Health credentials configured. Before enabling reads,
+complete account consent, connect the trusted credential adapter, verify the
+account mapping and compare the resulting data with the official app. Keep
+health data out of group chats unless the account owner requests sharing.
+Charts and other metrics remain follow-up work.

@@ -9,7 +9,8 @@ const current = () => {};
 function fixture() {
   const rows = new Map<string, ConnectionRecord>(), values = new Map<string, string>();
   let ready = true, configured = false, exchanged = 0, failPut = false, active = true;
-  const store: ConnectionsStore = { list: owner => [...rows.values()].filter(row => row.ownerProfileId === owner), get: (owner, id) => rows.get(id)?.ownerProfileId === owner ? rows.get(id) : undefined,
+  const store: ConnectionsStore = {
+    removeDisconnected: (owner, id) => store.get(owner, id)?.status === "disconnected" && rows.delete(id), list: owner => [...rows.values()].filter(row => row.ownerProfileId === owner), get: (owner, id) => rows.get(id)?.ownerProfileId === owner ? rows.get(id) : undefined,
     save: row => { rows.set(row.id, row); } };
   const vault: ConnectionVault = {
     configured: async () => configured,
@@ -118,7 +119,7 @@ test("Google read enforces owner scope and writes rotated refresh token before p
   const f = fixture(), {callbackUrl} = await begin(f);
   const saved = await f.service.acceptGoogleCallback(callbackUrl);
   await assert.rejects(f.service.readGoogle("other", saved.connection.id, "gmail.search", {query:"newer_than:7d"}, current), /not_available/);
-  await assert.rejects(f.service.readGoogle("owner", saved.connection.id, "calendar.list", {from:"2026-11-01T00:00:00Z",to:"2026-12-01T00:00:00Z"}, current), /not_allowed/);
+  await f.service.readGoogle("owner", saved.connection.id, "calendar.list", {from:"2026-11-01T00:00:00Z",to:"2026-12-01T00:00:00Z"}, current);
   f.google.refresh = async () => ({accessToken:"fixture-access-token",refreshToken:"rotated-fixture-refresh"});
   f.google.read = async (access, operation) => { assert.equal(access,"fixture-access-token"); assert.equal(operation,"gmail.search");
     assert.equal(JSON.parse(f.values.get(saved.connection.id)!).refreshToken,"rotated-fixture-refresh"); return {messages:[{id:"fixture-message"}]}; };
@@ -131,7 +132,7 @@ test("uncertain rotating token writeback blocks further refresh and data reads",
   f.google.read = async () => { reads++; return {}; }; f.failPut();
   await assert.rejects(f.service.readGoogle("owner",saved.connection.id,"gmail.search",{query:"test"},current),/outcome_unknown/);
   assert.equal(reads,0); assert.equal(f.rows.get(saved.connection.id)!.status,"unknown");
-  await assert.rejects(f.service.readGoogle("owner",saved.connection.id,"gmail.search",{query:"test"},current),/not_available/);
+  await assert.rejects(f.service.readGoogle("owner",saved.connection.id,"gmail.search",{query:"test"},current),/connection_reconciliation_required/);
 });
 
 test("unknown initial secret creation stays visible and blocks a fresh duplicate operation", async () => {
@@ -140,4 +141,37 @@ test("unknown initial secret creation stays visible and blocks a fresh duplicate
   const pending = (await f.service.snapshot("owner")).connections[0]; assert.equal(pending.status,"unknown");
   await assert.rejects(f.service.savePassword("owner",{...body,operationId:"fresh-password-0002"},current),/reconciliation_required/);
   const saved = await f.service.savePassword("owner",body,current); assert.equal(saved.connection.id,pending.id); assert.equal(f.values.size,1);
+});
+
+test("incremental consent keeps the existing offline credential for the verified account",async()=>{
+  const f=fixture(), first=await begin(f);
+  const account=(await f.service.acceptGoogleCallback(first.callbackUrl)).connection;
+  const existing=JSON.parse(f.values.get(account.id)!);
+  const upgrade=await f.service.startGoogle("owner",{operationId:"extend-account-grant",label:account.label,
+    expectedEmail:account.account,connectionId:account.id,permissions:{gmail:"off",calendar:"read"}},current);
+  f.google.exchange=async input=>({email:input.expectedEmail,accountId:existing.accountId,
+    scopes:[...existing.scopes,...input.scopes,"https://www.googleapis.com/auth/drive.file"]});
+  const callback=new URL(first.callbackUrl);
+  callback.searchParams.set("state",new URL(upgrade.authorizationUrl!).searchParams.get("state")!);
+  const updated=await f.service.acceptGoogleCallback(callback.href);
+  assert.equal(updated.connection.id,account.id);
+  assert.equal(JSON.parse(f.values.get(account.id)!).refreshToken,existing.refreshToken);
+  assert.ok(updated.connection.scopes.includes("https://www.googleapis.com/auth/drive.file"));
+});
+
+test("parallel Gmail and Calendar calls share one refresh credential in order",async()=>{
+  const f=fixture(), first=await begin(f);
+  const account=(await f.service.acceptGoogleCallback(first.callbackUrl)).connection;
+  const seen:string[]=[];
+  f.google.refresh=async(_client,token)=>{
+    seen.push(token);
+    await new Promise(resolve=>setImmediate(resolve));
+    return {accessToken:"fixture-access",refreshToken:"rotation-"+seen.length};
+  };
+  const [mail,agenda]=await Promise.all([
+    f.service.readGoogle("owner",account.id,"gmail.search",{query:"fixture"},current),
+    f.service.readGoogle("owner",account.id,"calendar.list",{},current),
+  ]);
+  assert.deepEqual(seen,["fixture-refresh-secret","rotation-1"]);
+  assert.equal(mail.connectionId,agenda.connectionId);
 });

@@ -180,6 +180,8 @@ export class HouseholdStore {
 }
 
 export interface HouseholdStoreApi {
+  openPlanes?(profile:FamilyProfile):Promise<unknown>;
+  changeProject?(profile:FamilyProfile,id:string,action:string,index?:number):unknown;
   readonly maxActiveRuns: number;
   readonly adapterMode: HouseholdAgentAdapter["mode"];
   start?(): Promise<void>;
@@ -202,9 +204,14 @@ export interface HouseholdStoreApi {
   renameConversationFolder?(profile:FamilyProfile,id:string,name:string):ConversationFolder|undefined;
   deleteConversationFolder?(profile:FamilyProfile,id:string):boolean;
   moveConversationToFolder?(profile:FamilyProfile,id:string,folderId:string|null):Conversation|undefined;
+  deleteExchange?(profile:FamilyProfile,id:string,messageId:string,originDeviceId?:string):Promise<boolean>;
   deleteConversation?(profile:FamilyProfile,id:string,originDeviceId?:string):Promise<boolean>;
   listMessages(profile: FamilyProfile, conversationId: string): Promise<ChatMessage[] | undefined>;
   submitMessage(args: HouseholdSubmissionArgs): Promise<SubmissionReceipt | undefined>;
+  workStatus?(profile:FamilyProfile): {work:string[];stopSnapshot:string|null};
+  stopWork?(profile:FamilyProfile,deviceId:string,snapshot:string,operationId:string):Promise<{stopped:number;unconfirmed:number}>;
+  steeringTarget?(profile: FamilyProfile, conversationId:string): string | null;
+  steer?(profile:FamilyProfile, conversationId:string, request:import("./chat-steering.ts").SteeringRequest, deviceId:string):Promise<{state:import("./chat-steering.ts").SteeringState}>;
   cancelTarget?(profile: FamilyProfile, conversationId: string,
     operation: {operationId:string;issuedAtMs:number;goalId?:string;runId?:string},originDeviceId?:string): Promise<{cancelled:boolean;replayed:boolean;goalId?:string;runId?:string}|undefined>;
   cancel(profile: FamilyProfile, conversationId: string, runId?: string): Promise<boolean>;

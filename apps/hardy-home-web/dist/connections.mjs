@@ -5,9 +5,13 @@ function defaultGoogleRedirect() {
   const local = host === 'localhost' || host.endsWith('.localhost') || host.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || !host.includes('.');
   return local ? 'http://localhost:8787/oauth2/callback' : location.origin + '/v1/connections/google/callback';
 }
-const connectionPath = /^\/v1\/connections(?:\/(?:bitwarden|password|destination|google\/(?:config|start|complete|read-only)|plaid\/(?:config|start|complete|disconnect)|connection-[a-f0-9-]+))?$/;
+const connectionPath = /^\/v1\/connections(?:\/(?:bitwarden|password|schedule-grants|website(?:\/connection-[a-f0-9]{32})?|destination|google\/(?:config|start|complete)|plaid\/(?:config|start|complete|edit|disconnect)|connection-[a-f0-9-]+))?$/;
 const sign = createDeviceSigner(path => connectionPath.test(path), 'connection_path');
 const failures = {
+  google_remove_old_connections: 'Disconnect and remove the old Google entries for this email before creating its Google account connection.',
+  invalid_google_permissions: 'Select which Google permissions to request.',
+
+  connection_must_be_disconnected: 'This connection is active. Refresh Connections to see its current status.',
   bitwarden_not_configured: 'Connect Bitwarden before adding an account.',
   invalid_bitwarden_project: 'Check the Bitwarden organization and project IDs.',
   plaid_credentials_rejected: 'Plaid rejected these credentials. Check the client ID and Production secret.',
@@ -27,8 +31,6 @@ const failures = {
   google_connection_changed: 'This connection changed during authorization. Refresh and start its access change again.',
   google_connection_ambiguous: 'Choose the existing connection whose access you want to change.',
   google_account_mismatch: 'Google authorized a different account. Start again with the intended account.',
-  google_scope_not_granted: 'Google did not grant the requested access. Start authorization again.',
-  google_scope_exceeds_request: 'Google returned permissions beyond this request. Start authorization again.',
   google_authorization_expired: 'The Google authorization expired. Start again.',
   google_authorization_restart_required: 'Start Google authorization again to finish this connection.',
   google_authorization_failed: 'Google authorization could not finish. Refresh the connection status and start again.',
@@ -59,15 +61,9 @@ const restartGoogleFailures = new Set([
   'google_identity_not_verified',
   'google_authorization_expired',
   'google_authorization_restart_required',
-  'google_scope_exceeds_request',
-  'google_scope_not_granted',
   'google_account_mismatch',
 ]);
-const presets = [
-  ['gmail_read', 'Gmail — read only'],
-  ['calendar_read', 'Calendar — read only'],
-  ['calendar_manage', 'Calendar — read and write'],
-];
+
 
 // These requests intentionally never enter chat delivery, IndexedDB, or browser storage.
 async function connectionRequest(identity, method, path, payload) {
@@ -115,6 +111,7 @@ export function createConnections({ element }) {
 
   let device;
   let eligible = false;
+  let websitesOnly = false;
   let snapshot;
   let pending = false;
   let generation = 0;
@@ -174,6 +171,7 @@ export function createConnections({ element }) {
     authorization.removeAttribute('href');
   }
   function reset() {
+    resetGoogleEditor();
     clearSecrets();
     for (const input of fields) input.value = '';
     clearGoogleFlow();
@@ -188,12 +186,14 @@ export function createConnections({ element }) {
     secure.disabled = pending || !ready();
     refresh.disabled = pending;
     for (const button of buttons) button.disabled = pending;
+    websiteSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
+    for (const group of forms.children) if(group!==websiteForm.parentElement) group.hidden=websitesOnly;
     passwordSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
     googleSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
     googleStart.disabled = pending || !ready() || !snapshot?.vault?.configured || !snapshot?.google?.configured;
     callbackSave.disabled = pending || !ready() || !flow;
     const bank = snapshot?.plaid?.production;
-    bankSetup.parentElement.hidden = bankConnect.parentElement.hidden = !bank;
+    bankSetup.parentElement.hidden = bankConnect.parentElement.hidden = websitesOnly || !bank;
     if (bankFlow || bank?.pendingLabel) bankConnect.parentElement.open = true;
     bankSave.disabled = pending || !ready() || !snapshot?.vault?.configured;
     bankStart.disabled = pending || !ready() || !bank?.configured;
@@ -205,36 +205,88 @@ export function createConnections({ element }) {
     vaultNote.textContent = snapshot?.vault?.configured ? 'Bitwarden is connected. Account credentials can now be saved in its configured project.' : 'Connect a Bitwarden machine account before adding account credentials.';
     googleNote.textContent = snapshot?.google?.configured ? 'Google authorization is configured.' : 'Create an OAuth web client in your Google Cloud project and enter its client details below.';
     list.replaceChildren();
+    if (snapshot?.grantsUnavailable) list.append(element('p','Scheduled approvals are temporarily unavailable.','hint'));
+    for (const grant of snapshot?.grants ?? []) {
+      const card = element('article', '', 'connection-row');
+      const info = element('div');
+      const delivery=JSON.parse(grant.delivery);
+      const destination=delivery.mode==='none'?'Quiet job':('Delivers to '+[delivery.channel,delivery.to].filter(Boolean).join(' Â· '));
+      info.append(element('strong', grant.jobName), element('p', grant.purpose),
+        element('p', (grant.service==='google'?'Google account':grant.service==='gmail'?'Gmail':'Calendar') + ' · ' + grant.account + (grant.service==='google'?'':' · '+grant.permissions.join(', '))),
+        element('p', grant.service==='google'?'Jarvis can use this Google account for the job until the approval expires.':'Job ' + grant.jobId), element('p', grant.instructions),
+        element('p', destination), element('p', grant.status +
+          (grant.expiresAt ? ' Â· expires ' + new Date(grant.expiresAt).toLocaleString() : '')));
+      card.append(info);
+      if(grant.status!=='revoked'){
+        const label=element('label','Grant duration in days ');
+        const duration=element('input');
+        duration.type='number';duration.min='1';duration.step='1';duration.value='7';label.append(duration);
+        card.append(label);
+        for(const [action,caption] of [['approve',grant.status==='active'?'Renew':'Approve'],['revoke','Revoke']]){
+          const button=element('button',caption);
+          button.type='button';button.disabled=pending||!ready();
+          button.addEventListener('click',()=>{
+            if(action==='approve' && (!duration.reportValidity() || !Number.isSafeInteger(duration.valueAsNumber)))return;
+            const decision={id:grant.id,commitment:grant.commitment,sequence:grant.sequence,action};
+            if(action==='approve')decision.expiresAt=Date.now()+duration.valueAsNumber*86400000;
+            void perform(async()=>{await call('POST','/schedule-grants',decision);return action==='approve'?'Scheduled access approved.':'Scheduled access revoked.';});
+          });
+          card.append(button);
+        }
+      }
+      list.append(card);
+    }
     for (const row of snapshot?.connections ?? []) {
       const card = element('article', '', 'connection-row');
       const info = element('div');
       info.append(element('strong', row.label || 'Account connection'), element('p', labelStatus(row.status), 'hint'));
-      const remove = element('button', 'Disconnect');
+      const disconnected = row.status === 'disconnected';
+      const remove = element('button', disconnected ? 'Remove' : 'Disconnect');
       remove.type = 'button';
       remove.disabled = pending || !ready();
       remove.addEventListener('click', () => {
-        if (!confirm('Disconnect this account from Jarvis?')) return;
+        const label = row.label || row.account || 'this account';
+        const question = disconnected ? 'Remove “' + label + '” and its saved routing settings from Hardy Home?' : row.kind==='google'
+          ? 'Revoke Hardy Home’s Google access for ' + row.account + '? This affects Gmail and Calendar for this Google account.'
+          : 'Disconnect “' + label + '” from Jarvis?';
+        if (!confirm(question)) return;
         void perform(async () => {
-          await call('DELETE', '/' + encodeURIComponent(row.id), { operationId: operation() });
-          return 'Account disconnected.';
+          await call('DELETE', (row.scopes?.includes('website:publish') ? '/website/' : '/') + encodeURIComponent(row.id), { operationId: operation(), ...(disconnected ? { action: 'removeDisconnected' } : {}) });
+          return disconnected ? 'Connection removed.' : 'Account disconnected.';
         });
       });
       card.append(info);
       if(row.kind==='google'){
-        const service=row.service??(row.preset?.startsWith('gmail_')?'gmail':'calendar');
-        info.append(element('p',(service==='gmail'?'Gmail':'Calendar')+' · '+(service==='calendar'&&row.access==='write'?'Read and write':'Read only'),'hint'));
-        if(row.account&&row.status==='connected'&&(service==='calendar'||row.preset==='gmail_manage')){
-          const access=element('button',row.access==='write'||row.preset==='gmail_manage'?'Use read only':'Enable write access');access.type='button';access.disabled=pending||!ready();
-          access.addEventListener('click',()=>void perform(async()=>{
-            if(row.access==='write'||row.preset==='gmail_manage'){await call('POST','/google/read-only',{connectionId:row.id,operationId:operation()});return 'HardyAI now has read-only access to this connection.';}
-            return beginGoogle(row.label,row.account,'calendar_manage',row.id);
-          }));card.append(access);
-        }
+        if (row.account) info.append(element('p', row.account, 'hint'));
+        if (row.preset==='google_account') {
+          const granted=Object.entries(row.permissions ?? {}).filter(([,level])=>level!=='off')
+            .map(([service,level])=>(service==='gmail'?'Gmail':'Calendar')+' · '+(level==='write'?'Read and write':'Read only'));
+          info.append(element('p',granted.join(' / ') || 'Google account connected', 'hint'));
+          const scopeDetails=element('details');scopeDetails.append(element('summary','Permissions reported by Google'));
+          for (const scope of row.scopes ?? []) scopeDetails.append(element('p',scope.replace('https://www.googleapis.com/auth/',''),'hint'));
+          info.append(scopeDetails);
+          const manage=element('a','Manage permissions at Google'); manage.href='https://myaccount.google.com/connections'; manage.target='_blank'; manage.rel='noopener noreferrer'; info.append(manage);
+          if (!disconnected) {
+            const edit=element('button','Edit connection');
+            edit.type='button'; edit.disabled=pending || !ready();
+            edit.addEventListener('click',()=>{
+              clearGoogleFlow(); resetGoogleEditor(); editingGoogle=row.id;
+              googleLabel.value=row.label; email.value=row.account; email.readOnly=true;
+              googleForm.parentElement.open=true;
+              googleForm.parentElement.querySelector('summary').textContent='Edit Google account';
+              googleStart.textContent='Save changes'; cancelGoogle.hidden=false;
+              googleLabel.focus();
+            });
+            card.append(edit);
+          }
+        } else info.append(element('p','Previous single-service connection','hint'));
       }
+      if (row.kind==='password' && row.status==='connected') card.append(connectionEditor(row));
       card.append(remove);
       list.append(card);
     }
     for (const row of snapshot?.destinations ?? []) {
+      if (row.status === 'disconnected') continue;
       const editor = element('details');
       editor.append(element('summary', 'Routing and sharing · ' + row.label + ' · ' + row.target));
       function input(label, value, type = 'text') {
@@ -271,6 +323,7 @@ export function createConnections({ element }) {
       for (const account of bank.accounts) info.append(element('p', account.name + (account.mask ? ' · ••' + account.mask : ''), 'hint'));
       card.append(info);
       if (bank.status !== 'disconnected') {
+        card.append(connectionEditor(bank,true));
         const reconnect = element('button', 'Reconnect');
         reconnect.disabled = pending || !ready();
         reconnect.addEventListener('click', () => void perform(() => beginBank(bank.id)));
@@ -289,6 +342,39 @@ export function createConnections({ element }) {
     }
     if (!snapshot?.connections?.length && !snapshot?.plaid?.production?.connections?.length) list.append(element('p', 'No account connections yet.', 'hint'));
   }
+  function connectionEditor(row,bank=false) {
+    const details=element('details');
+    details.append(element('summary','Edit connection'));
+    const form=element('form');
+    function input(label,value,secret=false) {
+      const caption=element('label',label), box=element('input');
+      box.type=secret?'password':'text'; box.value=value; box.required=!secret;
+      box.autocomplete=secret?'new-password':'off'; caption.append(box); form.append(caption); return box;
+    }
+    const label=input('Connection label',row.label);
+    const website=row.scopes?.includes('website:publish');
+    const username=!bank && !website ? input('Username',row.account) : null;
+    const secret=!bank ? input(website?'Replacement publishing token (optional)':'Replacement password (optional)','',true) : null;
+    let share;
+    if (website) {
+      const caption=element('label','Share with family'); share=element('input');
+      share.type='checkbox'; share.checked=row.scopes.includes('website:family'); caption.prepend(share); form.append(caption);
+    }
+    const save=element('button','Save changes'); save.type='submit'; save.disabled=pending || !ready(); form.append(save);
+    form.addEventListener('submit',event=>{
+      event.preventDefault();
+      const body={label:label.value.trim()};
+      if (username) body.username=username.value;
+      if (share) body.shareWithFamily=share.checked;
+      if (secret?.value) {body[website?'token':'password']=secret.value;secret.value='';}
+      void perform(async()=>{
+        if (bank) await call('POST','/plaid/edit',{...body,connectionId:row.id});
+        else await call('PATCH',(website?'/website/':'/')+encodeURIComponent(row.id),body);
+        return 'Connection updated.';
+      });
+    });
+    details.append(form); return details;
+  }
   function labelStatus(value) {
     return ({ connected: 'Connected', ready: 'Connected', active: 'Connected', disconnected: 'Disconnected',
       unknown: 'Needs verification', needs_reauthorization: 'Reconnect this account', needs_attention: 'Needs attention', reconnect: 'Reconnect this account', expired: 'Authorization expired',
@@ -299,9 +385,9 @@ export function createConnections({ element }) {
   }
   async function load() {
     const current = generation;
-    const result = await call('GET');
+    const [result, ledger] = await Promise.all([call('GET', websitesOnly ? '/website' : ''),call('GET','/schedule-grants').catch(()=>null)]);
     if (current !== generation) return;
-    snapshot = result;
+    snapshot = {...result,grants:ledger?.grants ?? [], grantsUnavailable:!ledger};
     bankFlow = result.plaid?.production?.flowId;
     if (!bankFlow) clearBankFlow();
     if (!redirect.value) redirect.value = result.google?.redirectUri || defaultGoogleRedirect();
@@ -354,6 +440,25 @@ export function createConnections({ element }) {
     return 'Bitwarden connection saved.';
   }, false);
 
+  const websiteForm = section('Website publishing');
+  const provider = document.createElement('select');
+  for (const [value, name] of [['github','GitHub'],['cloudflare','Cloudflare Pages']]) {
+    const option = element('option', name); option.value = value; provider.append(option);
+  }
+  const providerLabel = element('label', 'Publishing provider'); providerLabel.append(provider); websiteForm.append(providerLabel);
+  const websiteLabel = field(websiteForm, 'Connection name', 'websiteLabel', {maximum:120});
+  const websiteAccount = field(websiteForm, 'GitHub username or Cloudflare account ID', 'websiteAccount', {maximum:128});
+  const websiteToken = field(websiteForm, 'Provider API token', 'websiteToken', {secret:true, maximum:16384});
+  const share = document.createElement('input'); share.type = 'checkbox';
+  const shareLabel = element('label', 'Share this publishing connection with the household'); shareLabel.prepend(share); websiteForm.append(shareLabel);
+  const websiteSave = submit(websiteForm, 'Connect publisher', async () => {
+    const body={operationId:operation(),label:websiteLabel.value.trim(),account:websiteAccount.value.trim(),
+      provider:provider.value,token:websiteToken.value,shareWithFamily:share.checked};
+    websiteToken.value='';
+    await call('POST','/website',body);
+    share.checked=false; websiteLabel.value=websiteAccount.value='';
+    return 'Website publishing connection saved.';
+  });
   const passwordForm = section('Add a username and password');
   const passwordLabel = field(passwordForm, 'Connection label', 'passwordLabel', { maximum: 120, hint: 'Use a name Jarvis can recognize, such as House account.' });
   const origin = field(passwordForm, 'Account website', 'origin', { type: 'url', maximum: 500, hint: 'Enter the HTTPS website this account belongs to.' });
@@ -395,23 +500,36 @@ export function createConnections({ element }) {
   const googleForm = section('Connect a Google account');
   const googleLabel = field(googleForm, 'Connection label', 'googleLabel', { maximum: 120 });
   const email = field(googleForm, 'Google account email', 'expectedEmail', { type: 'email', maximum: 320 });
-  const scopeLabel = element('label', 'Allowed access');
-  scopeLabel.htmlFor = 'connection-preset';
-  const preset = document.createElement('select');
-  preset.id = 'connection-preset';
-  for (const [value, text] of presets) preset.append(new Option(text, value));
-  googleForm.append(scopeLabel, preset, element('p', 'Google shows the requested permissions before you approve access.', 'hint'));
+  let editingGoogle;
+  const services={};
+  for (const [service,name,write] of [['gmail','Gmail','Manage inbox and drafts'],['calendar','Calendar','Read and write']]) {
+    const caption=element('label',name), select=document.createElement('select');
+    select.name=service;
+    for (const [value,label] of [['off','No additional permission'],['read','Read only'],['write',write]]) select.append(new Option(label,value));
+    caption.append(select); googleForm.append(caption); services[service]=select;
+  }
+  googleForm.append(element('p','Choose permissions to request from Google. You can add more later.','hint'));
   const googleStart = submit(googleForm, 'Start Google authorization', async () => {
-    return beginGoogle(googleLabel.value.trim(),email.value.trim(),preset.value);
+    const permissions=Object.fromEntries(Object.entries(services).map(([key,select])=>[key,select.value]));
+    return beginGoogle(googleLabel.value.trim(),email.value.trim(),permissions,editingGoogle);
   });
-  async function beginGoogle(label,expectedEmail,requestedPreset,connectionId){
-    const result = await call('POST', '/google/start', { operationId: operation(), label, expectedEmail, preset:requestedPreset,...(connectionId?{connectionId}:{}) });
+  const cancelGoogle=element('button','Cancel edit');cancelGoogle.type='button';cancelGoogle.hidden=true;
+  cancelGoogle.addEventListener('click',()=>{clearGoogleFlow();resetGoogleEditor();});googleForm.append(cancelGoogle);
+  function resetGoogleEditor() {
+    editingGoogle=undefined;email.readOnly=false;googleLabel.value=email.value='';
+    for(const select of Object.values(services))select.value='off';
+    cancelGoogle.hidden=true;googleStart.textContent='Start Google authorization';
+    googleForm.parentElement.querySelector('summary').textContent='Connect a Google account';
+  }
+  async function beginGoogle(label,expectedEmail,permissions,connectionId){
+    const result = await call('POST', '/google/start', { operationId: operation(), label, expectedEmail, permissions,...(connectionId?{connectionId}:{}) });
+    if(result.updated){resetGoogleEditor();return 'Google account updated.';}
     const target = new URL(result.authorizationUrl);
     if (target.protocol !== 'https:' || target.hostname !== 'accounts.google.com' || target.username || target.password || !result.flowId) throw new Error('authorization_url');
     flow = result.flowId;
     authorization.href = target.href;
     authorization.hidden = callbackForm.hidden = false;
-    googleLabel.value = email.value = '';
+    resetGoogleEditor();
     return (snapshot?.google?.redirectUri || redirect.value || defaultGoogleRedirect()).startsWith('http:')
       ? 'Open Google to approve access. Then paste the complete return URL below and choose Finish Google connection.'
       : 'Open Google to approve access. Return here and refresh to check the connection.';
@@ -511,7 +629,9 @@ export function createConnections({ element }) {
     connect(identity, profile) {
       generation++;
       device = identity;
-      eligible = profile?.role === 'admin' && profile.capabilities?.includes('manageAccess');
+      websitesOnly = !(profile?.role === 'admin' && profile.capabilities?.includes('manageAccess'));
+      eligible = !!identity && (!websitesOnly || !!profile?.capabilities?.includes('chat'));
+      share.checked=false;
       launcher.hidden = !eligible;
       snapshot = undefined;
       pending = false;

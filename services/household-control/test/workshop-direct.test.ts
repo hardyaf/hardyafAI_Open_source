@@ -19,7 +19,7 @@ test("native lab has no added quotas, offline policy, read-only OS, package ban 
   assert.equal(docker.network,"bridge");assert.equal(docker.readOnlyRoot,false);assert.equal(docker.user,"0:0");assert.equal(docker.gpus,"driver=cdi,device=nvidia.com/gpu=all");
   for(const key of ["memory","memorySwap","cpus","pidsLimit","setupCommand"])assert.equal(Object.hasOwn(docker,key),false);
   assert.deepEqual(profile.sandbox.prune,{idleHours:0,maxAgeDays:0});assert.equal(profile.tools.fs.workspaceOnly,false);assert.equal(profile.tools.exec.mode,"full");assert.equal(profile.tools.exec.strictInlineEval,false);
-  const config={agents:{defaults:{model:"ollama/local"},entries:{main:{...profile,model:"ollama/local"}}}};assertWorkshopProfile(configuration,"main",JSON.parse(JSON.stringify(config)));
+  const config={agents:{defaults:{model:"strata/qwen4-35b-a3b-256k"},entries:{main:{...profile,model:"strata/qwen4-35b-a3b-256k"}}}};assertWorkshopProfile(configuration,"main",JSON.parse(JSON.stringify(config)));
   for(const mutate of [(c:any)=>c.agents.entries.main.tools.exec.host="gateway",(c:any)=>c.agents.entries.main.sandbox.docker.binds.push("/:/host"),(c:any)=>c.agents.entries.main.sandbox.browser.allowHostControl=true,(c:any)=>c.agents.defaults.sandbox={docker:{memory:"8g"}}]){
     const bad=structuredClone(config);mutate(bad);assert.throws(()=>assertWorkshopProfile(configuration,"main",bad));
   }
@@ -27,7 +27,7 @@ test("native lab has no added quotas, offline policy, read-only OS, package ban 
 function fixture(){
   let owner=true,proof=true,revoked=false;
   const binding:any={task:{principal:{profileId:"alex",canReadHousehold:true},scope:{ownerProfileId:"alex",conversationId:"conversation-a",taskId:"conversation:conversation-a",audience:"private"},native:{sessionId:"root",sessionKey:"root-key",goalId:null,goalStatus:null,objective:null,runId:"run-a"},source:{id:"human-a",text:"Explore",sha256:createHash("sha256").update("Explore").digest("hex"),human:true},mode:"normal",artifactIds:[],assertCurrent(){if(revoked)throw Error("revoked");}},execution:{agentId:"main",sessionKey:"root-key",sessionId:"root",runId:"run-a"}};
-  const app=new HouseholdTaskApplication({database:{getCheckpoint:()=>null,updateCheckpoint(){throw Error("unneeded_checkpoint");}},artifacts:{} as any,resolveContext:async()=>binding,loadCatalog:()=>[],effectsEvidence:async()=>[],policies:{assertReady:async()=>{}},workshopAllowed:()=>owner,workshopToolPolicy:async()=>proof,spawn:async()=>{throw Error("unneeded_spawn");},child:async()=>{throw Error("unneeded_child");},sandboxRoots:[]});
+  const app=new HouseholdTaskApplication({database:{getCheckpoint:()=>null,updateCheckpoint(){throw Error("unneeded_checkpoint");}},artifacts:{} as any,resolveContext:async()=>binding,loadCatalog:()=>[],effectsEvidence:async()=>[],policies:{assertReady:async()=>{}},nativeWorkshopTools:()=>["local_fixture_renderer"],workshopAllowed:()=>owner,workshopToolPolicy:async()=>proof,spawn:async()=>{throw Error("unneeded_spawn");},child:async()=>{throw Error("unneeded_child");},sandboxRoots:[]});
   return{app,binding,setOwner:(v:boolean)=>owner=v,setProof:(v:boolean)=>proof=v,revoke:()=>revoked=true};
 }
 test("direct tools permit arbitrary scripts and packages without a helper",async()=>{
@@ -46,17 +46,32 @@ test("actual deferred targets still recheck current owner and native environment
 });
 test("owner can choose local models and reasoning for native work without prescribed helper settings",async()=>{
   const f=fixture();
-  assert.equal((await f.app.guard(f.binding,{toolName:"session_status",params:{model:"ollama/another-local"}})).allow,true);
+  for (const model of ["ollama/gpt-oss:20b", "ollama/qwen3.8:27b-q4_K_M"]) {
+    assert.equal((await f.app.guard(f.binding,{toolName:"session_status",params:{model}})).allow,false);
+    assert.equal((await f.app.guard(f.binding,{toolName:"sessions_spawn",params:{task:"fixture",model}})).allow,false);
+  }
+  assert.equal((await f.app.guard(f.binding,{toolName:"session_status",params:{model:"strata/another-local"}})).allow,true);
   assert.equal((await f.app.guard(f.binding,{toolName:"session_status",params:{model:"openai/hosted"}})).allow,false);
-  assert.equal((await f.app.guard(f.binding,{toolName:"sessions_spawn",params:{task:"Test a narrower method",model:"ollama/another-local",thinking:"low",runTimeoutSeconds:7200}})).allow,true);
+  assert.equal((await f.app.guard(f.binding,{toolName:"sessions_spawn",params:{task:"Test a narrower method",model:"strata/another-local",thinking:"low",runTimeoutSeconds:7200}})).allow,true);
   assert.equal((await f.app.guard(f.binding,{toolName:"sessions_spawn",params:{task:"Test",model:"openai/hosted"}})).allow,false);
-  f.setOwner(false);assert.equal((await f.app.guard(f.binding,{toolName:"session_status",params:{model:"ollama/another-local"}})).allow,false);
+  const spawn = {task:"Collect a page into the workshop", model:"strata/qwen4-35b-a3b", cleanup:"delete", attachments:[]};
+  assert.deepEqual((await f.app.guard(f.binding,{toolName:"sessions_spawn",params:spawn})).params,{...spawn,completionTarget:"parent"});
+  assert.equal((await f.app.guard(f.binding,{toolName:"session_status",params:{model:spawn.model}})).allow,true);
+  for(const changes of [{agentId:"other"},{sandbox:"off"},{placement:{kind:"remote"}},{completionTarget:"other"}])
+    assert.equal((await f.app.guard(f.binding,{toolName:"sessions_spawn",params:{...spawn,...changes}})).allow,false);
+  assert.ok((await f.app.promptTools(f.binding)).includes("local_fixture_renderer"));
+  assert.equal((await f.app.guard(f.binding,{toolName:"local_fixture_renderer",params:{}})).allow,true);
+  assert.equal((await f.app.guard(f.binding,{toolName:"unregistered",params:{}})).allow,false);
+  f.setProof(false);
+  assert.equal((await f.app.guard(f.binding,{toolName:"local_fixture_renderer",params:{}})).allow,false);
+  assert.equal((await f.app.guard(f.binding,{toolName:"sessions_spawn",params:spawn})).allow,false);
+  f.setOwner(false);assert.equal((await f.app.guard(f.binding,{toolName:"session_status",params:{model:"strata/another-local"}})).allow,false);
 });
 
 test("active skill authoring binds only the existing Main workspace skill source",()=>{
  const withSkills={...configuration,skillsRoot:"/fixture/main/skills"};
  const profile=buildWorkshopProfile(withSkills);
- const config={agents:{defaults:{model:"ollama/local"},entries:{main:{...profile,workspace:"/fixture/main",model:"ollama/local"}}}};
+ const config={agents:{defaults:{model:"strata/qwen4-35b-a3b-256k"},entries:{main:{...profile,workspace:"/fixture/main",model:"strata/qwen4-35b-a3b-256k"}}}};
  assertWorkshopProfile(withSkills,"main",config);
  assert(profile.sandbox.docker.binds.includes("/fixture/main/skills:/workspace/agent-skills:rw"));
  for(const mutate of [(c:any)=>c.agents.entries.main.workspace="/other/workspace",(c:any)=>c.agents.entries.main.sandbox.docker.binds.push("/etc/private:/private:rw")]){

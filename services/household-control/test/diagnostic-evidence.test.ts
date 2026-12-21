@@ -73,3 +73,13 @@ test("real native budget projection keeps reserve and estimate semantics",()=>{
   assert.equal(result.context.headroomTokens,2000);assert.equal(result.context.estimatedPromptTokens,27000);assert.equal(result.context.reserveTokens,3000);assert.equal(result.context.budgetRoute,"fits");assert.equal(result.context.finishReason,"max_tokens");
   assert.equal(JSON.stringify(result).includes("must-not-escape"),false);
 });
+
+test("a run exposes the specific model and tool failures without copying raw payloads",()=>{
+  const history={messages:[
+    {role:"toolResult",runId:"this",isError:true,details:{errorCode:"google_refresh_failed",token:"PRIVATE"}},
+    {role:"toolResult",runId:"other",isError:true,details:{code:"dependency_failed"}},
+    {role:"assistant",runId:"this",stopReason:"error",errorMessage:"Provider returned an incomplete or malformed tool call. PRIVATE"}]};
+  const result=projectNativeDiagnosticObservation({lastRunId:"this",lastRunError:"native_goal_paused"},history,"this");
+  assert.deepEqual(result.events.map(e=>e.code),["native_goal_paused","google_refresh_failed","model_tool_call_malformed"]);
+  assert.equal(JSON.stringify(result).includes("PRIVATE"),false);
+});

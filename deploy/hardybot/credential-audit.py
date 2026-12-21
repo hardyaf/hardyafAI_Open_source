@@ -254,7 +254,7 @@ def workshop_patch_checks():
 """Code embedded in the protected audit for the reviewed 2026.12.1 runtime."""
 
 NATIVE_RELEASE = ROOT / "source/deploy/hardybot/patches/openclaw-2026.12.1-installed.json"
-NATIVE_RELEASE_SHA256 = "fdf9cacfb93dc61d4320e22adea53aceb2cbc3d2c7ed5349445a61be5f984bbc"
+NATIVE_RELEASE_SHA256 = "9164b4f12768bb1ae260a0afd87e36cd79fe738d3d9003441c1c572d4adc9e6a"
 
 
 def file_identity(path):
@@ -292,10 +292,13 @@ def installed_native_checks(node_proof):
         manifest["openclaw"] == "2026.12.1" and manifest["node"] == "24.22.1"
         and protected_digest(package_file) == manifest["packageSha256"])
     installed_config = json.loads(CONFIG.read_text())
-    checks["native_release_structured_tools"] = (
+    checks["native_release_tool_execution"] = (
         installed_config.get("tools", {}).get("codeMode") is False
+        and installed_config["agents"]["entries"]["main"].get("tools", {}).get("codeMode") == {"enabled": True, "executor": "quickjs"}
+        and installed_config.get("plugins", {}).get("entries", {}).get("code-mode-quickjs", {}).get("enabled") is True
         and all(not entry.get("tools", {}).get("codeMode")
-                for entry in installed_config["agents"]["entries"].values()))
+                for name, entry in installed_config["agents"]["entries"].items() if name != "main"))
+    checks["gog_release_binary"] = protected_digest(ROOT / "runtime/bin/gog") == "8e4db5df0a250b12e7c3df3068c26661d2862693716fd1b88f9a7d01f09b25cb"
     identity = file_identity(node)
     checks["native_release_node"] = protected(node) and (
         protected_digest(node) == manifest["nodeSha256"] if node_proof is None else identity == node_proof)

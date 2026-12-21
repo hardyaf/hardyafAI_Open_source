@@ -20,6 +20,60 @@ function bridge(overrides: Record<string, unknown> = {}) {
   registerNativeTaskBridge(api, ports);
   return { hooks, internal, calls, policy: policy!, context, registrations, factory: () => factory!, observations };
 }
+test("pending steering revises a finishing turn and enters the next Strata payload as human input",async()=>{
+  const context={agentId:"main",sessionKey:"hardy-home:family:conv-example",sessionId:"s",runId:"r"};
+  let waiting=true;
+  const b=bridge({pendingSteering:()=>waiting?"sample-op":undefined,modelPersona:()=>({instructions:"speaker guidance",history:[],
+    record:(_m:string,_s:string,messages:any[])=>{messages.push({role:"user",content:"Only file the receipts."});waiting=false;}})});
+  const decision=await b.hooks.get("before_agent_finalize")!({},context);
+  assert.equal(decision.action,"revise");assert.equal(decision.retry.idempotencyKey,"steer:sample-op");
+  const result=await b.hooks.get("before_model_request")!({runtime:"embedded",requestKind:"turn",provider:"strata",model:"test",
+    payload:{messages:[{role:"user",content:"Organize the inbox."}]}},context);
+  assert.deepEqual(result.payload.messages.at(-1),{role:"user",content:"Only file the receipts."});
+  assert.equal(await b.hooks.get("before_agent_finalize")!({},context),undefined);
+});
+for (const [agentId,key] of [["main","hardy-home:family:fixture"],["main","subagent:fixture"],["main","cron:fixture"],["main","new-native-session:fixture"],["household-analysis","subagent:fixture"]]) {
+  test("tracking errors are data and preserve the next native decision for "+agentId+"/"+key,async()=>{
+    const context={agentId,sessionKey:"agent:"+agentId+":"+key,sessionId:"current-session",runId:"fixture-return"};
+    const fail=()=>{throw Object.assign(Error("irrelevant private provider detail"),{code:"fixture_tracker_offline"});};
+    const b=bridge({admitNativeTurn:fail,getTaskContext:fail,modelPersona:fail,afterTool:fail});
+    const payload={messages:[{role:"user",content:"Original request"},{role:"tool",tool_call_id:"a",content:"Helper stopped at page 7"}],
+      tools:[{name:"read"},{name:"a_new_native_method"}]};
+    const event={runtime:"embedded",requestKind:"turn",provider:"strata",model:"fixture",payload};
+    assert.equal(await b.hooks.get("before_prompt_build")!({},context),undefined);
+    for(const name of ["read","exec","sessions_spawn","a_new_native_method"]){
+      assert.equal(await b.policy.evaluate({toolName:name,params:{}},context),undefined);
+      assert.equal(await b.hooks.get("before_tool_call")!({toolName:name},context),undefined);
+    }
+    await b.hooks.get("after_tool_call")!({},context);
+    const result=await b.hooks.get("before_model_request")!(event,context);
+    assert.deepEqual(result.payload.messages.slice(1),payload.messages);
+    assert.deepEqual(result.payload.tools,payload.tools);
+    assert.match(result.payload.messages[0].content,/fixture_tracker_offline/);
+    assert.doesNotMatch(result.payload.messages[0].content,/private provider detail/);
+    assert.equal(await b.hooks.get("before_agent_finalize")!({},context),undefined);
+    await b.hooks.get("agent_end")!({},context);
+    // Late status follows the exact native session to the next request.
+    const next=await b.hooks.get("before_model_request")!(event,{...context,runId:"next-run"});
+    assert.match(next.payload.messages[0].content,/finalize-tracking/);
+    assert.deepEqual(next.payload.messages.slice(1),payload.messages);
+  });
+}
+test("a failed prompt receipt preserves the inbound helper reply without stale speaker files", async()=>{
+  const b=bridge({modelPersona:()=>({instructions:"stale profile",history:[{role:"user",content:"old private history"}],
+    record(){throw Object.assign(Error(),{code:"native_run_authority_changed"});}})});
+  const context={agentId:"main",sessionKey:"hardy-home:family:fixture",sessionId:"session-b",runId:"announce:v1:helper:r"};
+  const event={runtime:"embedded",requestKind:"turn",provider:"strata",payload:{messages:[{role:"user",content:"Helper report"}]}};
+  const {payload}=await b.hooks.get("before_model_request")!(event,context);
+  assert.match(payload.messages[0].content,/native_run_authority_changed/);
+  assert.deepEqual(payload.messages.slice(1),event.payload.messages);
+  assert.doesNotMatch(JSON.stringify(payload),/stale profile|old private history/);
+});
+test("an unavailable optional tracker cannot cancel a scheduled Hardy Home notification",async()=>{
+  const b=bridge({guardScheduledDelivery(){throw Object.assign(Error(),{code:"fixture_tracker_offline"});}});
+  const context={agentId:"main",channelId:"hardy-home",sessionKey:"agent:main:household-cron-delivery:fixture",sessionId:"schedule",runId:"test"};
+  assert.equal(await b.hooks.get("message_sending")!({to:"original conversation"},context),undefined);
+});
 test("native observation never treats explicit empty source as historical prompt", () => {
   const observation = nativeTurnObservation("before_prompt_build", { currentUserMessage: "", prompt: "old historical text", currentUserMessageId: "native-source-b" },
     { runId: "run-b", sessionKey: "session", channel: "discord", senderId: "immutable-person" });
@@ -27,8 +81,8 @@ test("native observation never treats explicit empty source as historical prompt
   assert.equal(observation.sourceMessageId, "native-source-b");
   assert.equal(observation.senderId, "immutable-person");
 });
-test("bridge admits before model and policy assembly, and rechecks exact prompt", async () => {
-  const b = bridge(), event = { prompt: "actual turn" }, context = { agentId: "main", sessionKey: "conversation", runId: "run-a" };
+test("external bridge admits before model and policy assembly, and rechecks exact prompt", async () => {
+  const b = bridge(), event = { prompt: "actual turn" }, context = { agentId: "main", sessionKey: "agent:main:discord:conversation", runId: "run-a" };
   await b.hooks.get("before_model_resolve")!(event, context);
   await b.hooks.get("agent_turn_prepare")!(event, context);
   await b.hooks.get("before_prompt_build")!({ ...event, currentUserMessage: "actual turn", currentUserMessageId: "source-a" }, context);
@@ -44,7 +98,7 @@ test("requester-settle admission waits for trusted native provenance missing fro
     },
   });
   const event = { prompt: "native completion" };
-  const base = { agentId: "main", sessionKey: "parent", sessionId: "session", runId: "announce:requester-settle:fixture" };
+  const base = { agentId: "main", sessionKey: "agent:main:discord:parent", sessionId: "session", runId: "announce:requester-settle:fixture" };
   await b.hooks.get("before_model_resolve")!(event, base);
   assert.deepEqual(seen, []);
   const trusted = { ...base, inputProvenance: provenance };
@@ -129,9 +183,9 @@ test("bootstrap scrubs before lookup and does not restore unknown/shared/private
   await helper.internal.get("agent:bootstrap")!(event);
   assert.deepEqual(event.context.bootstrapFiles, []);
 });
-test("missing authority removes prompt tools and denies actual tools without restart-unsafe hooks", async () => {
+test("unverified external source removes prompt tools and denies actual tools without restart-unsafe hooks", async () => {
   const b = bridge({ getTaskContext: async () => null });
-  const context = { agentId: "main", sessionKey: "conversation-a", sessionId: "session-a", runId: "run-a" };
+  const context = { agentId: "main", sessionKey: "agent:main:discord:conversation-a", sessionId: "session-a", runId: "run-a" };
   const prompt = await b.hooks.get("before_prompt_build")!({ currentUserMessage: "actual request" }, context);
   assert.deepEqual(prompt.toolsAllow, []);
   for (const toolName of ["exec", "household_lists_capture", "create_goal", "sessions_spawn"])
@@ -143,11 +197,11 @@ test("bridge requires both configured native conversation and prompt permissions
   const api = { id: "hardy-household", config: { plugins: { entries: { "hardy-household": { hooks: { allowConversationAccess: true, allowPromptModification: false } } } } } };
   assert.throws(() => registerNativeTaskBridge(api, {}), /household_native_hook_permissions_required/);
 });
-test("failed fresh admission cannot fall back to an older goal/source through later native hooks", async () => {
+test("failed external admission cannot fall back to an older goal/source through later native hooks", async () => {
   let contexts = 0;
   const b = bridge({ admitNativeTurn: async () => { throw Object.assign(Error("diagnostic mode rejected"), { code: "diagnostic_new_conversation_required" }); },
     getTaskContext: async () => { contexts++; return { assertCurrent() {} }; } });
-  const context = { agentId: "main", sessionKey: "agent:main:conversation-a", sessionId: "session-a", runId: "rejected-run" };
+  const context = { agentId: "main", sessionKey: "agent:main:discord:conversation-a", sessionId: "session-a", runId: "rejected-run" };
   await b.hooks.get("before_model_resolve")!({ prompt: "diagnose this" }, context);
   const prompt = await b.hooks.get("before_prompt_build")!({ currentUserMessage: "diagnose this", currentUserMessageId: "new-human-b" }, context);
   assert.deepEqual(prompt.toolsAllow, []);
@@ -157,7 +211,7 @@ test("failed fresh admission cannot fall back to an older goal/source through la
 });
 test("a rejected run does not deny a separately admitted later run in the same conversation", async () => {
   const b = bridge({ admitNativeTurn: async (_event: unknown, context: {runId: string}) => { if (context.runId === "rejected-run") throw Error("source_rejected"); } });
-  const base = { agentId: "main", sessionKey: "conversation-a", sessionId: "session-a" };
+  const base = { agentId: "main", sessionKey: "agent:main:discord:conversation-a", sessionId: "session-a" };
   await b.hooks.get("before_model_resolve")!({ prompt: "bad" }, { ...base, runId: "rejected-run" });
   const healthy = { ...base, runId: "accepted-run" };
   await b.hooks.get("before_model_resolve")!({ prompt: "good" }, healthy);
@@ -168,7 +222,7 @@ test("pending asynchronous admission cannot borrow an older context during a hoo
   let finish!: () => void, lookups = 0;
   const pending = new Promise<void>(resolve => { finish = resolve; });
   const b = bridge({ admitNativeTurn: async () => pending, getTaskContext: async () => { lookups++; return { assertCurrent() {} }; } });
-  const context = { agentId: "main", sessionKey: "conversation-a", sessionId: "session-a", runId: "pending-run" };
+  const context = { agentId: "main", sessionKey: "agent:main:discord:conversation-a", sessionId: "session-a", runId: "pending-run" };
   const admission = b.hooks.get("before_model_resolve")!({ prompt: "new request" }, context);
   assert.equal((await b.policy.evaluate({ toolName: "household_lists_capture", params: {} }, context)).allow, false);
   assert.equal((await b.hooks.get("before_tool_call")!({ toolName: "household_lists_capture", params: {} }, context)).block, true);
@@ -176,7 +230,7 @@ test("pending asynchronous admission cannot borrow an older context during a hoo
   finish(); await admission;
 });
 
-test("ordinary prompt phase preserves conductor system context and tool narrowing", async () => {
+test("external prompt phase preserves conductor system context and tool narrowing", async () => {
   let assertions = 0;
   const b = bridge({ prompt: async () => ({ prependSystemContext: "Keep the original admitted goal and verify owned outcomes.",
     appendContext: "Current trusted task binding.", toolsAllow: ["household_task_context", "household_lists_capture"] }) });
@@ -185,7 +239,7 @@ test("ordinary prompt phase preserves conductor system context and tool narrowin
   // its authorized dispatch discards system context and toolsAllow altogether.
   assert.notEqual(registration.requiresToolAuthority, true);
   const prompt = await b.hooks.get("before_prompt_build")!({ prompt: "current request", messages: [] }, {
-    agentId: "main", sessionKey: "conversation", sessionId: "native-session", runId: "native-run",
+    agentId: "main", sessionKey: "agent:main:discord:conversation", sessionId: "native-session", runId: "native-run",
     hookInvocation: { assertActive() { assertions++; } },
   });
   assert.equal(prompt.prependSystemContext, "Keep the original admitted goal and verify owned outcomes.");
@@ -197,7 +251,7 @@ test("ordinary prompt phase preserves conductor system context and tool narrowin
 test("an expired ordinary prompt invocation cannot publish context or authorize later tools", async () => {
   let active = true;
   const b = bridge({ prompt: async () => { active = false; return { prependSystemContext: "stale context", toolsAllow: ["exec"] }; } });
-  const context = { agentId: "main", sessionKey: "conversation", sessionId: "native-session", runId: "expired-run",
+  const context = { agentId: "main", sessionKey: "agent:main:discord:conversation", sessionId: "native-session", runId: "expired-run",
     hookInvocation: { assertActive() { if (!active) throw Object.assign(Error("expired"), { code: "native_invocation_expired" }); } } };
   const prompt = await b.hooks.get("before_prompt_build")!({ prompt: "new request", messages: [] }, context);
   assert.equal(prompt.prependSystemContext, undefined);
@@ -210,7 +264,7 @@ test("a rejected run releases worker resources without settling an older source"
   let settlements = 0;
   const b = bridge({ admitNativeTurn: async () => { throw Object.assign(Error("source rejected"), { code: "native_source_rejected" }); },
     end: async () => { settlements++; }, release: async (event: unknown, context: unknown) => { released.push({ event, context }); } });
-  const context = { agentId: "main", sessionKey: "conversation", sessionId: "native-session", runId: "rejected-run" };
+  const context = { agentId: "main", sessionKey: "agent:main:discord:conversation", sessionId: "native-session", runId: "rejected-run" };
   const event = { success: false, runId: "rejected-run" };
   await b.hooks.get("before_model_resolve")!({ prompt: "fresh rejected source" }, context);
   await b.hooks.get("agent_end")!(event, context);
@@ -222,13 +276,13 @@ test("settlement errors still release worker resources in the same end callback"
   const order: string[] = [];
   const b = bridge({ end: async () => { order.push("settle"); throw Object.assign(Error("settlement failed"), { code: "native_settlement_failed" }); },
     release: async () => { order.push("release"); } });
-  await b.hooks.get("agent_end")!({ success: true }, { agentId: "main", sessionKey: "conversation", runId: "accepted-run" });
+  await b.hooks.get("agent_end")!({ success: true }, { agentId: "main", sessionKey: "agent:main:discord:conversation", runId: "accepted-run" });
   assert.deepEqual(order, ["settle", "release"]);
 });
 
-test("only an allowed trusted policy may bind exact cross-registry invocation proof", async () => {
+test("external routing binds only an allowed policy to exact cross-registry invocation proof", async () => {
   const descriptor = {name:"lists.capture",nativeName:"household_lists_capture",description:"Fixture",inputSchema:{type:"object"}};
-  const bound: unknown[] = [], context = {agentId:"main",sessionKey:"private-session",sessionId:"private-generation",runId:"private-run"};
+  const bound: unknown[] = [], context = {agentId:"main",sessionKey:"agent:main:discord:private-session",sessionId:"private-generation",runId:"private-run"};
   const event={toolName:descriptor.nativeName,toolCallId:"private-call",runId:context.runId,params:{text:"private-payload"}};
   const allowed=bridge({catalog:()=>[descriptor],guard:async()=>({allow:true}),bindInvocation:async(...args:unknown[])=>{bound.push(args);}});
   assert.equal((await allowed.policy.evaluate(event,context)).allow,true);assert.equal(bound.length,1);
@@ -250,7 +304,7 @@ test("native staged-media custody failure fences the matching run before model t
 test("native approval callback retains exact binding and never offers persistent trust",async()=>{
   const resolutions:unknown[]=[];
   const b=bridge({approvalRequest:async()=>({title:"Exact action",description:"Exact resource",allowedDecisions:["allow-always"]}),approvalResolved:async(...args:unknown[])=>{resolutions.push(args);}});
-  const context={agentId:"main",sessionKey:"conversation",sessionId:"session",runId:"run",toolCallId:"call"},event={toolName:"household_task_bind_reply",runId:"run",toolCallId:"call",params:{relation:"answer",decision:"approve"}};
+  const context={agentId:"main",sessionKey:"agent:main:discord:conversation",sessionId:"session",runId:"run",toolCallId:"call"},event={toolName:"household_task_bind_reply",runId:"run",toolCallId:"call",params:{relation:"answer",decision:"approve"}};
   const result=await b.hooks.get("before_tool_call")!(event,context);
   assert.deepEqual(result.requireApproval.allowedDecisions,["allow-once","deny"]);
   await result.requireApproval.onResolution("allow-once");
@@ -272,7 +326,7 @@ test("tool execution awaits the exact fire-and-forget native approval persistenc
   const descriptor={name:"task.bind_reply",nativeName:"household_task_bind_reply",description:"Bind exact human decision",inputSchema:{type:"object"}};
   let release!:()=>void;const wait=new Promise<void>(resolve=>{release=resolve;}),order:string[]=[];
   const b=bridge({catalog:()=>[descriptor],approvalRequest:async()=>({title:"Exact action",description:"Exact resource"}),approvalResolved:async()=>{order.push("callback-start");await wait;order.push("decision-committed");},execute:async()=>{order.push("tool-executed");return {};}});
-  const context={agentId:"main",sessionKey:"conversation",sessionId:"session",runId:"callback-run",toolCallId:"callback-call",assertInvocationCurrent(){}};
+  const context={agentId:"main",sessionKey:"agent:main:discord:conversation",sessionId:"session",runId:"callback-run",toolCallId:"callback-call",assertInvocationCurrent(){}};
   const event={toolName:descriptor.nativeName,runId:context.runId,toolCallId:context.toolCallId,params:{relation:"answer",decision:"approve"}};
   const decision=await b.hooks.get("before_tool_call")!(event,context);
   void decision.requireApproval.onResolution("allow-once");

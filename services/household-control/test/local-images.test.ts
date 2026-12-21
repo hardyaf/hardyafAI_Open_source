@@ -4,7 +4,7 @@ import {mkdtemp,rm} from "node:fs/promises";
 import path from "node:path";
 import {tmpdir} from "node:os";
 import {ArtifactStore} from "../src/platform/artifacts.ts";
-import {NativeChatImages,displayAssistantMedia} from "../src/native-chat-images.ts";
+import {NativeChatImages,displayAssistantMedia,displayAssistantReply} from "../src/native-chat-images.ts";
 import {ImageQueue} from "../src/image-shift/queue.mjs";
 import {registerLocalImages} from "../../../plugins/household-domains/native-local-images.mjs";
 import type {Conversation} from "../src/domain.ts";
@@ -131,4 +131,19 @@ test("render controls bind recipes, receipt lookup and the native image request 
     if(previous===undefined)delete process.env.HARDY_IMAGE_SHIFT_STATE; else process.env.HARDY_IMAGE_SHIFT_STATE=previous;
     await rm(dir,{recursive:true,force:true});
   }
+});
+
+test("assistant history distinguishes failed tool markup from quoted code and keeps human prose",()=>{
+  const call="<tool_call>\n<function=write>\n<parameter=content>\nprivate draft\n</parameter>\n</function>\n</tool_call>";
+  const failure="The tool request was returned as text and did not run.";
+  assert.equal(displayAssistantReply("Filing now:"+call+call),failure);
+  assert.equal(displayAssistantReply(call),failure);
+  assert.equal(displayAssistantReply("Update.\n"+call.slice(0,-21)),"Update.\n"+failure);
+  const example="~~~xml\n"+call+"\n~~~";
+  assert.equal(displayAssistantReply(example),example);
+  assert.equal(displayAssistantReply("> "+call),"> "+call);
+  assert.equal(displayAssistantReply("Use "+call+" here."),"Use "+call+" here.");
+  assert.equal(displayAssistantReply("## **Done**\n- **Mail** is \x60ready\x60.\n[View](https://example.test/log)"),"Done\n• Mail is ready.\n[View](https://example.test/log)");
+  const code="\x60a_b.execute()\x60\n\x60\x60\x60python\n## hello\nx ** 4\n\x60\x60\x60";
+  assert.equal(displayAssistantReply(code),code);
 });

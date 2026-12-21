@@ -253,6 +253,18 @@ export class PlaidService {
     return { raw, accounts };
   }
 
+  async rename(owner:string, input:unknown, current:Current) {
+    const body=object(input);
+    fields(body,["connectionId","label"]);
+    const first=this.ownedLink(owner,body.connectionId);
+    return this.exclusive(owner,first.environment,current,async()=>{
+      const link=this.ownedLink(owner,first.id);
+      if (link.status==="disconnected") throw new ConnectionsError("connection_not_available",409);
+      this.store.saveLink({...link,label:string(body.label,120)});
+      return {updated:true};
+    });
+  }
+
   async disconnect(owner: string, input: unknown, current: Current) {
     const body = object(input);
     fields(body, ["connectionId"]);

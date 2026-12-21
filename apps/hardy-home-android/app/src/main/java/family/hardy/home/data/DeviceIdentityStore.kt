@@ -15,9 +15,25 @@ class DeviceIdentityStore(context: Context) : HouseholdRequestSigner {
     private val preferences = context.getSharedPreferences("hardy_home_device", Context.MODE_PRIVATE)
     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    var serverUrl: String
-        get() = preferences.getString("server_url", null) ?: ""
-        set(value) { preferences.edit().putString("server_url", value.trimEnd('/')).apply() }
+    private val routes = HouseholdRoutes(
+        context.getString(family.hardy.home.R.string.household_public_origin),
+        context.getString(family.hardy.home.R.string.household_lan_origins),
+    )
+    val enrollmentServerUrl: String get() = preferences.getString("server_url", null).orEmpty()
+    private val monitor by lazy { routes.local?.let { HomeNetworkMonitor.get(context, it) } }
+    private val remoteOnly: Boolean get() = preferences.getBoolean("remote_only", false)
+    internal val homeReachable get() = if (deviceId != null && routes.supports(enrollmentServerUrl)) monitor?.reachable else null
+    val serverUrl: String get() = routes.address(enrollmentServerUrl, deviceId != null, remoteOnly, homeReachable?.value == true)
+    val routeAction: String? get() = if (homeReachable == null) null
+        else if (remoteOnly) "Use automatic connection" else "Use remote access only"
+    val routeLabel: String? get() = if (homeReachable == null) null
+        else if (serverUrl == routes.local) "Home Wi-Fi" else "Remote access"
+
+    fun enrollmentOrigin(saved: String): String = routes.enrollmentOrigin(saved)
+
+    fun switchRoute() {
+        if (routeAction != null) preferences.edit().putBoolean("remote_only", !remoteOnly).apply()
+    }
 
     val deviceId: String?
         get() = preferences.getString("device_id", null)
@@ -33,13 +49,14 @@ class DeviceIdentityStore(context: Context) : HouseholdRequestSigner {
 
     fun completeEnrollment(deviceId: String, serverUrl: String) {
         preferences.edit()
+            .remove("remote_only")
             .putString("device_id", deviceId)
             .putString("server_url", serverUrl.trimEnd('/'))
             .apply()
     }
 
     fun clearEnrollment() {
-        preferences.edit().remove("device_id").commit()
+        preferences.edit().remove("device_id").remove("remote_only").commit()
         if (keyStore.containsAlias(keyAlias)) keyStore.deleteEntry(keyAlias)
     }
 

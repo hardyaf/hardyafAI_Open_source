@@ -11,8 +11,8 @@
 </head>
 <body>
   <header class="masthead">
-    <div class="brand"><button id="sidebar-toggle" type="button" aria-controls="conversation-sidebar" aria-expanded="false" hidden>Chats</button><span class="mark" aria-hidden="true">H</span><span>Hardy Home</span></div>
-    <div class="account"><span id="profile"></span><button id="connections-open" type="button" class="quiet" hidden>Connections</button><button id="disconnect" type="button" class="quiet" hidden>Disconnect</button></div>
+    <div class="brand"><button id="sidebar-toggle" type="button" aria-controls="conversation-sidebar" aria-expanded="false" hidden>Info</button><span class="mark" aria-hidden="true">H</span><span>Jarvis <small id="plane-status" role="status"></small> <button id="stop-jarvis" type="button" hidden>Stop</button></span></div>
+    <div class="account"><button id="plane-alerts" type="button" hidden>Alerts</button><span id="profile"></span><button id="connections-open" type="button" class="quiet" hidden>Connections</button><button id="disconnect" type="button" class="quiet" hidden>Disconnect</button></div>
   </header>
 
   <main>
@@ -58,9 +58,9 @@
       <section id="chat-area" class="chat" aria-labelledby="chat-title">
         <div class="chat-header">
           <div><span class="eyebrow" id="audience">Hardy Home</span><h1 id="chat-title" tabindex="-1">Chat with Jarvis</h1><div id="tags" class="tags"></div></div>
-          <div class="chat-actions"><button id="edit" type="button" hidden>Edit name and tags</button><button id="refresh" type="button">Refresh</button></div>
+          <div class="chat-actions"><button id="plane-back" type="button" hidden>Back to Main</button><button id="project-private" type="button" hidden>Make private</button><button id="edit" type="button" hidden>Edit name and tags</button><button id="delete-project" type="button" hidden>Delete project chat</button><button id="refresh" type="button">Refresh</button></div>
         </div>
-        <div class="chat-tools">
+        <div class="plane-body"><div class="plane-thread"><div class="chat-tools">
           <div id="context-field" class="inline-actions" hidden><label for="context-mode">Reasoning</label><select id="context-mode"><option value="fast">Fast</option><option value="middle">Middle</option><option value="high">High</option></select><span class="hint">128K in Fast and Middle · 256K in High · applies to the next message</span></div>
           <div id="mode-field" hidden>
             <label for="mode">Conversation mode</label>
@@ -80,16 +80,19 @@
               <button id="camera" type="button" hidden>Take photo</button>
               <button id="dictate" type="button" hidden>Dictate</button>
             </div>
-            <input id="file-input" type="file" multiple accept="image/png,image/jpeg,image/webp,application/pdf" hidden>
+            <input id="file-input" type="file" multiple hidden>
             <div id="attachment-list" class="inline-actions"></div>
             <div class="inline-actions"><span id="voice-status" role="status"></span><button id="voice-transcribe" type="button" hidden>Transcribe</button><button id="voice-discard" type="button" hidden>Discard recording</button></div>
             <label for="draft">Message Jarvis</label>
             <div class="send-row">
               <textarea id="draft" rows="2" placeholder="Ask Jarvis…"></textarea>
+              <button type="button" id="send-after" hidden>Send after task</button>
               <button type="submit" id="send" class="primary" disabled>Send</button>
             </div>
           </form>
         </div>
+        </div><nav class="plane-rail" aria-label="Conversation views"><button id="plane-tasks" type="button">Tasks</button><button id="plane-private" type="button">Private</button><div id="plane-pins" aria-label="Pinned projects"></div></nav></div>
+        <section id="project-bar"><div class="project-bar-head"><h2>Projects</h2><button id="plane-edit" type="button">Edit pins</button><button id="plane-new" type="button">+ New</button></div><nav id="plane-projects" aria-label="Recent projects"></nav></section>
       </section>
       <section id="library" class="library" aria-labelledby="library-title" hidden>
         <div class="library-header">
@@ -119,6 +122,7 @@
     <div class="dialog-actions"><button id="preview-close" type="button">Close</button></div>
   </dialog>
 
+  <dialog id="plane-alert-dialog"><h2>Alerts</h2><div id="plane-alert-list"></div><button id="plane-alert-close" type="button">Close</button></dialog>
   <dialog id="conversation-dialog" aria-labelledby="dialog-title">
     <form id="conversation-form">
       <h2 id="dialog-title"></h2>

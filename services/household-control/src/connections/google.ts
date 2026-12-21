@@ -6,6 +6,7 @@ import { projectGoogleMessage,projectGoogleAttachment,googleMessageParts } from 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { ConnectionsError, fields, object, string } from "./contracts.ts";
 import type { GoogleAuthorization, GoogleProvider, GoogleReadOperation } from "./contracts.ts";
+import {googleRelayFetch} from "./gog-relay.ts";
 
 export async function createGoogleProvider(): Promise<GoogleProvider> {
   const { OAuth2Client } = await import("google-auth-library");
@@ -21,7 +22,7 @@ export async function createGoogleProvider(): Promise<GoogleProvider> {
   return {
     async authorizationUrl(input) {
       return client(input).generateAuthUrl({ access_type: "offline", prompt: "consent", scope: ["openid", "email", ...input.scopes], state: input.state,
-        nonce: input.nonce, login_hint: input.expectedEmail, include_granted_scopes: false, code_challenge_method: "S256" as never,
+        nonce: input.nonce, login_hint: input.expectedEmail, include_granted_scopes: true, code_challenge_method: "S256" as never,
         code_challenge: createHash("sha256").update(input.verifier).digest("base64url") });
     },
     async exchange(input, code) {
@@ -32,7 +33,7 @@ export async function createGoogleProvider(): Promise<GoogleProvider> {
       } catch (error) {
         throw oauthFailure(error, "code_exchange");
       }
-      if (typeof tokens?.id_token !== "string" || !tokens.id_token || typeof tokens.refresh_token !== "string" || !tokens.refresh_token || typeof tokens.scope !== "string" || !tokens.scope)
+      if (typeof tokens?.id_token !== "string" || !tokens.id_token || (!input.existingOfflineGrant && !tokens.refresh_token))
         throw new ConnectionsError("google_grant_incomplete", 409);
       let payload: {sub?: string; email?: string; email_verified?: boolean; nonce?: string} | undefined;
       try {
@@ -44,10 +45,9 @@ export async function createGoogleProvider(): Promise<GoogleProvider> {
       const expected = Buffer.from(input.nonce), actual = Buffer.from(payload?.nonce ?? "");
       if (!payload?.sub || !payload.email || payload.email_verified !== true || expected.length !== actual.length || !timingSafeEqual(expected, actual))
         throw new ConnectionsError("google_identity_not_verified", 403);
-      const scopes = tokens.scope.split(/\s+/).filter(Boolean);
-      const allowed = new Set(["openid", "email", "https://www.googleapis.com/auth/userinfo.email", ...input.scopes]);
-      if (scopes.some(scope => !allowed.has(scope))) throw new ConnectionsError("google_scope_exceeds_request", 403);
-      return { refreshToken: tokens.refresh_token, email: payload.email, accountId: payload.sub, scopes };
+      const scopes = (tokens.scope ?? "").split(/\s+/).filter(Boolean);
+      // Google can return previously granted scopes. The connector enables only the owner’s selected operations.
+      return { ...(tokens.refresh_token ? {refreshToken:tokens.refresh_token} : {}), email: payload.email, accountId: payload.sub, scopes };
     },
     async refresh(configuration, refreshToken) {
       try {
@@ -73,12 +73,18 @@ export async function createGoogleProvider(): Promise<GoogleProvider> {
       }
     },
     write:writeGoogle,
+    gog:googleRelayFetch,
     async read(accessToken, operation, input, context) {
       const messageInput = operation === "gmail.get" ? googleMessageReadInput(input) : undefined;
       if (messageInput && (!context || !/^[a-f0-9]{64}$/.test(context.messageScope))) throw new ConnectionsError("google_message_scope_required", 403);
       const url = readUrl(operation, messageInput ?? input, context?.operationKey);
       const fetchJson=(target:URL)=>googleHttp(accessToken,target,'GET',undefined,context?.signal);
       const value=await fetchJson(url);
+      if (operation==="gmail.search") {
+        const page=object(value);
+        if (page.messages!==undefined && !Array.isArray(page.messages)) throw new ConnectionsError("google_read_invalid");
+        return {...page,messages:page.messages??[]};
+      }
       if(messageInput?.format==='attachment'){
         if(messageInput.attachmentId)return projectGoogleAttachment(value,messageInput);
         const message=object(value);if(message.id!==messageInput.messageId)throw new ConnectionsError('google_message_identity_mismatch');
@@ -147,8 +153,20 @@ function readUrl(operation: GoogleReadOperation, input: unknown, operationKey?:s
     fields(body,['query','limit','pageToken']);url=new URL('https://gmail.googleapis.com/gmail/v1/users/me/drafts');if(body.query!==undefined)url.searchParams.set('q',string(body.query,2000));
   } else if(operation==='gmail.drafts.get'){
     fields(body,['draftId']);url=new URL('https://gmail.googleapis.com/gmail/v1/users/me/drafts/'+providerId(body.draftId));url.searchParams.set('format','full');
+  } else if(operation==='gmail.profile'){
+    fields(body,[]);return new URL('https://gmail.googleapis.com/gmail/v1/users/me/profile');
+  } else if(operation==='gmail.thread'){
+    fields(body,['threadId']);return new URL('https://gmail.googleapis.com/gmail/v1/users/me/threads/'+providerId(body.threadId)+'?format=minimal');
+  } else if(operation==='gmail.history'){
+    fields(body,['startHistoryId','labelId','limit','pageToken']);
+    url=new URL('https://gmail.googleapis.com/gmail/v1/users/me/history');
+    if(typeof body.startHistoryId!=='string'||!/^\d+$/.test(body.startHistoryId))throw new ConnectionsError('invalid_google_read',400);
+    url.searchParams.set('startHistoryId',body.startHistoryId);
+    if(body.labelId!==undefined)url.searchParams.set('labelId',providerId(body.labelId));
+  } else if(operation==='gmail.filters.list'){
+    fields(body,[]);return new URL('https://gmail.googleapis.com/gmail/v1/users/me/settings/filters');
   } else if(operation==='gmail.labels.list'){
-    fields(body,[]);url=new URL('https://gmail.googleapis.com/gmail/v1/users/me/labels');
+    fields(body,[]);return new URL('https://gmail.googleapis.com/gmail/v1/users/me/labels');
   } else if(operation==='calendar.calendars'){
     fields(body,['limit','pageToken']);url=new URL('https://www.googleapis.com/calendar/v3/users/me/calendarList');
   } else if(operation==='calendar.find_operation'){
@@ -166,7 +184,7 @@ function readUrl(operation: GoogleReadOperation, input: unknown, operationKey?:s
     if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new ConnectionsError("invalid_google_read", 400);
     url = new URL("https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(calendarId(body.calendarId))+"/events/" + encodeURIComponent(id));
   } else throw new ConnectionsError("connection_operation_not_allowed", 403);
-  if (operation.endsWith(".search") || operation.endsWith(".list") || operation === "calendar.calendars") {
+  if (operation === "gmail.history" || operation.endsWith(".search") || operation.endsWith(".list") || operation === "calendar.calendars") {
     const limit = body.limit ?? 20;
     if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > (operation.startsWith("gmail.") ? 500 : operation === "calendar.calendars" ? 250 : 2500)) throw new ConnectionsError("invalid_google_read", 400);
     url.searchParams.set("maxResults", String(limit));

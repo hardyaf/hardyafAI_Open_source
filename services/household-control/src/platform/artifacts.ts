@@ -33,10 +33,23 @@ export type ArtifactInput = {
 };
 
 const mimeTypes = new Set([
+  "application/octet-stream",
   "image/png", "image/jpeg", "image/webp", "application/pdf", "audio/webm", "audio/mp4",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "text/plain", "text/csv", "text/x-python", "application/json", "text/html", "image/svg+xml",
 ]);
+/** Unknown provider types remain downloadable as binary files. */
+export function outputMediaType(value: unknown): string {
+  return typeof value === "string" && mimeTypes.has(value) ? value : "application/octet-stream";
+}
+/** Keep validated previews and descriptive model types. Other files travel as opaque downloads. */
+export function chatFileType(value: unknown): string {
+  const type = typeof value === "string" ? value.split(";",1)[0].trim().toLowerCase() : "";
+  return isModelType(type) ? type : outputMediaType(type);
+}
+function isModelType(value: string): boolean {
+  return typeof value === "string" && /^model\/[a-z0-9][a-z0-9.+_-]{0,126}$/.test(value);
+}
 const idPattern = /^artifact-[0-9a-f]{64}$/;
 const scopePattern = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const noFollow = constants.O_NOFOLLOW ?? 0;
@@ -61,7 +74,7 @@ function authorize(metadata: ArtifactScope & Partial<Pick<ArtifactMetadata,"kind
   throw new PlatformError("artifact_not_found", 404);
 }
 function assertMedia(bytes: Buffer, mimeType: string): void {
-  if (!mimeTypes.has(mimeType)) throw new PlatformError("artifact_media_unsupported", 415);
+  if (!mimeTypes.has(mimeType) && !isModelType(mimeType)) throw new PlatformError("artifact_media_unsupported", 415);
   const signatures: Record<string, boolean> = {
     "audio/mp4": bytes.length >= 12 && bytes.toString("ascii", 4, 8) === "ftyp",
     "audio/webm": bytes.length >= 12 && bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])),
@@ -119,6 +132,17 @@ export class ArtifactStore {
     return { status: this.root ? "ready" : "not_initialized", maxBytes: this.maxBytes } as const;
   }
 
+  /** Compare Docker mount sources with the store without exposing its path to callers. */
+  async overlapsStorage(source: string): Promise<boolean> {
+    if (!this.root) throw new PlatformError("artifact_storage_unavailable", 503);
+    const mounted = await realpath(source).catch(() => path.resolve(source));
+    const contains = (base: string, item: string) => {
+      const relative = path.relative(base, item);
+      return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+    };
+    return contains(mounted, this.root) || contains(this.root, mounted);
+  }
+
   private objectPath(id: string): string {
     if (!this.root) throw new PlatformError("artifact_storage_unavailable", 503);
     if (!idPattern.test(id)) throw new PlatformError("artifact_not_found", 404);
@@ -132,7 +156,7 @@ export class ArtifactStore {
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new PlatformError("artifact_storage_invalid", 503);
       const metadata = JSON.parse((await readRegular(path.join(directory, "manifest.json"), 16_384)).toString("utf8")) as ArtifactMetadata;
       validateScope(metadata);
-      if (metadata.id !== id || metadata.schemaVersion !== 1 || !(mimeTypes.has(metadata.mimeType) || metadata.kind === "output" && metadata.mimeType === "application/octet-stream") ||
+      if (metadata.id !== id || metadata.schemaVersion !== 1 || !(mimeTypes.has(metadata.mimeType) || isModelType(metadata.mimeType)) ||
         !/^[0-9a-f]{64}$/.test(metadata.sha256) || !Number.isSafeInteger(metadata.byteLength) ||
         metadata.parentArtifactId !== undefined && !idPattern.test(metadata.parentArtifactId) ||
         metadata.byteLength < 0 || metadata.kind !== "output" && metadata.byteLength > this.maxBytes ||
@@ -207,7 +231,7 @@ export class ArtifactStore {
     validateScope(scope); authorize(scope, principal, true); assertCurrent();
     if (!this.root) throw new PlatformError("artifact_storage_unavailable", 503);
     if (!safeFilename(input.filename) || !input.idempotencyKey || input.idempotencyKey.length > 200 ||
-      !(mimeTypes.has(input.mimeType) || input.mimeType === "application/octet-stream")) throw new PlatformError("artifact_operation_invalid", 400);
+      !(mimeTypes.has(input.mimeType) || isModelType(input.mimeType))) throw new PlatformError("artifact_operation_invalid", 400);
     const stage = path.join(this.root, "staging", randomUUID()); await privateDirectory(stage);
     const content = path.join(stage, "content");
     try {

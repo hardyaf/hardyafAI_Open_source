@@ -12,7 +12,7 @@ import { conversations, profiles, presets } from "../src/mock-data.ts";
 import { createPlatformRoutes } from "../src/platform-http.ts";
 import { ArtifactStore, NativeExecutionPolicies } from "../src/platform/index.ts";
 
-test("actual artifact HTTP downloads preserve exact UTF-8, binary and empty bytes", async (context) => {
+test("artifact HTTP uploads and downloads preserve exact bytes", async (context) => {
   const temporaryRoot = path.resolve(os.tmpdir());
   const directory = await mkdtemp(path.join(temporaryRoot, "hardy-artifact-http-"));
   const artifacts = new ArtifactStore({ root: path.join(directory, "artifacts") });
@@ -53,4 +53,30 @@ test("actual artifact HTTP downloads preserve exact UTF-8, binary and empty byte
     const denied = await fetch(baseUrl + routePath, { headers: { "x-device-id": "natasha-phone" } });
     assert.equal(denied.status, 404);
   }
+
+  const uploadUrl = baseUrl + "/v1/conversations/conv-alex-week/artifacts";
+  const headers = { "x-device-id": "alex-phone", "content-type": "application/json" };
+  function upload(contentBase64: string) {
+    return fetch(uploadUrl, { method: "POST", headers, body: JSON.stringify({
+      filename: "notes.txt", mimeType: "text/plain", audience: "private",
+      idempotencyKey: "upload-notes-fixture", contentBase64,
+    }) });
+  }
+  await context.test("an upload at the advertised size limit can be retrieved unchanged", async () => {
+    const bytes = Buffer.alloc(artifacts.maxBytes, "A");
+    const response = await upload(bytes.toString("base64"));
+    assert.equal(response.status, 201);
+    const { artifact } = await response.json();
+    assert.equal(artifact.byteLength, bytes.length);
+    const download = await fetch(uploadUrl + "/" + artifact.id + "/content", { headers });
+    assert.equal(download.status, 200);
+    assert.ok(Buffer.from(await download.arrayBuffer()).equals(bytes));
+  });
+  await context.test("uploads still require complete Base64 quartets and trailing padding", async () => {
+    for (const content of ["YQ=", "Y=Q=", "YQ==YQ==", "YQ==\n", "====", "Y!=="]) {
+      const response = await upload(content);
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: "invalid_artifact_request" });
+    }
+  });
 });

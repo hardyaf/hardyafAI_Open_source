@@ -1,7 +1,7 @@
 import {registerNativeAppChannel} from './native-app-channel.mjs';
 import {registerNativeDiagnosticHooks} from "./native-diagnostic-hooks.mjs";
 import { HOUSEHOLD_VERSION } from "../../services/household-control/src/version.ts";
-import {registerNativeTaskBridge} from './native-task-hooks.mjs';
+import {jarvisTurn,registerNativeTaskBridge} from './native-task-hooks.mjs';
 
 const managedAgents=new Set(['main','natasha','theo','belle','household-analysis','household-diagnostics']);
 const contextCodes=new Set(['household_runtime_unavailable','domain_runtime_stopping','trusted_native_context_required','native_conversation_not_authorized',
@@ -80,6 +80,7 @@ export function registerHouseholdRuntime(api,{descriptors,createOwned,spawnNativ
       try{return await (await ensureOwned()).runtime.executeNativeInvocation(name,args,context,signal);}
       finally{activeCalls--;if(!serviceOwned&&activeRuns.size===0&&activeCalls===0)await dispose();}
     },
+    pendingSteering:async(context)=>(await ensureOwned(context)).runtime.pendingSteering?.(context),
     modelPersona:async(context)=>(await ensureOwned(context)).runtime.modelPersona(context),
     bindInvocation:async(binding,event,context)=>(await ensureOwned(context)).runtime.bindNativeInvocation(binding,event,context),
     admitNativeTurn:async(event,context,observation)=>{const current=await ensureOwned(context);return current.runtime.admitNativeTurn(event,context,observation);},
@@ -98,7 +99,7 @@ export function registerHouseholdRuntime(api,{descriptors,createOwned,spawnNativ
       const bound={...context,runId:context.runId??event.runId,
         completionRecovery:hook==="before_agent_finalize"||hook==="before_tool_call"&&completionCall};
       try{return await (await ensureOwned(bound)).runtime.getTaskContext(bound);}
-      catch(error){logContext(hook,error);return null;}
+      catch(error){logContext(hook,error);if(jarvisTurn(event,context))throw error;return null;}
     },
     prompt:async(binding,event,context)=>(await ensureOwned(context)).runtime.taskPrompt(binding,event,context),
     finalize:async(binding,event,context)=>(await ensureOwned(context)).runtime.taskFinalize(binding,event,context),

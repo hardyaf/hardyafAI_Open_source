@@ -121,7 +121,7 @@ test("Hardy appends only its file-backed instructions and preserves the native p
     {role:"tool",content:"actual reply",tool_call_id:"id"}];
   const payload={model:"fixture",tools:["preserved"],messages:[{role:"system",content:"native instructions"},...turns]};
   const hook=hooks.get("before_model_request")!;
-  const request={runtime:"embedded",requestKind:"turn",provider:"ollama",model:"fixture",payload};
+  const request={runtime:"embedded",requestKind:"turn",provider:"strata",model:"fixture",payload};
   const result=await hook(request,{agentId:"main",sessionKey:"agent:main:hardy-home:family:fixture"});
   const system="native instructions\n\neditable Markdown";
   assert.deepEqual(result.payload,{...payload,messages:[{role:"system",content:system},...turns]});

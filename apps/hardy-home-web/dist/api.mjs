@@ -1,10 +1,10 @@
 import { base64, createDeviceSigner } from './signing.mjs';
 
 const routes = new Set([
-  '/v1/me', '/v1/conversations', '/v1/events', '/v1/presets', '/v1/household/status', '/v1/admin/diagnostics',
+  '/v1/planes', '/v1/planes/projects', '/v1/notifications', '/v1/me', '/v1/conversations', '/v1/events', '/v1/presets', '/v1/household/status', '/v1/household/stop', '/v1/admin/diagnostics',
   '/v1/conversation-folders', '/v1/contacts', '/v1/lists', '/v1/wiki', '/v1/receipts/review', '/v1/fitbit', '/v1/fitbit/sync', '/v1/dictation', '/v1/receipt-captures',
 ]);
-const conversationRoute = /^\/v1\/conversations\/[A-Za-z0-9._%-]+(?:\/(?:messages|metadata|folder|workspace|goal|cancel|image-requests\/[a-f0-9]{64}\/(?:start|stop)|artifacts(?:\/artifact-[a-f0-9]{64}\/content)?))?$/;
+const conversationRoute = /^\/v1\/conversations\/[A-Za-z0-9._%-]+(?:\/(?:messages(?:\/[A-Za-z0-9._-]+)?|metadata|folder|workspace|goal|cancel|steer|image-requests\/[a-f0-9]{64}\/(?:start|stop)|artifacts(?:\/artifact-[a-f0-9]{64}\/content)?))?$/;
 const folderRoute = /^\/v1\/conversation-folders\/[A-Za-z0-9._%-]+$/;
 const libraryRoute = /^\/v1\/(?:wiki\/[A-Za-z0-9._%-]+|contacts\/[A-Za-z0-9._%-]+(?:\/sources\/artifact-[a-f0-9]{64}\/content)?)$/;
 const receiptRoute = /^\/v1\/receipt-captures\/[a-f0-9-]{36}(?:\/(?:summary|photo))?$/;

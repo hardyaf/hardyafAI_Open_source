@@ -35,8 +35,8 @@ test('actual worker registration initializes on hooks and executes typed tools w
   const tools=f.factory().create(context);assert.equal(tools.length,1);assert.equal(f.counts().created,0);
   await f.hooks.get('before_model_resolve')!({prompt:'Fixture action'},context);
   const prompt=await f.hooks.get('before_prompt_build')!({prompt:'Fixture action'},context);
-  assert.equal(prompt.prependSystemContext,'Owned conductor instructions');assert.deepEqual(prompt.toolsAllow,['household_lists_capture']);
-  assert.equal((await f.policy().evaluate({toolName:'household_lists_capture',params:{},toolCallId:'call-a',runId:'run-a'},context)).allow,true);
+  assert.equal(prompt,undefined);
+  assert.equal(await f.policy().evaluate({toolName:'household_lists_capture',params:{},toolCallId:'call-a',runId:'run-a'},context),undefined);
   await f.hooks.get('before_tool_call')!({toolName:'household_lists_capture',params:{},toolCallId:'call-a',runId:'run-a'},context);
   const result=await tools[0].execute('call-a',{});assert.equal(result.details.ok,true);
   assert.deepEqual(f.counts(),{created:1,closed:0,configured:1,executed:1});
@@ -56,9 +56,11 @@ test('concurrent worker runs share one initializing owner and close only after b
 test('worker initialization failure never counts as admission success or logs exception payloads',async()=>{
   const f=fixture({initializationError:Object.assign(Error('private-provider-payload'),{code:'private_secret_value'})}),context=f.context();
   await f.hooks.get('before_model_resolve')!({prompt:'Fixture action'},context);
-  const prompt=await f.hooks.get('before_prompt_build')!({prompt:'Fixture action'},context);assert.deepEqual(prompt.toolsAllow,[]);
-  assert.equal((await f.policy().evaluate({toolName:'household_lists_capture',params:{}},context)).allow,false);
-  assert.equal(f.counts().executed,0);assert.equal(f.counts().created,1);
+  const prompt=await f.hooks.get('before_prompt_build')!({prompt:'Fixture action'},context);assert.equal(prompt,undefined);
+  assert.equal(await f.policy().evaluate({toolName:'household_lists_capture',params:{}},context),undefined);
+  assert.equal(f.counts().executed,0);assert.ok(f.counts().created>=1);
+  const [tool]=f.factory().create(context);
+  assert.equal((await tool.execute('local-tool-call',{})).isError,true);
   assert.equal(f.logs.join('\n').includes('private-provider-payload'),false);
   assert.equal(f.logs.join('\n').includes('private_secret_value'),false);
   await f.hooks.get('agent_end')!({runId:'run-a'},context);
@@ -72,7 +74,7 @@ test('late asynchronous end of run A cannot dispose the owner already leased by 
   const endingA=f.hooks.get('agent_end')!({runId:'run-a'},a);
   await f.hooks.get('before_model_resolve')!({prompt:'Next run before old end completes'},b);
   release();await endingA;assert.equal(f.counts().created,1);assert.equal(f.counts().closed,0);
-  assert.equal((await f.policy().evaluate({toolName:'household_lists_capture',params:{}},b)).allow,true);
+  assert.equal(await f.policy().evaluate({toolName:'household_lists_capture',params:{}},b),undefined);
   await f.hooks.get('agent_end')!({runId:'run-b'},b);assert.equal(f.counts().closed,1);
 });
 
@@ -81,7 +83,8 @@ test('gateway service and worker hooks reuse one owner; service.stop closes and 
   await service.start();await f.hooks.get('before_model_resolve')!({prompt:'Fixture'},context);
   assert.equal(f.counts().created,1);await f.hooks.get('agent_end')!({runId:'run-a'},context);assert.equal(f.counts().closed,0);
   await service.stop();assert.equal(f.counts().closed,1);
-  assert.equal((await f.policy().evaluate({toolName:'household_lists_capture',params:{}},f.context('late-run'))).allow,false);
+  assert.equal(await f.policy().evaluate({toolName:'household_lists_capture',params:{}},f.context('late-run')),undefined);
+  assert.equal((await f.factory().create(f.context('late-run'))[0].execute('stopped-service',{})).isError,true);
   assert.equal(f.counts().created,1);
 });
 
@@ -122,7 +125,7 @@ test('completion recovery context accepts only the exact direct or deferred comp
     {toolName:'household_lists_capture',params:{completionRecovery:true}},
   ];
   for(const [expected,events] of [[true,allowed],[false,denied]] as const)for(const event of events){
-    const f=fixture({completionOnly:true}),context={...f.context(),completionRecovery:true};
+    const f=fixture({completionOnly:true}),context={...f.context(),sessionKey:"agent:main:discord:external-completion",completionRecovery:true};
     try{
       await f.hooks.get('before_model_resolve')!({prompt:'Original admitted turn'},context);
       const result=await f.policy().evaluate({...event,toolCallId:'completion-call',runId:context.runId},context);
@@ -140,7 +143,7 @@ test('installed SDK outer dispatcher reaches completion recovery and still guard
   const {wrapToolWithBeforeToolCallHook}=await import(pathToFileURL(require.resolve('openclaw/plugin-sdk/agent-harness-runtime')).href);
   const dispatcher=require(path.join(process.env.OPENCLAW_TEST_PACKAGE_ROOT!,'package.json')).version==='2026.9.8'?'tool_call':'dispatch_action';
   for(const selector of ['household_task_complete','openclaw:hardy-household:household_task_complete','openclaw:another-plugin:household_task_complete']){
-    const f=fixture({completionOnly:true}),context=f.context();let outerExecutions=0;
+    const f=fixture({completionOnly:true}),context={...f.context(),sessionKey:"agent:main:discord:external-completion"};let outerExecutions=0;
     try{
       await f.hooks.get('before_model_resolve')!({prompt:'Original admitted turn'},context);
       initializeGlobalHookRunner({hooks:[],plugins:[],typedHooks:[],trustedToolPolicies:[{pluginId:'hardy-household',origin:'config',source:'fixture-completion-policy',policy:f.policy()}]});

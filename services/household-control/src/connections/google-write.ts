@@ -19,15 +19,21 @@ export async function writeGoogle(accessToken:string,operation:GoogleWriteOperat
  if(!context||!context.from||!/^[a-f0-9]{64}$/.test(context.operationKey))throw new ConnectionsError('connection_identity_mismatch',403);
  const call=(url:string|URL,method='GET',body?:unknown)=>googleHttp(accessToken,new URL(url),method,body,context.signal);
  const receipt=(result:unknown)=>({state:'committed',operationId:input.operationId,result});
- if(operation==='gmail.send'||operation==='gmail.draft.save'){
-  const built=await compose(input,context),draft=operation==='gmail.draft.save';
-  const url=draft?gmail+'drafts'+(input.draftId?'/'+providerId(input.draftId):''):gmail+'messages/send';
-  const result=await call(url,draft&&input.draftId?'PUT':'POST',draft?{message:built.body}:built.body);
-  const actual=draft?result?.message:result;if(!actual?.id||draft&&!result.id)throw new ConnectionsError('google_write_outcome_unknown',503,'unknown');
-  return receipt({...message(actual),...(draft?{draftId:result.id}:{}),messageIdHeader:built.messageId,reconciliationQuery:'in:anywhere rfc822msgid:'+built.messageId});
+ if(operation==='gmail.draft.save'){
+  const built=await compose(input,context);
+  const url=gmail+'drafts'+(input.draftId?'/'+providerId(input.draftId):'');
+  const result=await call(url,input.draftId?'PUT':'POST',{message:built.body});
+  if(!result?.id||!result.message?.id)throw new ConnectionsError('google_write_outcome_unknown',503,'unknown');
+  return receipt({...message(result.message),draftId:result.id,messageIdHeader:built.messageId,reconciliationQuery:'in:anywhere rfc822msgid:'+built.messageId});
  }
- if(operation==='gmail.draft.send'){
-  const result=await call(gmail+'drafts/send','POST',{id:input.draftId});if(!result?.id)throw new ConnectionsError('google_write_outcome_unknown',503,'unknown');return receipt(message(result));
+ if(operation==='gmail.filter.create'){
+  const result=await call(gmail+'settings/filters','POST',{criteria:input.criteria,action:input.action});
+  if(!result?.id)throw new ConnectionsError('google_write_outcome_unknown',503,'unknown');
+  return receipt(result);
+ }
+ if(operation==='gmail.filter.delete'){
+  await call(gmail+'settings/filters/'+input.filterId,'DELETE');
+  return receipt({filterId:input.filterId,deleted:true});
  }
  if(operation==='gmail.draft.delete'){await call(gmail+'drafts/'+input.draftId,'DELETE');return receipt({draftId:input.draftId,deleted:true});}
  if(operation==='gmail.label.save'){
@@ -56,7 +62,9 @@ async function writeCalendar(accessToken:string,operation:GoogleWriteOperation,i
  const event:Record<string,any>={};
  for(const k of ['summary','description','location','recurrence','visibility','transparency'])if(input[k]!==undefined)event[k]=input[k];
  if(input.attendees!==undefined)event.attendees=input.attendees.map((email:string)=>({email}));
- if(input.start!==undefined){event.start=input.allDay?{date:input.start}:{dateTime:input.start,...(input.timeZone?{timeZone:input.timeZone}:{})};event.end=input.allDay?{date:input.end}:{dateTime:input.end,...(input.timeZone?{timeZone:input.timeZone}:{})};}
+ for(const endpoint of ['start','end']){
+  if(input[endpoint]!==undefined)event[endpoint]=input.allDay?{date:input[endpoint]}:{dateTime:input[endpoint],...(input.timeZone?{timeZone:input.timeZone}:{})};
+ }
  if(input.reminders!==undefined)event.reminders={useDefault:false,overrides:input.reminders.map((value:string)=>{const [,method,count,unit]=value.match(/^(popup|email):(\d+)(m|h|d|w)$/)!;return {method,minutes:Number(count)*({m:1,h:60,d:1440,w:10080}[unit]??1)};})};
  const updates=input.notifyAttendees??(operation==='calendar.create'&&!!input.attendees?.length)?'all':'none';
  let id=input.eventId,before:any;
@@ -79,7 +87,23 @@ async function writeCalendar(accessToken:string,operation:GoogleWriteOperation,i
    return typeof email!=='string'||!context.calendarAttendeeAllowlist!.includes(email.toLowerCase());
   }))throw new ConnectionsError('attendee_not_authorized',403);
  }
- if(input.timeZone&&input.start===undefined&&operation==='calendar.update'){
+ if(operation==='calendar.update' && (input.start!==undefined)!==(input.end!==undefined)){
+  const field=input.allDay?'date':'dateTime';
+  const changed=input.start!==undefined?'start':'end';
+  const other=changed==='start'?'end':'start';
+  const saved=before?.[other]?.[field];
+  if(typeof saved!=='string')throw new ConnectionsError('calendar_time_type_change_requires_both_endpoints',400);
+  if(!input.allDay && !/(?:Z|[+-]\d{2}:\d{2})$/i.test(saved))
+   throw new ConnectionsError('calendar_saved_interval_unverifiable',409);
+  const start=Date.parse(changed==='start'?input.start:saved);
+  const end=Date.parse(changed==='end'?input.end:saved);
+  if(!Number.isFinite(start)||!Number.isFinite(end))throw new ConnectionsError('calendar_saved_interval_unverifiable',409);
+  if(end<=start)throw new ConnectionsError('calendar_end_must_follow_start',400);
+  if(!before.etag)throw new ConnectionsError('calendar_event_revision_required',409);
+  if(input.expectedEtag && input.expectedEtag!==before.etag)throw new ConnectionsError('google_revision_conflict',409);
+  if(!input.allDay && !input.timeZone && before[changed]?.timeZone)event[changed].timeZone=before[changed].timeZone;
+ }
+ if(input.timeZone&&input.start===undefined&&input.end===undefined&&operation==='calendar.update'){
   if(!before?.start?.dateTime||!before?.end?.dateTime)throw new ConnectionsError('calendar_interval_required',400);
   event.start={dateTime:before.start.dateTime,timeZone:input.timeZone};event.end={dateTime:before.end.dateTime,timeZone:input.timeZone};
  }

@@ -7,12 +7,34 @@ import {ConversationOrganizationError,folderIdentity,folderName} from "./convers
 /** Authenticated transport for private sidebar organization; no native content effects. */
 export function createConversationOrganizationRoutes(store:HouseholdStoreApi){
  return async(request:IncomingMessage,response:ServerResponse,url:URL,body:Buffer,context:RequestContext):Promise<boolean>=>{
+  if(url.pathname==="/v1/planes"||url.pathname==="/v1/planes/projects"){
+    if(!requireCapability(response,context,"chat"))return true;
+    try {
+      if(url.pathname==="/v1/planes"&&request.method==="POST"&&store.openPlanes){
+        sendJson(response,200,await store.openPlanes(context.profile));return true;
+      }
+      if(url.pathname==="/v1/planes/projects"&&request.method==="PUT"&&store.changeProject){
+        const input=parseJson(body);
+        if(typeof input.id!=="string"||!["use","pin","unpin","private"].includes(String(input.action))||
+          input.index!==undefined&&(!Number.isInteger(input.index)||Number(input.index)<0||Number(input.index)>2))
+          throw new ConversationOrganizationError("invalid_project_action");
+        sendJson(response,200,store.changeProject(context.profile,input.id,String(input.action),input.index as number|undefined));return true;
+      }
+      sendJson(response,405,{error:"method_not_allowed"});return true;
+    }catch(e){if(!(e instanceof ConversationOrganizationError))throw e;sendJson(response,e.statusCode,{error:e.code});return true;}
+  }
+  const exchange=url.pathname.match(/^\/v1\/conversations\/([^/]+)\/messages\/([a-zA-Z0-9._-]{1,160})$/);
   const folders=url.pathname==="/v1/conversation-folders",folderMatch=url.pathname.match(/^\/v1\/conversation-folders\/([^/]+)$/),
    placementMatch=url.pathname.match(/^\/v1\/conversations\/([^/]+)\/folder$/),deleteMatch=url.pathname.match(/^\/v1\/conversations\/([^/]+)$/);
-  if(!folders&&!folderMatch&&!placementMatch&&!(deleteMatch&&request.method==="DELETE"))return false;
+  if(!folders&&!folderMatch&&!placementMatch&&!((exchange||deleteMatch)&&request.method==="DELETE"))return false;
   if(!requireCapability(response,context,"chat"))return true;
   try{
    const profile=context.profile;
+   if(exchange && request.method==="DELETE"){
+    if(!store.deleteExchange)throw new ConversationOrganizationError("conversation_organization_unavailable",503);
+    const found=await store.deleteExchange(profile,decodeURIComponent(exchange[1]),exchange[2],context.device.kind==="signed"?context.device.deviceId:undefined);
+    sendJson(response,found?200:404,found?{deleted:true,retained:true}:{error:"exchange_not_found"});return true;
+   }
    if(folders&&request.method==="GET"){
     if(!store.listConversationFolders)throw new ConversationOrganizationError("conversation_organization_unavailable",503);
     sendJson(response,200,{folders:store.listConversationFolders(profile)});return true;

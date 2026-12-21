@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ticket review · Hardy Home</title><link rel="stylesheet" href="/tickets/board.css"><script type="module" src="/tickets/board.mjs"></script></head>
+<body><header><a href="/home/">Hardy Home</a><h1>Ticket review</h1><label>Project <select id="project"><option>All projects</option></select></label><button id="new">New ticket</button></header>
+<p id="status" role="status"></p><main id="board" aria-label="Ticket board"></main>
+<dialog id="detail"><form method="dialog"><button aria-label="Close">Close</button></form><article></article></dialog>
+<dialog id="create"><form id="newcard"><h2>New ticket</h2><label>Ticket ID<input name="id" required maxlength="96"></label><label>Project<input name="project" required></label><label>Title<input name="title" required></label><label>Acceptance criteria<textarea name="detail" required></textarea></label><button>Create ticket</button><button type="button" id="cancel">Cancel</button></form></dialog>
+</body></html>

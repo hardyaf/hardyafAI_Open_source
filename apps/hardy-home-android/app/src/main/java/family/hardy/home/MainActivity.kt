@@ -16,6 +16,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import family.hardy.home.model.ConnectionMode
+import family.hardy.home.model.HouseholdCapability
+import family.hardy.home.model.JarvisActivity
+import family.hardy.home.model.WorkspaceTab
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import family.hardy.home.model.DictationPhase
 import family.hardy.home.ui.HouseholdExperience
 import family.hardy.home.ui.ConnectionsDialog
@@ -90,8 +100,12 @@ private fun HardyHomeRoot(viewModel: HardyHomeViewModel) {
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) viewModel.toggleDictation() else viewModel.setStatusNotice("Allow microphone access to record a draft.")
     }
-    HouseholdExperience(state, viewModel,
-        onPick = { runCatching { picker.launch(arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf")) }.onFailure { viewModel.setStatusNotice("The file picker is unavailable on this phone") } },
+    val activity = if (state.connectionMode == ConnectionMode.Connected && state.workspaceTab == WorkspaceTab.Chat &&
+        HouseholdCapability.ViewHouseholdStatus in state.capabilities) {
+        key(state.serverUrl, state.currentProfile.id) { rememberJarvisActivity(viewModel) }
+    } else JarvisActivity.Unavailable
+    HouseholdExperience(state.copy(jarvisActivity = activity), viewModel,
+        onPick = { runCatching { picker.launch(arrayOf("*/*")) }.onFailure { viewModel.setStatusNotice("The file picker is unavailable on this phone") } },
         onCamera = {
             runCatching {
                 val directory = File(context.cacheDir, "capture").apply { mkdirs() }
@@ -118,4 +132,29 @@ private fun HardyHomeRoot(viewModel: HardyHomeViewModel) {
     if (connectionState.open && state.currentProfile.role == "admin" && family.hardy.home.model.HouseholdCapability.ManageAccess in state.capabilities) {
         ConnectionsDialog(connectionState, viewModel.connections)
     }
+}
+
+@Composable
+private fun rememberJarvisActivity(viewModel: HardyHomeViewModel): JarvisActivity {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var activity by remember { mutableStateOf(JarvisActivity.Checking) }
+    LaunchedEffect(lifecycle, viewModel) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                while (isActive) {
+                    activity = try {
+                        viewModel.readJarvisActivity()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        JarvisActivity.Unavailable
+                    }
+                    delay(5_000L)
+                }
+            } finally {
+                activity = JarvisActivity.Checking
+            }
+        }
+    }
+    return activity
 }

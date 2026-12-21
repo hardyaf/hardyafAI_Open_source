@@ -49,6 +49,21 @@ internal class WorkspaceRepositorySupport(
     fun rememberDraft(conversationId: String, text: String) {
         if (identity.isEnrolled) drafts.put(identity.deviceId.orEmpty(), conversationId, text)
     }
+    fun rememberSteering(id: String, run: String?, endedText: String? = null, endedId: String? = null) {
+        val key = "steer:${identity.deviceId}:$id"
+        val editor = draftPreferences.edit()
+        if (run == null && endedId == null) editor.remove(key)
+        else editor.putString(key, JSONObject().put("run", run).put("endedText", endedText).put("endedId", endedId).toString())
+        editor.apply()
+    }
+    private fun restoreSteering(next: HouseholdUiState): HouseholdUiState {
+        val raw = draftPreferences.getString("steer:${identity.deviceId}:${next.selectedConversationId}", null)
+        val info = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+        return next.copy(draftSteeringChat = next.selectedConversationId.takeIf { info?.has("run") == true },
+            draftSteeringRun = info?.optString("run")?.takeIf { it.isNotEmpty() },
+            endedSteerDraft = info?.optString("endedText")?.takeIf { it.isNotEmpty() },
+            endedSteerId = info?.optString("endedId")?.takeIf { it.isNotEmpty() })
+    }
     fun setDraft(text: String) {
         rememberDraft(state.value.selectedConversationId, text)
         state.update { it.copy(draft = text, statusNotice = null) }
@@ -69,6 +84,7 @@ internal class WorkspaceRepositorySupport(
     fun forgetConversation(id: String) {
         drafts.put(identity.deviceId.orEmpty(), id, "")
         media.clearDraft(id)
+        rememberSteering(id, null)
     }
     init { state.update { it.copy(attachments = media.ui(it.selectedConversationId)) } }
 
@@ -177,7 +193,7 @@ internal class WorkspaceRepositorySupport(
                 }
                 when {
                     reset || next.selectedConversationId != previous.selectedConversationId ->
-                        next.copy(taskWorkspace = TaskWorkspace(), artifacts = emptyList(), focus = null, replyingToQuestionId = null, preview = null,
+                        restoreSteering(next).copy(taskWorkspace = TaskWorkspace(), artifacts = emptyList(), focus = null, replyingToQuestionId = null, preview = null,
                             draft = if (identity.isEnrolled) drafts.get(identity.deviceId.orEmpty(), next.selectedConversationId) else "",
                             attachments = if (identity.isEnrolled) media.ui(next.selectedConversationId) else emptyList(),
                             interactionMode = InteractionMode.Conversation)
@@ -340,7 +356,6 @@ private fun decodeRaster(bytes: ByteArray, maximumEdge: Int): Bitmap? {
 internal fun friendlyClientError(error: Throwable, fallback: String): String {
     val code = (error as? HouseholdRequestException)?.code ?: error.message.orEmpty()
     return when (code) {
-        "attachment_type_not_supported" -> "Choose a photo or a PDF document"
         "attachment_too_large", "body_too_large" -> "This attachment exceeds the 25 MB limit"
         "attachment_limit" -> "Send these attachments before adding more"
         "attachment_empty", "attachment_draft_changed" -> "This attachment is no longer available; choose it again"

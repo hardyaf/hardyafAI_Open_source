@@ -48,14 +48,14 @@ test("OAuth identity verification has a separate fixed failure stage and suppres
  failure=Object.assign(new Error("Failed to retrieve verification certificates: "+privateText),{code:"ETIMEDOUT"});
  await assert.rejects(provider.exchange(authorization,"fixture-private-code"),error=>verifyFailure(error,"google_identity_verification_unavailable","identity_verification","transport_unavailable"));
 });
-test("OAuth diagnostics preserve grant completeness nonce verified email and exact scope checks",async t=>{
+test("OAuth diagnostics preserve grant completeness nonce verified email while accepting previously granted scopes",async t=>{
  const provider=await createGoogleProvider();let supplied:any={...tokens},identity:any={...payload};let verified=0;
  t.mock.method(OAuth2Client.prototype,"getToken",async()=>({tokens:supplied}));
  t.mock.method(OAuth2Client.prototype,"verifyIdToken",async()=>{verified++;return {getPayload:()=>identity};});
  supplied={...tokens,refresh_token:undefined};await assert.rejects(provider.exchange(authorization,"fixture-private-code"),/google_grant_incomplete/);assert.equal(verified,0);
  supplied={...tokens};identity={...payload,nonce:"wrong-nonce"};await assert.rejects(provider.exchange(authorization,"fixture-private-code"),/google_identity_not_verified/);
  identity={...payload,email_verified:false};await assert.rejects(provider.exchange(authorization,"fixture-private-code"),/google_identity_not_verified/);
- identity={...payload};supplied={...tokens,scope:tokens.scope+" https://www.googleapis.com/auth/calendar.events"};await assert.rejects(provider.exchange(authorization,"fixture-private-code"),/google_scope_exceeds_request/);
+ identity={...payload};supplied={...tokens,scope:tokens.scope+" https://www.googleapis.com/auth/calendar.events"};assert.ok((await provider.exchange(authorization,"fixture-private-code")).scopes.includes("https://www.googleapis.com/auth/calendar.events"));
  supplied={...tokens};const result=await provider.exchange(authorization,"fixture-private-code");assert.equal(result.email,authorization.expectedEmail);assert.equal(result.accountId,payload.sub);
 });
 

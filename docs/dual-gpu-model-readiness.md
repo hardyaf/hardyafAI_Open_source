@@ -1,4 +1,5 @@
 # Dual-GPU and local model readiness
+> **Historical record — model baseline retired 2026-12-17 (HH-MODEL-RETIRE-001).** Every chat profile now runs `strata/qwen4-35b-a3b-256k`; `ollama/gpt-oss:20b` is removed from all profiles. References below to Ollama chat models describe the retired baseline and are preserved as the dated record; see [operations](operations.md) for current configuration.
 
 Updated November 26, 2026. **Two RTX 3090s are installed; bounded shared-model dual-GPU capacity and driver-health checks passed. Model replacement, semantic quality and mixed-workload acceptance remain open.** The current 27B Q4 model is unchanged. The model/registry assessment below is dated November 25 and was not refetched for this hardware check. Household web access is currently unavailable pending deferred LAN-address restoration; GPU readiness does not imply application readiness.
 

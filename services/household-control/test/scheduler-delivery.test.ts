@@ -53,3 +53,31 @@ test('enabled deployment activates new declarations without a ceremony and retai
 test('native durable queue identity produces a stable distinct app delivery id per part',()=>{
  assert.equal(appDeliveryId('queue',0),appDeliveryId('queue',0));assert.notEqual(appDeliveryId('queue',0),appDeliveryId('queue',1));assert.throws(()=>appDeliveryId(undefined));
 });
+
+test('member alerts work between child profiles and fail closed if the private route changes',async()=>{
+ const db=new HouseholdDatabase(':memory:');
+ try{
+  const inbox=new AppNotifications(db), sql=db.domainConnection();
+  const sender=db.getProfile('belle')!,receiver=db.getProfile('theo')!;
+  assert.equal(sender.role,'child');assert.equal(receiver.role,'child');
+  const args={member:'theo',message:'Dinner is ready',operationId:'test-alert-child'};
+  const send=(current=()=>{})=>inbox.notifyMember(sender.id,args,current,async()=>{});
+  sql.prepare("INSERT INTO devices(id,profile_id,display_name,public_key_der_base64,status,enrolled_at,device_kind) VALUES ('child-device',?,'Fixture','fixture-key','active',?,'personal')").run(receiver.id,new Date().toISOString());
+  db.setProfileStatus(sender.id,'paused','Fixture');
+  await assert.rejects(()=>send(),/signed_member_required/);
+  for(const id of [sender.id,receiver.id])db.setProfileStatus(id,'available','Fixture');
+  let count=0;
+  await assert.rejects(()=>send(()=>{if(++count===2)throw Error('turn_cancelled');}),/turn_cancelled/);
+  assert.equal(inbox.list(receiver,0).notifications.length,0);
+  const first=await send();
+  assert.equal(first.state,'queued');
+  assert.equal((await send()).deliveryId,first.deliveryId);
+  assert.equal(inbox.list(receiver,0).notifications.length,1);
+  assert.equal(inbox.list(db.getProfile('alex')!,0).notifications.length,0);
+  args.message='Changed';
+  await assert.rejects(()=>send(),/notification_delivery_conflict/);
+  sql.prepare("UPDATE conversations SET audience='household' WHERE id=?").run('conv-plane-private-theo');
+  assert.equal(inbox.list(db.getProfile('alex')!,0).notifications.length,0);
+  await assert.rejects(()=>send(),/notification_route_unavailable/);
+ }finally{db.close();}
+});

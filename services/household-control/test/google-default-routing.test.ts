@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {request as httpRequest} from "node:http";
-import {createHash} from "node:crypto";
+import {createHash,generateKeyPairSync,sign,randomUUID} from "node:crypto";
+import {canonicalDeviceRequest} from "../src/device-auth.ts";
+import {ScheduleCapabilities,capabilityPath} from "../src/domains/scheduling/capability.ts";
 import {mkdtemp,mkdir,writeFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import path from "node:path";
@@ -14,13 +16,181 @@ import {GoogleDomain} from "../src/domains/google/index.ts";
 import {fingerprint} from "../src/domain-runtime/common.ts";
 import {createNativeCredentialConsumer,listenNativeCredentialConsumer} from "../src/connections/native-consumer.ts";
 import {ConnectionsService} from "../src/connections/service.ts";
-import {ConnectionsError} from "../src/connections/contracts.ts";
+import {ConnectionsError,presets} from "../src/connections/contracts.ts";
 import {DestinationCatalog} from "../src/connections/destination-catalog.ts";
+import {scheduleAnchor,shortHash} from "../src/domains/scheduling/ownership.ts";
+import {familyRoute} from "../src/family-routing.ts";
+
+test("HH-SESSION-SCOPE-001 permits a declared family journal run to use its calendar connection and knowledge store",async()=>{
+ const f=await fixture(false,"private",false,true,"alex",undefined,true);
+ try{
+   const base=f.store.get("alex",f.connectionId)!;
+   f.store.save({...base,id:"calendar-personal",label:"Personal calendar",preset:"calendar_manage",scopes:["https://www.googleapis.com/auth/calendar.events"]});
+   const catalog=new DestinationCatalog(f.sql,f.configuration.google);
+   catalog.save("alex",{sourceId:"calendar-personal",target:"fixture@example.invalid",aliases:["fixture-calendar"],purpose:"Test",familyRead:true,familyWrite:false,jointOwners:[]});
+   const anchor=scheduleAnchor("alex","household");
+   const allowed=["household_calendar_connections","household_calendar_list","household_memory_files_write","household_memory_files_read"];
+   const job={id:"journal",agentId:"main",enabled:true,configRevision:"r1",owner:familyRoute(anchor),declarationKey:"household:"+shortHash("alex")+":"+shortHash(anchor)+":"+shortHash("test"),
+     description:"Household task; audience=household",delivery:{mode:"none"},payload:{kind:"agentTurn",message:"Check the fixture calendar and journal",toolsAllow:allowed,toolsAllowIsDefault:false}};
+   (f.runtime as any).adapter.requestDomainCapability=async()=>({job});
+   const key="agent:main:cron:journal:run:fixture";
+   await f.runtime.admission.admit({agentId:"main",sessionId:f.native.sessionId,runId:f.native.runId,jobId:job.id,sessionKey:key,inputProvenance:{kind:"internal_system"}});
+   const invoke=(name:string,args:unknown)=>f.invoke(name,args,{sessionKey:key});
+   const calendars=(await invoke(allowed[0],{}) as any).connections;
+   const calendar=calendars.find((c:any)=>c.aliases.includes("fixture-calendar"));assert.ok(calendar);
+   await invoke(allowed[1],{connectionId:calendar.connectionId,from:"2026-12-10",to:"2026-12-11"});
+   assert.equal(f.providerCalls.at(-1)?.operation,"calendar.list");
+   const file={scope:"household",store:"knowledge",path:"journal.md"};
+   await invoke(allowed[2],{...file,action:"write",operationId:"journal-write-001",content:"Recorded in the knowledge store."});
+   assert.equal((await invoke(allowed[3],{...file,action:"read"}) as any).content,"Recorded in the knowledge store.");
+ }finally{await f.close();}
+});
+import {SqliteHouseholdStore} from "../src/sqlite-household-store.ts";
+import {OpenClawAgentAdapter} from "../src/openclaw-adapter.ts";
+function fixtureSigner(f:Awaited<ReturnType<typeof fixture>>,proposal:{id:string;commitment:string}){
+   const {privateKey,publicKey}=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+   f.sql.prepare("UPDATE devices SET public_key_der_base64=? WHERE id='fixture-device'").run(publicKey.export({type:"spki",format:"der"}).toString("base64"));
+   return function decide(action:string,sequence:number,days=7){
+     const timestamp=String(Date.now()),nonce=randomUUID(),body=Buffer.from(JSON.stringify({action,sequence,id:proposal!.id,commitment:proposal!.commitment,
+       ...(action==="approve"?{expiresAt:Number(timestamp)+days*86400000}:{})}));
+     const signature=sign("sha256",Buffer.from(canonicalDeviceRequest({method:"POST",path:capabilityPath,timestamp,nonce,body})),privateKey).toString("base64");
+     return new ScheduleCapabilities(f.database).decide("alex","fixture-device",body,{"x-hardy-signature":signature,"x-hardy-nonce":nonce,"x-hardy-timestamp":timestamp});
+   }
+}
+test("a signed unified account grant binds the selected account and delegates Google operations to Jarvis",async()=>{
+ const f=await fixture(false,"private",true,true,"alex",undefined,true);
+ try {
+   const flow=await f.service.startGoogle("alex",{operationId:"fixture-calendar-flow",label:"Personal",expectedEmail:"calendar-fixture@example.invalid",preset:"calendar_manage"},()=>{});
+   const saved=await f.service.completeGoogle("alex",{flowId:flow.flowId,callbackUrl:"http://localhost:8787/oauth2/callback?state="+new URL(flow.authorizationUrl).searchParams.get("state")+"&code=fixture-code"},()=>{});
+   const id=saved.connection.id;
+   let job:any;f.runtime.configureNativePolicyReader(()=>({session:{scope:"per-sender"}}));
+   (f.runtime as any).adapter.requestDomainCapability=async(method:string,params:any)=>{
+     if(method==="cron.add")job={...params,id:"calendar-job",configRevision:"r1"};
+     return {job};
+   };
+   const args={operationId:"calendar-request-001",scope:"personal",name:"Read calendar",message:"Read the agenda",
+     schedule:{kind:"every",everyMs:60000},delivery:{mode:"none"},connectionAccess:{mode:"capability",connectionId:id,purpose:"Agenda",permissions:["read"]}};
+   await f.invoke("household_schedule_create",args);
+   const ledger=new ScheduleCapabilities(f.database),[proposal]=ledger.list("alex");
+   assert.ok(proposal);
+   const signed=fixtureSigner(f,proposal);
+   assert.equal(signed("approve",0)?.status,"active");
+   const key="agent:main:cron:calendar-job:run:fixture";
+   await f.runtime.admission.admit({...f.context,sessionKey:key,jobId:job.id,inputProvenance:{kind:"internal_system"}});
+   const list={connectionId:id,from:"2026-12-10",to:"2026-12-11"};
+   await f.invoke("household_calendar_list",list,{sessionKey:key});
+   await assert.rejects(()=>f.invoke("household_calendar_list",{...list,connectionId:"other"},{sessionKey:key}),/schedule_grant_scope_required/);
+   await f.invoke("household_calendar_create",{connectionId:id,summary:"Fixture",start:"2026-12-10T10:00:00Z",end:"2026-12-10T11:00:00Z",timeZone:"UTC",operationId:"provider-edit-001"},{sessionKey:key});
+   assert.deepEqual(f.providerCalls.map(call=>call.operation),["calendar.list","calendar.create"]);
+   const entry=f.sql.prepare("SELECT signature FROM schedule_capability_decisions WHERE id=?").get(proposal.id)!;
+   f.sql.prepare("UPDATE schedule_capability_decisions SET signature='' WHERE id=?").run(proposal.id);
+   assert.equal(ledger.view(proposal.id)?.status,"invalid");
+   await assert.rejects(()=>f.invoke("household_calendar_list",list,{sessionKey:key}),/schedule_grant_invalid/);
+   f.sql.prepare("UPDATE schedule_capability_decisions SET signature=? WHERE id=?").run(entry.signature,proposal.id);
+   assert.equal(ledger.view(proposal.id)?.status,"active");
+ }finally{await f.close();}
+});
+for(const filing of [false,true]) for(const scope of ["personal","household"] as const) test("HH-SCHED-AUTH-001 "+(filing?"mail filing":"named capability")+" "+scope+" job retains exact invocation on retry and uses the member's mailbox grant",async()=>{
+ const f=await fixture(false,"private",true,true,"alex",undefined,true);
+ try{
+   let job:any;
+   f.runtime.configureNativePolicyReader(()=>({session:{scope:"per-sender"}}));
+   (f.runtime as any).adapter.requestDomainCapability=async(method:string,params:any)=>{
+     if(method==="cron.add")job={...params,id:"test-job",configRevision:"r1"};
+     else if(method==="cron.update"){
+       assert.equal(params.expectedConfigRevision,job.configRevision);
+       job={...job,...params.patch,payload:{...job.payload,...params.patch.payload},configRevision:"r2"};
+     }else assert.equal(method,"cron.get");
+     return {job};
+   };
+   // Household chat also has signed-speaker Gmail access, even without a shared Gmail domain.
+   f.grant.sharedDomains=f.grant.sharedDomains.filter(d=>d!=="email");
+   const access={mode:"capability",connectionId:f.connectionId,permissions:["file","read"],purpose:"File mail"};
+   const connectionAccess=filing?{mode:"mail_filing",connectionId:f.connectionId}:access;
+   const created:any=await f.invoke("household_schedule_create",{operationId:"fixture-schedule-001",scope,name:"File mail",
+     message:"File the fixture message",schedule:{kind:"every",everyMs:60000},delivery:{mode:"none"},connectionAccess});
+   const returned=created.job??created.result.job;
+   assert.deepEqual(returned.connectionAccess,{...access,service:"gmail"});
+   assert.equal(returned.memberGrant.active,false);
+   const ledger=new ScheduleCapabilities(f.database);
+   const [proposal]=ledger.list("alex");assert.equal(proposal?.status,"pending");
+   assert.equal(ledger.list("natasha").length,0);
+   const decide=fixtureSigner(f,proposal!);
+   const genuineMessage=job.payload.message;
+   job.payload.message="Different batch";
+   const forged={...f.context,sessionKey:"agent:main:cron:test-job:run:forged",jobId:job.id,inputProvenance:{kind:"internal_system"}};
+   await assert.rejects(()=>f.runtime.admission.admit(forged),/schedule_grant_revoked/);
+   job.payload.message=genuineMessage;
+   const key="agent:main:cron:test-job:run:fixture", context={...f.context,sessionKey:key};
+   const observed={...context,jobId:job.id,inputProvenance:{kind:"internal_system"}};
+   await f.runtime.admission.admit(observed);
+   await f.runtime.nativeEnd({success:true},context);
+   await f.runtime.admission.admit(observed);
+   const invoke=async(name:string,args:any)=>{
+     const bound={...context,toolCallId:"native-"+Math.random()}, binding=await f.runtime.getTaskContext(bound);
+     await f.runtime.bindNativeInvocation(binding,{toolName:name,params:args,runId:bound.runId,toolCallId:bound.toolCallId},bound);
+     return f.runtime.executeNativeInvocation(name,args,bound);
+   };
+   await assert.rejects(()=>invoke("household_email_search",{connectionId:f.connectionId,query:"pending"}),/schedule_grant_pending/);
+   assert.equal(f.providerCalls.length,0);
+   assert.equal(decide("approve",0)?.status,"active");
+   assert.throws(()=>decide("approve",0),/schedule_grant_changed/);
+   const clock=Date.now;
+   try{
+     Date.now=()=>clock()+8*86400000;
+     assert.equal(ledger.view(proposal!.id)?.status,"expired");
+     await assert.rejects(()=>invoke("household_email_search",{connectionId:f.connectionId,query:"expired"}),/schedule_grant_expired/);
+     assert.equal(f.providerCalls.length,0);
+   }finally{Date.now=clock;}
+   assert.equal(decide("approve",1,30)?.sequence,2);
+   await invoke("household_email_search",{connectionId:f.connectionId,query:"is:unread"});
+   await invoke("household_email_modify",{connectionId:f.connectionId,messageIds:["fixture-message"],removeLabelIds:["INBOX"],operationId:"fixture-file-001"});
+   assert.deepEqual(f.providerCalls.map(row=>row.operation),["gmail.search","gmail.modify"]);
+   if(filing){
+     await assert.rejects(()=>invoke("household_email_modify",{connectionId:f.connectionId,messageIds:["fixture-message"],addLabelIds:["TRASH"],operationId:"no-trash-label"}),/scheduled_filing_label_not_allowed/);
+     await assert.rejects(()=>invoke("household_email_trash",{connectionId:f.connectionId,resourceId:"fixture-message",operationId:"no-trash-tool"}),/scheduled_tool_not_authorized|schedule_grant_scope_required/);
+   }
+   await assert.rejects(()=>invoke("household_email_search",{connectionId:"another-members-mailbox",query:"is:unread"}),/connection_destination_not_allowed|schedule_grant_scope_required/);
+   await assert.rejects(()=>invoke("household_schedule_update",{jobId:job.id,expectedConfigRevision:"r1",operationId:"self-grant-001",connectionAccess:{...access,mode:"approve"}}),/domain_tool_arguments_invalid/);
+   if (filing) {
+     assert.equal(decide("revoke",2)?.status,"revoked");
+   } else {
+     const old=f.store.get("alex",f.connectionId)!;
+     f.store.save({...old,status:"needs_reauthorization"});
+     assert.equal(ledger.view(proposal!.id)?.status,"revoked");
+   }
+   await assert.rejects(()=>invoke("household_email_modify",{connectionId:f.connectionId,messageIds:["other-message"],removeLabelIds:["INBOX"],operationId:"fixture-file-002"}));
+   const receipt={jobId:"other",action:"finished",status:"ok",sessionId:f.native.sessionId,sessionKey:key,ts:Date.now()};
+   const transport={connected:async()=>{},client:{request:async(method:string)=>{assert.equal(method,"cron.runs");return {entries:[receipt]};}}};
+   const adapter={...((f.runtime as any).adapter),onEvent:()=>()=>{},getRunState:async()=>({status:"running",runId:f.native.runId,updatedAt:null}),
+     getContext:async()=>{throw new Error("native_session_not_found");},
+     getScheduledRunState:OpenClawAgentAdapter.prototype.getScheduledRunState.bind(transport as any)};
+   const store=()=>new SqliteHouseholdStore(f.database,adapter as any,{dispatcherEnabled:true});
+   await store().reconcileRuns(); // An unrelated final receipt cannot end this occurrence.
+   assert.equal(f.database.submissions.listForConversation(f.database.findConversationBySessionKey(key)!.id).length,1);
+   await f.invoke("household_schedule_update",{jobId:job.id,expectedConfigRevision:"r1",operationId:"revoke-job-grant-001",connectionAccess:"standard"});
+   await assert.rejects(()=>invoke("household_email_search",{connectionId:f.connectionId,query:"is:unread"}));
+   assert.equal(f.providerCalls.length,2);
+   receipt.jobId=job.id;
+   await store().reconcileRuns(); // A restarted control service sees the persistent final receipt.
+   assert.equal(f.database.submissions.listForConversation(f.database.findConversationBySessionKey(key)!.id).length,0);
+   await assert.rejects(()=>f.runtime.admission.admit(observed),/native_schedule_source_conflict/);
+   f.native.runId="standard-run"; f.native.sessionId="standard-session";
+   const next={...context,runId:f.native.runId,sessionId:f.native.sessionId,sessionKey:"agent:main:cron:test-job:run:standard-session"};
+   await f.runtime.admission.admit({...next,jobId:job.id,inputProvenance:{kind:"internal_system"}});
+   await assert.rejects(()=>f.runtime.execute("household_email_search",{connectionId:f.connectionId,query:"is:unread"},next),
+     /scheduled_mail_connection_access_required|scheduled_tool_not_authorized|domain_private_conversation_required/);
+   await assert.rejects(()=>f.runtime.execute("household_email_connections",{},next),/scheduled_mail_connection_access_required|scheduled_tool_not_authorized/);
+   const request=await f.runtime.execute("household_schedule_update",{jobId:job.id,expectedConfigRevision:"r2",operationId:"propose-from-job-001",connectionAccess:access},next) as any;
+   assert.equal((request.job??request.result.job).memberGrant.capability.status,"pending");
+   assert.equal(f.providerCalls.length,2);
+ }finally{await f.close();}
+});
 import {PlaidStore} from "../src/connections/plaid-store.ts";
 import {ConnectionRepository} from "../src/connections/repository.ts";
 import type {ConnectionVault,GoogleProvider} from "../src/connections/contracts.ts";
 
-async function fixture(goal=false,audience:"private"|"household"="private",write=false,family=false,speaker="alex",listWorkspace?:string){
+async function fixture(goal=false,audience:"private"|"household"="private",write=false,family=false,speaker="alex",listWorkspace?:string,scheduled=false){
  const root=await mkdtemp(path.join(tmpdir(),"hardy-native-credential-snapshot-")),workspace=path.join(root,"workspace"),skills=path.join(root,"skills");
  await mkdir(workspace);await mkdir(skills);await writeFile(path.join(skills,"household-domains.json"),JSON.stringify({schemaVersion:1,domains:{}}));
  const database=new HouseholdDatabase(":memory:"),sql=database.domainConnection();database.setProfileStatus(speaker,"available","Fixture");
@@ -32,26 +202,28 @@ async function fixture(goal=false,audience:"private"|"household"="private",write
  const native={sessionId:"fixture-session",runId:"fixture-run",goal:goal?{id:"fixture-goal",status:"active",objective:"Fixture"}:null};
  if(goal)sql.prepare("UPDATE submissions SET goal_id='fixture-goal',domain_goal_bound=1 WHERE id='fixture-source'").run();
  const grant={enabled:true,domains:["email","calendar"],scopes:["personal","household"],contactEditing:false,projectCodes:[],canManageProjects:false,canReviewReceipts:false,allowedAttendees:[],sharedDomains:["email","calendar"]};
+ if(scheduled){grant.domains.push("schedule","memory");grant.sharedDomains.push("schedule","memory");}
  const configuration={version:1,requesterStorePolicy:family,profiles:{alex:grant,natasha:grant},capture:{python:"/usr/bin/python3",script:listWorkspace?path.resolve(import.meta.dirname,"../../../skills/household-capture/scripts/capture.py"):"/fixture/capture.py",workspaces:{main:listWorkspace??workspace}},
   google:{gogBinary:"/fixture/gog",account:"fixture@example.invalid",client:"fixture",calendarId:"fixture",timezone:"America/New_York"},
   memory:{workspaces:{main:workspace},sharedAgentId:"household-knowledge",wikiVaults:{main:path.join(root,"wiki")}},
-  execution:{skillsRoot:skills,nativeConfigPath:"/fixture/openclaw.json",openclawBinary:"/fixture/openclaw",sandboxImage:"fixture",sandboxRoots:[root],nativeEntries:[],schedulingEnabled:false},
+  execution:{skillsRoot:skills,nativeConfigPath:"/fixture/openclaw.json",openclawBinary:"/fixture/openclaw",sandboxImage:"fixture",sandboxRoots:[root],nativeEntries:[],schedulingEnabled:scheduled},
   documents:{python:"/usr/bin/python3",script:"/fixture/documents.py",cacheRoot:path.join(root,"documents")},
   uplift:{python:"/usr/bin/python3",moduleRoot:"/fixture/uplift",database:path.join(root,"uplift.sqlite"),vaultRoot:path.join(root,"uplift")}} as any;
+ if(scheduled){configuration.memory.wikiVaults["household-knowledge"]=path.join(root,"family-wiki");await mkdir(configuration.memory.wikiVaults["household-knowledge"]);}
  const values=new Map<string,string>();let vaultReads=0,refreshes=0,providerReads=0,legacyCalls=0,writes=0,writeUnknown=false;const providerCalls:Array<{operation:string;input:unknown}>=[];
  const vault:ConnectionVault={configured:async()=>true,bootstrap:async()=>{},put:async(key,value)=>{values.set(key,value);return{secretId:key,revision:"fixture"};},
   read:async key=>{vaultReads++;return values.get(key)!;},replace:async(key,previous,value)=>{assert.equal(values.get(key),previous);values.set(key,value);return{secretId:key,revision:"fixture"};}};
  const provider:GoogleProvider={authorizationUrl:async input=>"https://accounts.google.com/?state="+input.state,
-  exchange:async input=>({refreshToken:"fixture-refresh-secret",email:input.expectedEmail,accountId:"fixture-subject",scopes:input.scopes}),revoke:async()=>{},
-  refresh:async()=>{refreshes++;return{accessToken:"fixture-access-secret",refreshToken:"fixture-rotated-secret"};},
-  write:async(access,operation,input,context)=>{writes++;assert.equal(access,"fixture-access-secret");assert.equal(context.from,"fixture@example.invalid");if(writeUnknown)throw new ConnectionsError("google_write_outcome_unknown",503,"unknown");providerCalls.push({operation,input});return {state:"committed",operationId:(input as any).operationId,result:{id:"fixture-sent"}};},
-  read:async(access,operation,input)=>{providerReads++;assert.equal(access,"fixture-access-secret");providerCalls.push({operation,input});return operation==="gmail.search"?{messages:[{id:"fixture-message"}]}:{id:"fixture-message",payload:{headers:[]}};}};
+  exchange:async input=>({refreshToken:"fixture-refresh-secret:"+input.expectedEmail,email:input.expectedEmail,accountId:"fixture-subject:"+input.expectedEmail,scopes:input.scopes}),revoke:async()=>{},
+  refresh:async(_client,token)=>{refreshes++;const account=token.split(":").at(-1);return{accessToken:"fixture-access-secret:"+account,refreshToken:"fixture-rotated-secret:"+account};},
+  write:async(access,operation,input,context)=>{writes++;assert.equal(access,"fixture-access-secret:"+context.from);if(writeUnknown)throw new ConnectionsError("google_write_outcome_unknown",503,"unknown");providerCalls.push({operation,input});return {state:"committed",operationId:(input as any).operationId,result:{id:"fixture-sent"}};},
+  read:async(access,operation,input)=>{providerReads++;assert.match(access,/^fixture-access-secret:/);providerCalls.push({operation,input});return operation==="gmail.search"?{messages:[{id:"fixture-message"}]}:{id:"fixture-message",payload:{headers:[]}};}};
  const store=new ConnectionRepository(sql);const service=new ConnectionsService({store,vault,google:provider,securityReady:()=>true}),current=()=>{};
  await service.configureGoogle("alex",{operationId:"fixture-config-0001",clientId:"fixture.apps.googleusercontent.com",clientSecret:"fixture-client-secret",redirectUri:"http://localhost:8787/oauth2/callback"},current);
  const flow=await service.startGoogle("alex",{operationId:"fixture-google-0001",label:"Fixture",expectedEmail:"fixture@example.invalid",preset:"gmail_read"},current);
  await service.completeGoogle("alex",{flowId:flow.flowId,callbackUrl:"http://localhost:8787/oauth2/callback?state="+new URL(flow.authorizationUrl).searchParams.get("state")+"&code=fixture-code"},current);
  const connectionId=(await service.snapshot("alex")).connections.find(row=>row.kind==="google")!.id;vaultReads=0;
- if(write)store.save({...store.get("alex",connectionId)!,preset:"gmail_manage",scopes:["https://www.googleapis.com/auth/gmail.modify"]});
+ if(write)store.save({...store.get("alex",connectionId)!,preset:"gmail_organize",scopes:presets.gmail_organize});
  const plaidCalls:Array<{owner:string;args:any}>=[];
  const plaid={async invoke(owner:string,args:any,current:()=>void){current();plaidCalls.push({owner,args});return {accountId:args.accountId};}};
  const server=createNativeCredentialConsumer({database,service,configuration,plaid:plaid as any}),socket=path.join(root,"consumer.sock");await listenNativeCredentialConsumer(server,socket);
@@ -71,7 +243,7 @@ async function fixture(goal=false,audience:"private"|"household"="private",write
   return runtime.executeNativeInvocation(name,args,bound);
  }
  async function load(){await runtime.execute("household_task_select_domains",{domains:["email"]},context);}
- return{artifacts,plaidCalls,writes:()=>writes,unknown(){writeUnknown=true;},root,database,sql,runtime,context,native,grant,client,connectionId,authorization,invoke,load,store,service,configuration,values,providerCalls,legacyCalls:()=>legacyCalls,observed:()=>observed,
+ return{provider,artifacts,plaidCalls,writes:()=>writes,unknown(){writeUnknown=true;},root,database,sql,runtime,context,native,grant,client,connectionId,authorization,invoke,load,store,service,configuration,values,providerCalls,legacyCalls:()=>legacyCalls,observed:()=>observed,
   counts:()=>({vaultReads,refreshes,providerReads}),
   async close(){await runtime.close();service.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));database.close();await rm(root,{recursive:true,force:true});}};
 }
@@ -139,18 +311,45 @@ test("missing wrong-owner wrong-account wrong-preset and alias guesses never sel
   await assert.rejects(f.invoke("household_email_search",search),/google_default_mailbox_not_connected/);assert.deepEqual(f.counts(),unchangedCounts);
  }finally{await f.close();}
 });
-test("disconnected uncertain reauthorization and missing-scope defaults stop before vault or providers",async()=>{
+test("disconnected reauthorization and missing-scope defaults stop before vault or providers",async()=>{
  for(const [patch,code]of [
   [{status:"disconnected"},"google_default_mailbox_unavailable"],
-  [{status:"unknown"},"google_default_mailbox_unavailable"],
+
   [{status:"needs_reauthorization"},"google_default_mailbox_needs_reauthorization"],
-  [{scopes:[]},"connection_operation_not_allowed"],
+
  ] as Array<[Record<string,unknown>,string]>){
   const f=await fixture();try{
    await f.load();f.store.save({...f.store.get("alex",f.connectionId)!,...patch} as any);
    await assert.rejects(f.invoke("household_email_search",search),new RegExp(code));assert.deepEqual(f.counts(),unchangedCounts);assert.equal(f.legacyCalls(),0);
   }finally{await f.close();}
  }
+});
+test("a provider denial leaves the unified account and signed Jarvis turn usable",async()=>{
+ const f=await fixture(false,"private",false,true);
+ try {
+   await f.load();
+   const account=f.store.get("alex",f.connectionId)!;
+   f.store.save({...account,scopes:[]});
+   const read=f.provider.read.bind(f.provider);
+   f.provider.read=async(token,operation,input,context)=>{
+     if (operation==="gmail.search") throw new ConnectionsError("google_read_not_authorized",403);
+     return read(token,operation,input,context);
+   };
+   await assert.rejects(f.invoke("household_email_search",{connectionId:account.id,query:"fixture"}),/google_read_not_authorized/);
+   await f.invoke("household_calendar_list",{connectionId:account.id,from:"2026-12-10",to:"2026-12-11"});
+   assert.equal(f.store.get("alex",account.id)?.status,"connected");
+   assert.equal(f.providerCalls.at(-1)?.operation,"calendar.list");
+ } finally {await f.close();}
+});
+
+test("a default Gmail read recovers an uncertain saved grant without selecting another mailbox",async()=>{
+ const f=await fixture();try{
+  const row=f.store.get("alex",f.connectionId)!;
+  f.store.save({...row,status:"unknown"});
+  await f.load();await f.invoke("household_email_search",search);
+  assert.equal(f.store.get("alex",f.connectionId)?.status,"connected");
+  assert.equal(f.counts().refreshes,1);
+ }finally{await f.close();}
 });
 test("default IPC accepts only email operations and derives its account from protected configuration",async()=>{
  const f=await fixture();try{
@@ -252,11 +451,11 @@ test("a second speaker in Household chat can read Oscoda and only the selected j
  }finally{await f.close();}
 });
 
-for(const family of [false,true])test('Gmail mutations stop before credentials with requester policy '+family,async()=>{
+for(const family of [false,true])test('Gmail sending is unavailable with requester policy '+family,async()=>{
  const f=await fixture(false,'private',true,family);
  try {
   await f.load();
-  for(const name of ['send','draft_save','draft_send','draft_delete','label_save','label_delete','modify','trash']){
+  for(const name of ['send','draft_send']){
    await assert.rejects(()=>f.invoke('household_email_'+name,{operationId:'mail-blocked-001'}),/domain_tool_unavailable/);
   }
   await assert.rejects(()=>f.service.writeGoogle('alex',f.connectionId,'gmail.send',{},()=>{}),/connection_operation_not_allowed/);
@@ -280,3 +479,48 @@ for (const audience of ['private','household'] as const) for (const speaker of [
    }
   }finally{await f.close();}
  });
+
+for (const audience of ['private','household'] as const) test('inbox filing follows grant and speaker in '+audience,async()=>{
+ const args={messageIds:['one','two'],removeLabelIds:['INBOX']};
+ const f=await fixture(false,audience,true,true);
+ try {
+  const catalog=await f.invoke('household_email_connections',{}) as any;
+  assert.equal(catalog.connections[0].access,'write');
+  await f.invoke('household_email_modify',args);
+  await f.invoke('household_email_modify',args);
+  assert.equal(f.writes(),1);
+  await f.invoke('household_email_filter_create',{connectionId:f.connectionId,criteria:{query:'from:example.org'},action:{removeLabelIds:['INBOX']}});
+  assert.deepEqual(f.providerCalls.map(x=>x.operation),['gmail.modify','gmail.filter.create']);
+  f.store.save({...f.store.get('alex',f.connectionId)!,status:'disconnected'});
+  const before=f.counts();
+  await assert.rejects(()=>f.invoke('household_email_modify',{...args,messageIds:['three']}),/connection_not_available|google_default_mailbox_requires_selection/);
+  assert.equal(f.writes(),2);assert.deepEqual(f.counts(),before);
+ }finally{await f.close();}
+ const other=await fixture(false,audience,true,true,'natasha');
+ try{
+  await assert.rejects(()=>other.invoke('household_email_modify',{...args,connectionId:other.connectionId}),/connection_destination_not_allowed/);
+  assert.equal(other.writes(),0);assert.deepEqual(other.counts(),unchangedCounts);
+ }finally{await other.close();}
+});
+
+test("member alerts use the signed speaker, a private recipient and an idempotent phone alert",async()=>{
+ const f=await fixture(false,"household",true,true,"natasha");
+ try {
+  const {AppNotifications}=await import("../src/app-notifications.ts");
+  const inbox=new AppNotifications(f.database);
+  const alex=f.database.getProfile("alex")!,natasha=f.database.getProfile("natasha")!;
+  f.sql.prepare("INSERT INTO devices(id,profile_id,display_name,public_key_der_base64,status,enrolled_at,device_kind) VALUES ('target',?,'Fixture','unused2','active',?,'personal')").run("alex",new Date().toISOString());
+  (f.runtime as any).adapter.ensureConversation=async()=>{};
+  const args={member:"Alex",message:"Please check the schedule",operationId:"test-alert-004"};
+  const out=await f.invoke("household_notify_member",args) as any;
+  assert.equal(out.result.requestedBy,"natasha");
+  await f.invoke("household_notify_member",args);
+  assert.deepEqual(inbox.list(alex,0).notifications.map(x=>x.preview),[natasha.displayName+": Please check the schedule"]);
+  assert.equal(inbox.list(natasha,0).notifications.length,0);
+  await assert.rejects(()=>f.invoke("household_notify_member",{...args,requestedBy:"alex"}));
+  await assert.rejects(()=>f.invoke("household_notify_member",{...args,member:"missing",operationId:"test-alert-005"}),/notification_member_not_found/);
+  f.sql.prepare("UPDATE devices SET status='revoked' WHERE id='target'").run();
+  await assert.rejects(()=>f.invoke("household_notify_member",{...args,operationId:"test-alert-006"}),/notification_device_unavailable/);
+  assert.equal(inbox.list(alex,0).notifications.length,1);
+ } finally{await f.close();}
+});

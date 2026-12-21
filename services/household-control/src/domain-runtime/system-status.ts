@@ -37,7 +37,7 @@ export class LocalSystemStatusReader implements SystemStatusReader {
   }
 }
 type Json=Record<string,unknown>;
-const errors=new Set(["command_missing","command_timeout","command_output_limit","command_failed","invalid_response","host_metric_unavailable","owner_session_unavailable","ollama_unavailable","collection_deadline"]);
+const errors=new Set(["command_missing","command_timeout","command_output_limit","command_failed","invalid_response","host_metric_unavailable","owner_session_unavailable","strata_unavailable","collection_deadline"]);
 function invalid():never{throw new DomainError("system_status_invalid_response",{httpStatus:503});}
 function object(value:unknown):Json{if(!value||typeof value!=="object"||Array.isArray(value))return invalid();return value as Json;}
 function number(value:unknown):number{if(typeof value!=="number"||!Number.isFinite(value)||value<0)return invalid();return value;}
@@ -66,11 +66,11 @@ export function projectSystemStatus(value:unknown){
   }):undefined;
   if(devices&&new Set(devices.map(d=>d.index)).size!==devices.length)return invalid();
   const services=list(row.services).map(value=>{
-    const s=object(value),scopes:Record<string,string>={native_gateway:"system",credential_ingress:"system",household_control:"user"};
-    if(typeof s.id!=="string"||!Object.hasOwn(scopes,s.id)||s.scope!==scopes[s.id]||!["active","activating","inactive","failed","unknown","unavailable"].includes(String(s.status)))return invalid();
+    const s=object(value),scopes:Record<string,string>={native_gateway:"system",credential_ingress:"system",household_control:"user",strata:"system",image_worker:"system",ticket_board:"system",tunnel:"system",embeddings:"system",family_review:"user"};
+    if(typeof s.id!=="string"||!Object.hasOwn(scopes,s.id)||s.scope!==scopes[s.id]||!(["active","activating","inactive","failed","unknown","unavailable"].includes(String(s.status))||(s.id==="ticket_board"&&s.status==="on_demand")))return invalid();
     return{id:s.id,scope:scopes[s.id],status:s.status as string,...errorCode(s.errorCode)};
   });
-  if(services.length!==3||new Set(services.map(s=>s.id)).size!==3)return invalid();
+  if(!["native_gateway","credential_ingress","household_control"].every(id=>services.some(s=>s.id===id))||new Set(services.map(s=>s.id)).size!==services.length)return invalid();
   const unavailable=(section:Json)=>({status:"unavailable" as const,...errorCode(section.errorCode)});
   const projectedCpu=cpu.status==="ok"?{status:"ok" as const,logicalCores:integer(cpu.logicalCores),...fields(cpu,["load1","load5","load15"])}:unavailable(cpu);
   if(projectedCpu.status==="ok"&&projectedCpu.logicalCores<1)return invalid();
@@ -82,8 +82,8 @@ export function projectSystemStatus(value:unknown){
   if(projectedDisk.status==="ok"&&(projectedDisk.usedGiB>projectedDisk.totalGiB||projectedDisk.availableGiB>projectedDisk.totalGiB))return invalid();
   return{version:1,observedAt:row.observedAt,durationMs,status:row.status as "ok"|"partial"|"unavailable",
     gpus:gpu.status==="ok"?{status:"ok" as const,devices:devices!}:unavailable(gpu),cpu:projectedCpu,ram:projectedRam,disk:projectedDisk,services,
-    // Ollama API size is resident model allocation (including cache), not GGUF file size.
-    models:models.status==="ok"?{status:"ok" as const,items:list(models.items).map(value=>{const item=object(value);return{name:name(item.name,true),contextTokens:item.contextTokens===null?null:integer(item.contextTokens),modelSizeBytes:integer(item.modelSizeBytes),modelVramBytes:integer(item.modelVramBytes)};})}:unavailable(models)};
+    // Strata does not report per-model allocations. Keep device VRAM separate.
+    models:models.status==="ok"?{status:"ok" as const,items:list(models.items).map(value=>{const item=object(value);return{name:name(item.name,true),contextTokens:item.contextTokens===null?null:integer(item.contextTokens),modelSizeBytes:item.modelSizeBytes===null?null:integer(item.modelSizeBytes),modelVramBytes:item.modelVramBytes===null?null:integer(item.modelVramBytes)};})}:unavailable(models)};
 }
 export async function readSystemStatus(reader:SystemStatusReader,context:SystemStatusReadContext):Promise<ReturnType<typeof projectSystemStatus>>{
   const current=()=>{if(context.signal?.aborted)throw new DomainError("operation_cancelled");context.assertCurrent();};

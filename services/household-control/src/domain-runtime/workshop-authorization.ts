@@ -6,6 +6,12 @@ export function familyWorkshop(scope: AuthorizedScope | undefined): boolean {
   return Boolean(scope && isFamilyChat(scope.conversation) && scope.principal.originDeviceId && scope.mode === "normal");
 }
 
+/** A schedule may inherit the workshop; its data and delivery grants still come from its declaration. */
+export function familyWorkSession(scope: AuthorizedScope | undefined): boolean {
+  return familyWorkshop(scope) || Boolean(scope?.mode === "normal" && scope.conversation.agentId === "main" &&
+    scope.packet?.origin?.kind === "scheduled" && scope.packet.scheduledFamilyWorkshop);
+}
+
 /** Existing profile/grant/source owners supply all authority; no workshop identity store. */
 export function workshopAuthorized(ownerProfileId: string | undefined,
   profile: { id: string; role: string } | undefined, scope: AuthorizedScope | undefined): boolean {

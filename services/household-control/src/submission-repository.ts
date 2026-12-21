@@ -279,6 +279,19 @@ export class SubmissionRepository {
     return this.get(id)?.receipt;
   }
 
+  cancelOneQueued(conversationId: string, profileId: string, id: string, record: () => void): SubmissionReceipt | undefined {
+    return this.transaction(() => {
+      const changed = this.db.prepare(`UPDATE submissions SET status='cancelled',payload_json=NULL,
+        queue_position=NULL,last_error=NULL,updated_at=? WHERE id=? AND profile_id=? AND conversation_id=?
+        AND status='queued' AND run_id IS NULL AND recovery_required=0`)
+        .run(new Date().toISOString(), id, profileId, conversationId);
+      if (!changed.changes) return undefined;
+      record();
+      this.refreshQueuePositions();
+      return this.get(id)?.receipt;
+    });
+  }
+
   cancelQueued(conversationId: string, profileId: string): SubmissionReceipt[] {
     return this.transaction(() => {
       const rows = this.db.prepare(`SELECT id FROM submissions WHERE conversation_id=? AND profile_id=? AND status='queued'`)

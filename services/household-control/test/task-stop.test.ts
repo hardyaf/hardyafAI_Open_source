@@ -50,7 +50,7 @@ test("brain dumps use ordinary typed actions without inventing native goal-creat
   assert.equal(data.goalStartAvailable,false);assert.ok(!prompt.toolsAllow?.includes("create_goal"));
   assert.doesNotMatch(prompt.prependSystemContext,/brain.dump admission requires a durable native goal/i);
   const decision=await f.app.guard(f.binding,{toolName:"create_goal",params:{objective:"current request"}});
-  assert.equal(decision.allow,false);assert.match((decision as any).reason,/household_analysis_start/);assert.match((decision as any).reason,/household_analysis_result/);
+  assert.equal(decision.allow,false);assert.match((decision as any).reason,/Goal creation/);assert.doesNotMatch((decision as any).reason,/household_analysis_start/);
   assert.equal(f.writes(),0);
 });
 

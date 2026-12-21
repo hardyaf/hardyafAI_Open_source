@@ -1,0 +1,7 @@
+---
+name: household-source-review
+description: Check the running Hardy Home tool or published app version, inspect exact source through local Git, and submit or track an interface change on the local ticket board.
+---
+Use the workshop client at `/reference/application/tools/household-review/workshop.py`. Run `python3 "$client" refs` for the newest available Git source and `python3 "$client" versions` for the observed component versions. Run `python3 "$client" tool household_schedule_update` to inspect the exact tool implementation. Set `client=/reference/application/tools/household-review/workshop.py` in a shell first. A checkout's current branch, the read-only source tree and the software running on the appliance can differ. If an observation is pending, give the last verified revision and time. Check active tool discovery separately for the current signed speaker or scheduled job.
+
+Submit tested proposals to the existing local socket under `review/*`. Use a fresh worktree for unrelated work. Send a JSON operation on stdin to `python3 "$client" board`. Use `{"op":"list"}` for cards and `{"op":"prepare","branch":"review/my-change"}` to seal supported web changes. Attach its returned target and digest using a proposal operation with the ticket ID, current card version, branch and test summary. See `/reference/application/docs/household-planes-and-releases.md` for the other card operations. Alex can review the diff and approve the specific release at `https://192.168.1.127:8443/tickets`. Read back the release outcome before reporting deployment.

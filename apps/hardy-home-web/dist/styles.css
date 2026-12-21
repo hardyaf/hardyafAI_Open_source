@@ -58,6 +58,8 @@ label { display: block; font-size: .875rem; font-weight: 650; margin: .75rem 0 .
 .message { border: 1px solid var(--border); border-radius: 12px; max-width: min(100%, 74ch); padding: .75rem 1rem; margin: .5rem 0 1rem; overflow-wrap: anywhere; }
 .message.user { background: var(--soft); margin-left: auto; }
 .message div { white-space: pre-wrap; }
+.byline .delete-exchange { background: transparent; color: inherit; padding: .15rem .35rem; margin-left: .5rem; font: inherit; border: 0; text-decoration: underline; text-underline-offset: .18em; }
+.byline .delete-exchange:hover, #delete-project:hover { color: #a23030; background: #fff0ec; }
 .byline { display: block; color: var(--muted); margin-bottom: .35rem; }
 .empty { color: var(--muted); padding: .75rem 0; }
 .composer { flex: 0 0 auto; border-top: 1px solid var(--border); max-height: 45dvh; overflow: auto; }
@@ -201,3 +203,28 @@ details summary { cursor: pointer; }
 .simple-home :is(#people, #enable-notifications, #library-tabs, #context-field, #tags, #folder-controls, #edit, #preset-field, .row-menu-toggle, .rail-header .eyebrow),
 .simple-home .workspace[data-tasks="false"] #mode-field { display: none; }
 #voice-status { font-size: .85rem; }
+
+.workspace,.simple-home .workspace{grid-template-columns:minmax(0,1fr)}
+.workspace .chat,.workspace .library{grid-column:1}
+.workspace>.rail{position:absolute;inset:0 auto 0 0;z-index:12;width:min(360px,100%);visibility:hidden;transform:translateX(-105%);background:white;overflow-y:auto}
+.workspace[data-sidebar-open=true]>.rail{visibility:visible;transform:translateX(0)}
+.plane-body,.plane-thread{display:flex;min-height:0;min-width:0;flex:1}
+.plane-thread{flex-direction:column}
+.plane-rail{align-self:start;display:grid;gap:5px;width:64px;flex:none;justify-items:end;padding-top:6px}
+.plane-rail>button{writing-mode:vertical-rl;min-height:68px;width:44px}
+.plane-rail button{border-radius:11px 0 0 11px;color:#354aaa}
+#plane-pins{width:64px;min-height:44px;display:grid;gap:4px;border-top:1px solid var(--border);padding-top:5px}
+#plane-pins button{width:100%;min-height:44px;padding:4px;font-size:.76rem;overflow-wrap:anywhere}
+#plane-pins .pin-slot{border-style:dashed}
+.project-chip{touch-action:none;user-select:none}
+#plane-pins button[aria-pressed=true],.plane-rail button[aria-pressed=true],.project-chip[aria-pressed=true]{background:#e8ecff;color:#253988}
+.drop-here{outline:2px dashed #4056b6;outline-offset:-2px}
+#project-bar{flex:none;padding:4px 12px 10px;border-top:1px solid var(--border)}
+.project-bar-head,#plane-projects{display:flex;align-items:center;gap:6px}
+.project-bar-head h2{font-size:1rem;flex:1}
+.project-bar-head button{background:transparent;border:0;min-height:44px}
+#plane-projects{overflow-x:auto;padding-bottom:3px}
+#plane-projects button{flex:none;max-width:15rem;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+#plane-status{font-weight:400;font-size:.8rem}
+#plane-alert-list{display:grid;gap:6px;margin:.7rem 0}
+@media(max-height:530px){.plane-rail{max-height:100%;overflow-y:auto}.plane-rail>button{writing-mode:horizontal-tb;width:62px;min-height:38px}}

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { chatFileType } from "../src/platform/artifacts.ts";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import { mkdtemp, writeFile, rm, unlink, symlink } from "node:fs/promises";
@@ -40,6 +41,28 @@ test("artifacts preserve scope, exact replay and conflict semantics", async (con
   await assert.rejects(() => store.put(scope, principal, { ...input, filename: "../escape" }), /artifact_filename_invalid/);
 });
 
+test("CAD, untyped, and arbitrary binary chat files round-trip without becoming inline content", async context=>{
+  const store = new ArtifactStore({root:path.join(await workspace(context),"artifacts"),maxBytes:32});
+  await store.initialize();
+  const bytes=Buffer.from([0,255,65,34,13,10,129]);
+  for(const [filename,type,expected] of [
+    ["BASIC_RAIL.stp","model/step","model/step"],["m.stl","MODEL/STL; version=1","model/stl"],
+    ["drawing.step","","application/octet-stream"],["new.3mf","application/vnd.ms-package.3dmanufacturing-3dmodel+xml","application/octet-stream"],
+    ["notes","model/test\r\nx-header: 1","application/octet-stream"],["one.fcstd","application/x-freecad","application/octet-stream"],
+  ]){
+    const mimeType=chatFileType(type);
+    assert.equal(mimeType,expected);
+    const saved=await store.put(scope,principal,{filename,bytes,mimeType,kind:"input"});
+    const same=await store.read(saved.id,principal);
+    assert.deepEqual(same.bytes,bytes);assert.equal(same.metadata.filename,filename);
+    assert.match(artifactResponseHeaders(saved)["Content-Disposition"],/^attachment/);
+    await assert.rejects(store.read(saved.id,{profileId:"natasha",canReadHousehold:true}),/artifact_not_found/);
+  }
+  assert.equal(chatFileType(undefined),"application/octet-stream");
+  await assert.rejects(store.put(scope,principal,{...input,mimeType:"image/jpeg",bytes}),/artifact_media_mismatch/);
+  await assert.rejects(store.put(scope,principal,{...input,mimeType:chatFileType(""),bytes:Buffer.alloc(33)}),/artifact_too_large/);
+});
+
 test("artifact downloads contain active content and do not follow a replaced content link", async (context) => {
   const directory = await workspace(context);
   const root = path.join(directory, "artifacts");
@@ -66,13 +89,16 @@ test("native profile validation rejects host access inherited through defaults",
     image, sandboxUser: "1001:1001",
   });
   const configPath = path.join(directory, "openclaw.json");
-  const config = { agents: { defaults: { model: { primary: "ollama/gpt-oss:20b", fallbacks: [] }, sandbox: { docker: { binds: [] as string[] } } }, entries } };
+  const config = { agents: { defaults: { model: { primary: "strata/qwen4-35b-a3b-256k", fallbacks: [] }, sandbox: { docker: { binds: [] as string[] } } }, entries } };
   await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
   const policies = new NativeExecutionPolicies({ configPath, image });
   await policies.assertReady("household-analysis");
+  for (const primary of ["ollama/gpt-oss:20b", "ollama/qwen3.8:27b-q4_K_M"]) {
+    assert.throws(()=>policies.assertProfile("household-analysis",{agents:{defaults:{model:primary},entries}}),/restricted_runtime_unavailable/);
+  }
   const missingPublisher=structuredClone(entries);
   missingPublisher["household-analysis"].tools.allow=missingPublisher["household-analysis"].tools.allow.filter(name=>name!=="household_analysis_publish_output");
-  assert.throws(()=>policies.assertProfile("household-analysis",{agents:{defaults:{model:"ollama/gpt-oss:20b"},entries:missingPublisher}}),/restricted_runtime_unavailable/);
+  assert.throws(()=>policies.assertProfile("household-analysis",{agents:{defaults:{model:"strata/qwen4-35b-a3b-256k"},entries:missingPublisher}}),/restricted_runtime_unavailable/);
   const missingSandboxPublisher=structuredClone(config);
   const sandboxTools=missingSandboxPublisher.agents.entries["household-analysis"].tools.sandbox.tools;
   sandboxTools.allow=sandboxTools.allow.filter(name=>name!=="household_analysis_publish_output");
@@ -87,7 +113,7 @@ test("internal execution cannot bypass parent admission or consume another task 
   const directory = await workspace(context);
   const image = "sha256:" + "b".repeat(64);
   const configPath = path.join(directory, "openclaw.json");
-  await writeFile(configPath, JSON.stringify({ agents: { defaults: { model: "ollama/gpt-oss:20b" }, entries: buildNativeExecutionProfiles({
+  await writeFile(configPath, JSON.stringify({ agents: { defaults: { model: "strata/qwen4-35b-a3b-256k" }, entries: buildNativeExecutionProfiles({
     analysisWorkspace: path.join(directory, "analysis"), diagnosticWorkspace: path.join(directory, "diagnostic"), image, sandboxUser: "1001:1001",
   }) } }), { mode: 0o600 });
   const store = new ArtifactStore({ root: path.join(directory, "artifacts") });

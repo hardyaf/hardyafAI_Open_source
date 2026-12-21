@@ -150,7 +150,7 @@ test("real Slice3 generator refuses active-domain authority collisions and paths
 test("Slice3 preparation fills missing bounded attachment fields and preserves helper model",{skip:!supported},async()=>{
   const f=await fixture();try{
     const native=JSON.parse(await readFile(f.files.native,"utf8"));native.tools={sessions_spawn:{attachments:{enabled:true}}};
-    native.agents.entries["household-analysis"]={model:{primary:"ollama/fixture-local",fallbacks:[]}};
+    native.agents.entries["household-analysis"]={model:{primary:"strata/qwen4-35b-a3b-256k",fallbacks:[]}};
     await writeFile(f.files.native,JSON.stringify(native)+"\n",{mode:0o600});f.run();
     const saved=JSON.parse(await readFile(f.files.nativeOutput,"utf8"));
     assert.deepEqual(saved.tools.sessions_spawn.attachments,{enabled:true,maxFiles:32,maxTotalBytes:16777216,maxFileBytes:16777216,retainOnSessionKeep:true});

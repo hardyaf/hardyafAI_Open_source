@@ -34,6 +34,10 @@ internal class SignedHouseholdTransport(private val identity: DeviceIdentityStor
     suspend fun transcribeDictation(audio: ByteArray): SignedResponse =
         requestBytes("POST", "/v1/dictation", audio, "audio/mp4", 512 * 1024, 330_000)
 
+    suspend fun householdStatus(): JSONObject =
+        requestBytes("GET", "/v1/household/status", null, "application/json", 2 * 1024 * 1024, 4_000)
+            .requireSuccess().json()
+
     suspend fun uploadReceipt(id: String, photo: ByteArray): SignedResponse =
         requestBytes("PUT", "/v1/receipt-captures/" + encode(id), photo, "image/jpeg", 512 * 1024, 120_000)
 
@@ -53,11 +57,11 @@ internal class SignedHouseholdTransport(private val identity: DeviceIdentityStor
         val base = URI(identity.serverUrl)
         require(base.scheme in setOf("https", "http") && base.host != null && base.userInfo == null && base.rawQuery == null && base.rawFragment == null)
         val bytes = body ?: ByteArray(0)
-        val connection = URI(identity.serverUrl.trimEnd('/') + path).toURL().openConnection() as HttpURLConnection
+        val connection = URI(base.toString().trimEnd('/') + path).toURL().openConnection() as HttpURLConnection
         connection.instanceFollowRedirects = false
         connection.useCaches = false
         connection.requestMethod = method
-        connection.connectTimeout = 15_000
+        connection.connectTimeout = minOf(15_000, readTimeoutMs)
         connection.readTimeout = readTimeoutMs
         connection.setRequestProperty("Accept", "application/json, image/*, application/pdf, text/plain, text/csv")
         connection.setRequestProperty("Cache-Control", "no-store")

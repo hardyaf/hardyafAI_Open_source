@@ -1,3 +1,4 @@
+import { steeringMessages, steeringRow, steeringTarget, type SteeringRequest, type SteeringState } from "./chat-steering.ts";
 import { canSpeak, familyRoute, ownsChat } from "./family-routing.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { buildCancellationLineage } from "./native-cancel-lineage.ts";
@@ -7,7 +8,7 @@ import type {
   ChatMessage, Conversation, ConversationActivity, FamilyProfile, HouseholdAgentAdapter, HouseholdAgentEvent,
   HouseholdConversationContext, HouseholdGoalMutation, HouseholdGoalMutationResult,
   HouseholdCheckpoint, HouseholdCheckpointUpdate,
-  HouseholdSnapshot, PromptPreset, SubmissionReceipt,
+  HouseholdSnapshot, HouseholdAgentRunState, PromptPreset, SubmissionReceipt,
 } from "./domain.ts";
 import type { HouseholdStoreApi, HouseholdSubmissionArgs } from "./household-store.ts";
 import type { HouseholdDatabase } from "./database.ts";
@@ -34,7 +35,14 @@ export type DeliveryOptions = {
   sourceSettlement?: (input:SourceSettlementInput)=>Promise<SourceQuestionSettlement|null>;
 };
 
+import { HouseholdPlanes, systemPlane } from "./household-planes.ts";
 export class SqliteHouseholdStore implements HouseholdStoreApi {
+  private readonly planes:HouseholdPlanes;
+  openPlanes(profile:FamilyProfile){return this.planes.open(this.organizationProfile(profile));}
+  changeProject(profile:FamilyProfile,id:string,action:string,index?:number){
+    if(action==="private"&&this.organization.hasUnsettled(id))throw new ConversationOrganizationError("conversation_active",409);
+    return this.planes.change(this.organizationProfile(profile),id,action,index);
+  }
   readonly maxActiveRuns: number;
   readonly adapterMode: HouseholdAgentAdapter["mode"];
   private readonly database: HouseholdDatabase;
@@ -56,6 +64,7 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
   constructor(database: HouseholdDatabase, adapter: HouseholdAgentAdapter, options: DeliveryOptions = {}) {
     this.database = database;
     this.organization=new ConversationOrganizationRepository(database.domainConnection());
+    this.planes=new HouseholdPlanes(database,chat=>adapter.ensureConversation(chat));
     this.controls = new ExecutionAuthorityRepository(database.domainConnection());
     this.adapter = adapter;
     this.adapterMode = adapter.mode;
@@ -131,6 +140,20 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
     this.probeBackoff.set(id,{ failures,nextAt:Date.now()+Math.min(300_000,2_000*2**failures) });
   }
 
+  private async observeSubmission(active:StoredSubmission,conversation:Conversation):Promise<HouseholdAgentRunState> {
+    const runId=active.receipt.runId??active.receipt.submissionId;
+    const origin=active.taskContext?.origin;
+    if(origin?.kind==="scheduled"){
+      const binding=this.controls.get(conversation.sessionKey);
+      if(!this.adapter.getScheduledRunState || !origin.jobId || !binding?.sessionId || binding.agentId!==conversation.agentId ||
+         binding.parentSessionKey || binding.rootSessionKey!==conversation.sessionKey || binding.sourceId!==active.receipt.submissionId || binding.runId!==runId)
+        return {status:"unknown" as const,runId,updatedAt:null};
+      return this.adapter.getScheduledRunState(conversation,origin.jobId,binding.sessionId,runId,active.createdAt);
+    }
+    if(active.taskContext?.independentTopicOf && this.adapter.getExactRunState)return this.adapter.getExactRunState(conversation,runId);
+    return this.adapter.getRunState(conversation,runId,active.taskContext?.independentTopicOf?undefined:active.receipt.goalId??undefined);
+  }
+
   private async runMaintenance(): Promise<void> {
     this.lastCycleError = null;
     try {
@@ -145,10 +168,25 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
         const conversation = this.database.getConversation(active.receipt.conversationId);
         if (!conversation) continue;
         try {
-          const state = active.taskContext?.independentTopicOf&&this.adapter.getExactRunState
-            ? await this.adapter.getExactRunState(conversation,active.receipt.runId??active.receipt.submissionId)
-            : await this.adapter.getRunState(conversation,active.receipt.runId ?? active.receipt.submissionId,active.taskContext?.independentTopicOf?undefined:active.receipt.goalId ?? undefined);
+          const state=await this.observeSubmission(active,conversation);
           if (state.status === "unknown") { this.deferProbe(active.receipt.submissionId); continue; }
+          // A finished cron execution can outlive its ephemeral chat session.
+          if (active.taskContext?.origin?.kind === "scheduled" && state.sessionId &&
+              ["complete", "failed", "cancelled"].includes(state.status)) {
+            const fresh = this.database.submissions.get(active.receipt.submissionId);
+            const binding = this.controls.get(conversation.sessionKey);
+            if (fresh?.receipt.status !== "running" || !fresh.receipt.runId ||
+                fresh.receipt.runId !== state.runId || fresh.receipt.runId !== active.receipt.runId ||
+                binding?.sourceId !== fresh.receipt.submissionId || binding.runId !== state.runId ||
+                binding.sessionId !== state.sessionId || binding.parentSessionKey ||
+                binding.rootSessionKey !== conversation.sessionKey || binding.agentId !== conversation.agentId ||
+                !state.updatedAt || Date.parse(state.updatedAt) < Date.parse(fresh.createdAt)) continue;
+            const receipt = this.database.submissions.reconcile(fresh.receipt.submissionId,
+              state.status as "complete" | "failed" | "cancelled", state.runId);
+            this.probeBackoff.delete(fresh.receipt.submissionId);
+            if (receipt) { this.refreshProfile(receipt.profileId); this.publish(receipt); }
+            continue;
+          }
           this.probeBackoff.delete(active.receipt.submissionId);
           let current=this.database.submissions.get(active.receipt.submissionId);
           if(!current||!["running","dispatching"].includes(current.receipt.status)&&!current.recoveryRequired)continue;
@@ -380,6 +418,7 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
   }
 
   updateConversationMetadata(profile: FamilyProfile, id: string, title: string, tags?: string[]): Conversation | undefined {
+    if(systemPlane(id))return;
     const conversation = this.ownedConversation(profile, id);
     if(!conversation||!this.database.updateConversationMetadata(conversation,title,tags))return;
     return this.getConversation(profile,id);
@@ -400,7 +439,32 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
     this.organization.place(current.id,id,folderId);
     return this.getConversation(current,id);
   }
+  async deleteExchange(profile:FamilyProfile,id:string,messageId:string,originDeviceId?:string):Promise<boolean>{
+    const current=this.organizationProfile(profile);
+    const chat=this.getConversation(current,id);
+    if(!chat)return false;
+    const db=this.database.domainConnection();
+    // Use the native send identity, never text, timestamps or a client-supplied range.
+    const row=(await this.adapter.listMessages(chat)).find(m=>m.id===messageId && m.role==="user");
+    const actor=this.organizationProfile(profile);
+    const latest=this.getConversation(actor,id);
+    const device=originDeviceId?this.database.getDevice(originDeviceId):null;
+    if(originDeviceId&&(!device||device.status!=="active"||device.deviceKind!=="personal"||device.profileId!==actor.id))
+      throw new ConversationOrganizationError("conversation_not_allowed",403);
+    if(!row?.exchangeSource||!latest||latest.sessionKey!==chat.sessionKey)return false;
+    const source=db.prepare("SELECT status,recovery_required FROM submissions WHERE conversation_id=? AND id=? AND profile_id=?")
+      .get(id,row.exchangeSource,actor.id);
+    if(!source)return false;
+    if(source.recovery_required||!["complete","failed","cancelled"].includes(String(source.status)))
+      throw new ConversationOrganizationError("exchange_active",409);
+    const result=db.prepare("INSERT OR IGNORE INTO hidden_exchanges(conversation_id,submission_id,message_id,profile_id,hidden_at) VALUES(?,?,?,?,?)")
+      .run(id,row.exchangeSource,messageId,actor.id,new Date().toISOString());
+    if(result.changes)this.handleAgentEvent({sessionKey:chat.sessionKey,runId:null,phase:"changed"});
+    return true;
+  }
+
   async deleteConversation(profile:FamilyProfile,id:string,originDeviceId?:string):Promise<boolean>{
+    if(systemPlane(id))throw new ConversationOrganizationError("permanent_household_plane",409);
     const current=this.organizationProfile(profile),before=this.database.getConversation(id);
     if(!before||!ownsChat(current,before))return false;
     const assertCurrent=()=>{
@@ -427,13 +491,141 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
     return true;
   }
 
+  private stopTargets(profile: FamilyProfile) {
+    const admin = profile.role === "admin" && profile.capabilities.includes("manageAccess");
+    return this.database.domainConnection().prepare(`SELECT s.id,s.profile_id,s.conversation_id,s.status,
+        s.run_id,s.goal_id,s.recovery_required,c.title,c.audience
+      FROM submissions s JOIN conversations c ON c.id=s.conversation_id
+      WHERE (s.status IN ('running','dispatching','queued') OR s.recovery_required=1)
+        AND (s.profile_id=? OR c.agent_id='main' AND (?=1 OR c.audience='household' AND ?=1))
+      ORDER BY CASE s.status WHEN 'queued' THEN 0 ELSE 1 END,s.created_at,s.id`)
+      .all(profile.id,admin?1:0,profile.capabilities.includes("viewHouseholdStatus")?1:0);
+  }
+
+  workStatus(profile: FamilyProfile) {
+    const rows = this.stopTargets(profile);
+    const work = rows.map(row => {
+      const state = row.recovery_required ? "Recovering" : row.status === "queued" ? "Queued" : "Working";
+      const title = row.profile_id !== profile.id && row.audience === "private" ? "Private task" : row.title;
+      return state + " · " + title;
+    });
+    const ids = rows.map(r => [r.id,r.profile_id,r.conversation_id,r.run_id,r.goal_id,r.status,r.recovery_required]);
+    return {work,stopSnapshot: rows.length && profile.role !== "child" ? hash(JSON.stringify([profile.id,ids])) : null};
+  }
+
+  async stopWork(profile: FamilyProfile, deviceId: string, snapshot: string, operationId: string) {
+    const actor = () => {
+      const member = this.database.getProfile(profile.id), device = this.database.getDevice(deviceId);
+      if (!member || member.role === "child" || !member.capabilities.includes("chat") ||
+          !member.capabilities.includes("viewHouseholdStatus") || device?.status !== "active" ||
+          device.deviceKind !== "personal" || device.profileId !== member.id) throw admissionError("delivery_authorization_revoked",403);
+      return member;
+    };
+    const member = actor();
+    if (this.workStatus(member).stopSnapshot !== snapshot) throw admissionError("work_changed_refresh_status");
+    const rows = this.stopTargets(member);
+    const issuedAtMs = Date.now();
+    let stopped = 0, unconfirmed = 0;
+    for (const item of rows) {
+      const id = String(item.id), conversationId = String(item.conversation_id), owner = String(item.profile_id);
+      const op = "status-stop-" + hash(JSON.stringify([operationId,profile.id,id,snapshot]));
+      try {
+        const current = actor();
+        if (!this.stopTargets(current).some(r => r.id === id && r.run_id === item.run_id && r.goal_id === item.goal_id &&
+            r.status === item.status && r.recovery_required === item.recovery_required)) { unconfirmed++; continue; }
+        if (item.status === "queued" && !item.recovery_required) {
+          const receipt = this.database.submissions.cancelOneQueued(conversationId,owner,id,() =>
+            this.controls.recordControl(op,conversationId,{actor:profile.id,snapshot,id},{cancelled:true}));
+          if (!receipt) { unconfirmed++; continue; }
+          this.publish(receipt);
+          this.refreshProfile(owner);
+        } else if (item.run_id && item.status === "running" && !item.recovery_required) {
+          const validate = () => {
+            const fresh = actor();
+            if (fresh.id !== owner && !(fresh.role === "admin" && fresh.capabilities.includes("manageAccess")) &&
+                this.database.getConversation(conversationId)?.audience !== "household") throw admissionError("delivery_authorization_revoked",403);
+          };
+          const result = await this.cancelTarget(current,conversationId,{operationId:op,issuedAtMs,runId:String(item.run_id),
+            ...(item.goal_id?{goalId:String(item.goal_id)}:{})},deviceId,{sourceId:id,owner,validate});
+          if (!result?.cancelled) { unconfirmed++; continue; }
+        } else { unconfirmed++; continue; }
+        stopped++;
+      } catch { unconfirmed++; }
+    }
+    this.wake();
+    return {stopped,unconfirmed};
+  }
+
+  steeringTarget(profile:FamilyProfile, conversationId:string) {
+    const chat=this.getConversation(profile,conversationId);
+    if(!chat || !canSpeak(profile,chat))return null;
+    return steeringTarget(this.database.domainConnection(),conversationId,profile.id)?.run_id ?? null;
+  }
+
+  async steer(profile:FamilyProfile, conversationId:string, request:SteeringRequest, deviceId:string) {
+    const db=this.database.domainConnection();
+    const checkAccess=()=>{
+      const chat=this.getConversation(profile,conversationId), device=this.database.getDevice(deviceId);
+      if(!chat || !canSpeak(profile,chat) || device?.profileId!==profile.id || device.status!=="active" || device.deviceKind!=="personal")
+        throw admissionError("conversation_not_found",404);
+      return chat;
+    };
+    const replay=()=>{
+      const row=steeringRow(db,request.operationId);
+      if(!row)return;
+      if(row.speaker_id!==profile.id || row.conversation_id!==conversationId || row.text!==request.text || row.run_id!==request.runId)
+        throw admissionError("steering_operation_conflict");
+      return {state:row.state};
+    };
+    const chat=checkAccess(),prior=replay();
+    if(prior)return prior;
+    const source=steeringTarget(db,conversationId,profile.id);
+    if(source?.run_id!==request.runId)return {state:"ended" as const};
+    const observed=await this.adapter.getRunState(chat,request.runId);
+    checkAccess();
+    const concurrent=replay();
+    if(concurrent)return concurrent;
+    if(observed.status==="unknown")throw admissionError("steering_state_unavailable",503);
+    let state:SteeringState="waiting";
+    if(observed.status!=="running" || observed.runId!==request.runId || steeringTarget(db,conversationId,profile.id)?.id!==source.id)state="ended";
+    db.prepare(`INSERT INTO chat_steering(operation_id,source_id,conversation_id,speaker_id,device_id,run_id,text,state,created_at)
+      SELECT ?,id,conversation_id,profile_id,?,?,?,CASE WHEN status='running' AND run_id=? AND recovery_required=0 THEN ? ELSE 'ended' END,?
+      FROM submissions WHERE id=? AND profile_id=? AND conversation_id=? ON CONFLICT(operation_id) DO NOTHING`)
+      .run(request.operationId,deviceId,request.runId,request.text,request.runId,state,new Date().toISOString(),source.id,profile.id,conversationId);
+    return replay() ?? {state:"ended" as const};
+  }
+
   async listMessages(profile: FamilyProfile, conversationId: string): Promise<ChatMessage[] | undefined> {
     const conversation = this.getConversation(profile,conversationId);
     if(!conversation)return;
     const messages=await this.adapter.listMessages(conversation);
     const historical = this.database.retainedHistory(conversation);
     const previous = historical ? await this.adapter.listMessages(historical) : [];
-    return this.getConversation(profile,conversationId) ? [...previous.map(message=>({...message,id:"retained:"+message.id})),...messages] : undefined;
+    if(!this.getConversation(profile,conversationId))return;
+    const history=[...previous.map(message=>({...message,id:"retained:"+message.id,exchangeSource:undefined})),...messages];
+    const db=this.database.domainConnection();
+    const waiting=db.prepare("SELECT DISTINCT run_id FROM chat_steering WHERE conversation_id=? AND state='waiting'").all(conversationId);
+    for(const row of waiting){
+      const runId=String(row.run_id);
+      try {
+        const state=await this.adapter.getRunState(conversation,runId);
+        if(state.runId===runId && ["complete","cancelled","failed"].includes(state.status))
+          db.prepare("UPDATE chat_steering SET state='ended' WHERE conversation_id=? AND run_id=? AND state='waiting'").run(conversationId,runId);
+      } catch { /* A transient disconnect does not prove the run ended. */ }
+    }
+    if(!this.getConversation(profile,conversationId))return;
+    const steering=steeringMessages(db,conversationId);
+    const hidden=new Set(db.prepare("SELECT submission_id FROM hidden_exchanges WHERE conversation_id=?").all(conversationId).map(r=>r.submission_id));
+    const mine=new Set(db.prepare("SELECT id FROM submissions WHERE conversation_id=? AND profile_id=? AND status IN ('complete','failed','cancelled') AND recovery_required=0")
+      .all(conversationId,profile.id).map(r=>r.id));
+    const visible:ChatMessage[]=[];
+    for(const {exchangeSource,...message} of history){
+      if(exchangeSource&&hidden.has(exchangeSource))continue;
+      if(exchangeSource&&message.role==="user"&&mine.has(exchangeSource))message.canDeleteExchange=true;
+      visible.push(message);
+    }
+    if(!steering.length)return visible;
+    return [...visible,...steering].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
   }
 
   private enqueue(profile: FamilyProfile, conversation: Conversation, submissionId: string, payload: SubmissionPayload, originDeviceId?: string): SubmissionReceipt {
@@ -600,17 +792,23 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
   }
 
   /** Cancellation addresses an immutable observed target. Late retries never retarget a newer goal/run. */
-  async cancelTarget(profile:FamilyProfile,conversationId:string,operation:CancelOperation,originDeviceId?:string):Promise<{cancelled:boolean;replayed:boolean;goalId?:string;runId?:string}|undefined>{
-    const conversation=this.ownedConversation(profile,conversationId),current=this.database.getProfile(profile.id);
+  async cancelTarget(profile:FamilyProfile,conversationId:string,operation:CancelOperation,originDeviceId?:string,work?:{sourceId:string;owner:string;validate:()=>void}):Promise<{cancelled:boolean;replayed:boolean;goalId?:string;runId?:string}|undefined>{
+    const conversation=work?this.database.getConversation(conversationId):this.ownedConversation(profile,conversationId),current=this.database.getProfile(profile.id);
     if(!conversation || !current)return undefined;
     if(current.role==="child")throw admissionError("goal_control_not_allowed",403);
     const assertCurrent=()=>{
       const fresh=this.database.getProfile(profile.id);
-      if(!this.ownedConversation(profile,conversationId)||!fresh||fresh.role==="child")throw admissionError("delivery_authorization_revoked",403);
+      work?.validate();
+      if(!fresh || fresh.role==="child" || !work && !this.ownedConversation(profile,conversationId))throw admissionError("delivery_authorization_revoked",403);
       if(originDeviceId){const device=this.database.getDevice(originDeviceId);if(!device||device.status!=="active"||device.profileId!==profile.id)throw admissionError("delivery_authorization_revoked",403);}
     };
     assertCurrent();
-    const request={profileId:profile.id,operationId:operation.operationId,issuedAtMs:operation.issuedAtMs,
+    if (work) {
+      const receipt=this.database.submissions.get(work.sourceId)?.receipt;
+      if (!receipt || receipt.conversationId!==conversationId || receipt.profileId!==work.owner ||
+          receipt.runId!==operation.runId || receipt.status!=="running") throw admissionError("cancel_target_conflict");
+    }
+    const request={profileId:profile.id,...(work?{sourceId:work.sourceId}:{}),operationId:operation.operationId,issuedAtMs:operation.issuedAtMs,
       ...(operation.goalId?{goalId:operation.goalId}:{}),...(operation.runId?{runId:operation.runId}:{})};
     const replay=this.controls.control(operation.operationId,conversationId,request) as {cancelled:boolean;goalId?:string;runId?:string}|null;
     if(replay)return {...replay,replayed:true};
@@ -622,7 +820,7 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
     const native=await this.adapter.getContext(conversation);assertCurrent();
     const parentGrant=this.controls.get(conversation.sessionKey),source=parentGrant?this.database.submissions.get(parentGrant.sourceId):undefined;
     const childGrants=parentGrant?this.controls.childrenForSource(conversation.sessionKey,parentGrant.sourceId):[];
-    const lineage=!operation.goalId?buildCancellationLineage(conversation,native,source&&source.receipt.profileId===profile.id?
+    const lineage=!operation.goalId?buildCancellationLineage(conversation,native,source&&source.receipt.profileId===(work?.owner??profile.id)?
       {id:source.receipt.submissionId,runId:source.receipt.runId??null,status:source.receipt.status}:undefined,parentGrant,childGrants,operation.runId):null;
     if(operation.goalId&&native.goal?.id!==operation.goalId || operation.runId&&native.runId!==operation.runId&&!lineage)throw admissionError("cancel_target_conflict");
     const parentFingerprint=canonicalJson(parentGrant),childrenFingerprint=canonicalJson(childGrants);
@@ -633,11 +831,11 @@ export class SqliteHouseholdStore implements HouseholdStoreApi {
     if(lineage)await adapter.cancelTarget(conversation,target,admission,lineage);
     else await adapter.cancelTarget(conversation,target,admission);
     admission();
-    for(const receipt of this.database.submissions.cancelTargeted(conversationId,profile.id,operation))this.publish(receipt);
+    for(const receipt of this.database.submissions.cancelTargeted(conversationId,work?.owner??profile.id,operation))this.publish(receipt);
     const result={cancelled:true,...(operation.goalId?{goalId:operation.goalId}:{}),...(target.runId?{runId:target.runId}:{})};
     try{this.controls.recordControl(operation.operationId,conversationId,request,result);}
-    catch(error){const committed=this.controls.control(operation.operationId,conversationId,request) as typeof result|null;if(!committed)throw error;this.refreshProfile(profile.id);return {...committed,replayed:true};}
-    this.refreshProfile(profile.id);this.wake();return {...result,replayed:false};
+    catch(error){const committed=this.controls.control(operation.operationId,conversationId,request) as typeof result|null;if(!committed)throw error;this.refreshProfile(work?.owner??profile.id);return {...committed,replayed:true};}
+    this.refreshProfile(work?.owner??profile.id);this.wake();return {...result,replayed:false};
   }
 
   async cancel(profile: FamilyProfile, conversationId: string, runId?: string): Promise<boolean> {

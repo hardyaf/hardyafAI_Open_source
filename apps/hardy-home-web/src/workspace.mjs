@@ -89,7 +89,6 @@ export function createWorkspace({ api, context, element, media, notice, showErro
         if (task.goalId) buttons.append(
           action(paused ? 'Resume' : 'Pause', () => control(task, paused ? 'resume' : 'pause'), locked),
           action('Finish goal', () => control(task, 'complete'), locked));
-        buttons.append(action('Stop task', () => control(task, 'cancel'), locked));
         details.append(buttons);
       }
       parts.push(details);

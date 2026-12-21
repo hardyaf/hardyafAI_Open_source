@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { ConnectionsError, fields, googleAccess, googleService, householdCalendarPreset, object, string } from "./contracts.ts";
+import { ConnectionsError, fields, googleAccess, googleServices, hasService, householdCalendarPreset, object, string } from "./contracts.ts";
 import { ConnectionRepository } from "./repository.ts";
 import { PlaidStore } from "./plaid-store.ts";
 import type { DomainConfiguration } from "../domain-runtime/configuration.ts";
@@ -20,7 +20,7 @@ function isBankOwner(row:Destination, actor:string) {
 export function destinationAccess(row:Destination, actor:string) {
   const owner=row.ownerProfileId===actor;
   if(row.service==="bank")return {read:isBankOwner(row,actor),write:false};
-  if(row.service==="gmail")return {read:owner,write:false};
+  if(row.service==="gmail")return {read:owner,write:owner && row.writable};
   return {read:owner || row.familyRead,write:row.writable && (owner || row.familyWrite && row.familyRead)};
 }
 function publicView(row:Destination, actor:string) {
@@ -39,8 +39,6 @@ export class DestinationCatalog {
     this.db=db; this.config=config;
     this.google=new ConnectionRepository(db);
     this.bank=new PlaidStore(db);
-    db.exec(`CREATE TABLE IF NOT EXISTS connection_destinations (
-      source_id TEXT NOT NULL, target TEXT NOT NULL, policy TEXT NOT NULL, PRIMARY KEY(source_id,target))`);
   }
   private rows():Destination[] {
     const out:Destination[]=[];
@@ -49,22 +47,27 @@ export class DestinationCatalog {
       const key=String(row.source_id), entries=policies.get(key)??new Map<string,Policy>();
       entries.set(String(row.target),JSON.parse(String(row.policy))); policies.set(key,entries);
     }
-    function add(sourceId:string,target:string,base:Pick<Destination,"ownerProfileId"|"label"|"service"|"account"|"preset"|"status"|"writable">,primary=false){
+    const add = (sourceId:string,target:string,base:Pick<Destination,"ownerProfileId"|"label"|"service"|"account"|"preset"|"status"|"writable">,primary=false)=>{
       const suffix=createHash("sha256").update(JSON.stringify([sourceId,target])).digest("hex").slice(0,32);
       out.push({...base,sourceId,target,connectionId:primary?sourceId:"destination-"+suffix,aliases:[],purpose:"",
-        familyRead:base.service==="calendar",familyWrite:false,jointOwners:[],...policies.get(sourceId)?.get(target)});
+        familyRead:base.service==="calendar" && (base.preset!=="google_account" || target===this.config.calendarId && base.account?.toLowerCase()===this.config.account.toLowerCase() && base.ownerProfileId===this.config.householdCalendarOwnerProfileId),familyWrite:false,jointOwners:[],...policies.get(sourceId)?.get(target)});
     }
     for(const {id} of this.db.prepare("SELECT id FROM profiles").all()){
       const owner=String(id);
       for(const row of this.google.list(owner)){
-        const service=googleService(row.preset);
-        if(row.kind!=="google"||!service)continue;
-        const designated=householdCalendarPreset(row.preset);
-        if(designated && (owner!==this.config.householdCalendarOwnerProfileId || row.account?.toLowerCase()!==this.config.account.toLowerCase()))continue;
-        const target=service==="gmail"?"mailbox":designated?this.config.calendarId:"primary";
-        const base={service,ownerProfileId:owner,label:row.label,account:row.account,preset:row.preset!,status:row.status,writable:googleAccess(row)==="write"};
-        add(row.id,target,base,true);
-        if(service==="calendar"&&!designated)for(const extra of policies.get(row.id)?.keys()??[])if(extra!==target)add(row.id,extra,base);
+        if (row.kind !== "google") continue;
+        for (const service of googleServices.filter(service => row.preset==="google_account" || hasService(row,service))) {
+          const family = owner === this.config.householdCalendarOwnerProfileId && row.account?.toLowerCase() === this.config.account.toLowerCase();
+          const legacyFamily = householdCalendarPreset(row.preset);
+          if (legacyFamily && !family) continue;
+          const target = service === "gmail" ? "mailbox" : legacyFamily ? this.config.calendarId : "primary";
+          const base = {service,ownerProfileId:owner,label:row.label,account:row.account,preset:row.preset!,status:row.status,writable:row.preset==="google_account" || googleAccess(row,service)==="write"};
+          add(row.id,target,base,true);
+          if (service !== "calendar" || legacyFamily) continue;
+          const extra = new Set(policies.get(row.id)?.keys());
+          if (family && row.preset === "google_account") extra.add(this.config.calendarId);
+          for (const calendar of extra) if (calendar !== target && calendar !== "mailbox") add(row.id,calendar,base);
+        }
       }
       for(const link of this.bank.links(owner,"production")){
         for(const account of link.accounts)add(link.id,account.accountId,{service:"bank",ownerProfileId:owner,label:link.label+" · "+account.name+(account.mask?" · ••"+account.mask:""),
@@ -84,7 +87,7 @@ export class DestinationCatalog {
     fields(req,["sourceId","target","aliases","purpose","familyRead","familyWrite","jointOwners"]);
     const sourceId=string(req.sourceId,128),target=string(req.target,1024);
     const owned=this.rows().filter(r=>r.ownerProfileId===owner);
-    const parent=owned.find(r=>r.sourceId===sourceId&&r.ownerProfileId===owner);
+    const parent=owned.find(r=>r.sourceId===sourceId&&r.target===target) ?? owned.find(r=>r.sourceId===sourceId&&r.service==="calendar"&&target!=="mailbox");
     if(!parent)throw new ConnectionsError("connection_not_available",404);
     const exists=owned.some(r=>r.sourceId===sourceId&&r.target===target&&r.ownerProfileId===owner);
     if(!exists && (parent.service!=="calendar" || householdCalendarPreset(parent.preset)))throw new ConnectionsError("connection_target_not_allowed",403);
@@ -104,6 +107,12 @@ export class DestinationCatalog {
   }
   resolve(actor:string,service:Service,id:unknown,target:unknown,write:boolean,allowRefreshing=false) {
     const view=this.rows().filter(r=>r.service===service&&destinationAccess(r,actor).read);
+    const account = view.find(row => row.preset==="google_account" && row.ownerProfileId===actor && row.sourceId===id && row.connectionId===id);
+    if (service==="calendar" && account && typeof target==="string" && target!==account.target) {
+      const calendar=calendarId(target);
+      if (account.status!=="connected" && !(allowRefreshing && account.status==="unknown")) throw new ConnectionsError("connection_not_available",409);
+      return {...account,target:calendar};
+    }
     const rows=view.filter(r=>(r.connectionId===id||r.sourceId===id&&r.target===target) && (target===undefined||target===r.target));
     if(rows.length!==1||write&&!destinationAccess(rows[0],actor).write)throw new ConnectionsError("connection_destination_not_allowed",403);
     const row=rows[0];

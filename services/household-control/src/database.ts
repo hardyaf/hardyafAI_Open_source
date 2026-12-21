@@ -1,3 +1,4 @@
+import { steeringSchema } from "./chat-steering.ts";
 import { familyRoute } from "./family-routing.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -12,6 +13,7 @@ import type {
   SubmissionReceipt,
 } from "./domain.ts";
 import { presets as seedPresets, profiles as seedProfiles } from "./mock-data.ts";
+import { capabilitySchema } from "./domains/scheduling/capability.ts";
 import { executionAuthorityMigration } from "./request-context.ts";
 import { SubmissionRepository } from "./submission-repository.ts";
 import { contactsMigrationSql } from "./domains/contacts/schema.ts";
@@ -234,6 +236,10 @@ export class HouseholdDatabase {
       this.db.exec(deviceEffectsMigrationSql);
       this.db.exec("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (6,datetime('now')); ");
       this.db.exec(connectionMetadataMigration);
+      if(!this.db.prepare("PRAGMA table_info(credential_connections)").all().some(row=>row.name==="pending_credential_digest"))
+        this.db.exec("ALTER TABLE credential_connections ADD COLUMN pending_credential_digest TEXT");
+      this.db.exec(capabilitySchema);
+      this.db.exec(steeringSchema);
       this.db.exec("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES (7,datetime('now')); ");
       if(!conversationColumns.has("deleted_at"))this.db.exec("ALTER TABLE conversations ADD COLUMN deleted_at TEXT");
       this.db.exec(conversationOrganizationMigration);
@@ -372,13 +378,17 @@ export class HouseholdDatabase {
     return row ? {...chat,agentId:String(row.agent_id),sessionKey:String(row.session_key)} : undefined;
   }
 
-  scheduledOrigin(key: string): Conversation | undefined {
+  scheduledOrigin(key: string,includeRetired=false): Conversation | undefined {
     const chat = this.findConversationBySessionKey(key);
     if (chat) return chat;
     const marker = key.indexOf("hardy-home:");
+    if(includeRetired){
+      const row=this.db.prepare("SELECT * FROM conversations WHERE session_key=?").get(marker<0?key:key.slice(marker)) as DatabaseRow|undefined;
+      if(row)return conversationFromRow(row);
+    }
     const row = this.db.prepare("SELECT conversation_id FROM family_history_bindings WHERE session_key=?").get(marker < 0 ? key : key.slice(marker));
     const current = row && this.getConversation(String(row.conversation_id));
-    return current && !current.deletedAt ? this.retainedHistory(current) : undefined;
+    return current && (includeRetired||!current.deletedAt) ? this.retainedHistory(current) : undefined;
   }
 
   adoptFamilyRoute(before: Conversation, watermark: number | null): Conversation {

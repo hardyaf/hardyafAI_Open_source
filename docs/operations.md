@@ -39,14 +39,12 @@ $HOME/.openclaw/bin/openclaw channels status --json
 Boot persistence is enabled: `loginctl show-user "$USER" -p Linger` should
 report `yes`.
 
-Ollama is independent of Jarvis, restarts through Docker, and binds only to
-loopback:
+Check the two local services independently. The memory service runs on CPU.
 
 ```bash
-docker ps --filter name=ollama-local
-curl -fsS http://127.0.0.1:11434/api/version
-curl -fsS http://127.0.0.1:11434/api/tags | jq -r '.models[].name'
-docker exec ollama-local ollama ps
+systemctl is-active hardy-strata hardy-embeddings
+curl -fsS http://127.0.0.1:18768/v1/models
+curl -fsS http://127.0.0.1:18779/health
 nvidia-smi
 ```
 
@@ -64,19 +62,17 @@ account, channel, and user.
 
 ## Model configuration
 
-- Provider: native OpenClaw `ollama`
-- Endpoint: `http://127.0.0.1:11434` (not a `/v1` compatibility path)
-- Main profile: `ollama/qwen3.8:27b-q4_K_M` (pre-production)
-- Default/other profiles: existing `ollama/gpt-oss:20b` settings retained
-- Fallback models: none
-- Main Qwen context: **131,072**, aligned across `contextTokens`, `contextWindow` and provider `num_ctx`
-- GPT/default and other profile context: **32,768**, unchanged
-- Main reasoning default: `thinkingDefault=high` → native `think:"high"` → installed Qwen **XHIGH**; supported inline/session overrides retain precedence
-- Advertised model output metadata: 2,048; metadata alone does not enforce native `num_predict`, and no production generation limit was added
-- Provider timeout: 300 seconds
-- Main Ollama parameters: `num_ctx=131072`, `keep_alive=30m`; other profiles retain their existing values
-- Memory embeddings: `ollama/qwen3-embedding:8b` (4096 dimensions)
-- Embedding fallback: `none`
+All household profiles default to `strata/qwen4-35b-a3b-256k`. Fast and Middle
+turns explicitly select the 128K alias of the same Strata model. High selects
+256K. No fallback model is configured.
+
+Memory search uses Qwen3 Embedding 8B with last-token pooling on a CPU-only
+llama.cpp server at `http://127.0.0.1:18779/v1`. The `openai` adapter selects
+the HTTP format. The endpoint, placeholder key and 4,096-dimensional vectors
+stay local. Fallback is disabled. Rebuild the derived index after changing the
+embedding provider and verify semantic recall before retiring old model files.
+
+- Historical detail (November 2026 main promotion, superseded): 131,072 context with `num_ctx=131072`/`keep_alive=30m`, `thinkingDefault=high` → native `think:"high"`
 
 The November 26 Main-only promotion updated protected and retained preparation inputs while preserving ownership, modes and all ACLs/xattrs. Boot attestation, isolation audit, live registry and deployed serialization passed. Two bounded 128K/high requests completed normally, with all 66 model layers offloaded and full API GPU residency; about 10.8K prompt tokens does not certify near-full 128K or semantic performance. Model identity, GPT profiles, output options and compaction were not changed. See [readiness and limits](dual-gpu-model-readiness.md). Household web readiness remains unavailable pending deferred network restoration; no network settings were changed.
 
@@ -169,7 +165,7 @@ $HOME/.openclaw/bin/openclaw plugins doctor
 systemctl --user restart openclaw-gateway.service
 ```
 
-After a restart, verify gateway health, Discord status, an Ollama GPU process,
+After a restart, verify gateway health, Discord status, both local model services,
 and one real read/write action. Do not treat a conversational claim as proof.
 The redacted repository configuration is documentation; the active file is
 `$HOME/.openclaw/openclaw.json`.
@@ -230,6 +226,6 @@ restore/functional acceptance remain after the complete build.
 
 Household control 0.11.0 deploys optional `household_diagnostics_system_status` through the existing diagnostics domain. Protected source/allow-entry promotion, native registration, deployed collection, PID/config attestation and credential-isolation checks passed. It is available only to a current private operator with the diagnostics capability and domain grant, with authority rechecked through collection. Routine authorized status requests need no diagnostic goal. Existing task-evidence diagnosis still requires diagnostic mode.
 
-The tool accepts no arguments and invokes one fixed bounded collector. It observes GPU VRAM/utilization/temperature/power when available, host CPU load and RAM, root-filesystem space, fixed service states and the loopback loaded-model list. It does not load a model or run inference. Device memory, Ollama resident model/cache allocation and context tokens are separate values; CPU load is not utilization. Overall status describes collection completeness, while each service reports its own observed state. Unavailable measurements are explicit and do not become healthy zeroes.
+The tool accepts no arguments and invokes one fixed bounded collector. It observes GPU VRAM/utilization/temperature/power when available, host CPU load and RAM, root-filesystem space, fixed service states and the loopback loaded-model list. It does not load a model or run inference. Strata reports context capacity. Per-model allocations are unavailable. Read device memory from NVIDIA telemetry. Overall status describes collection completeness, while each service reports its own observed state. Unavailable measurements are explicit and do not become healthy zeroes.
 
 No arbitrary commands, paths, URLs, process lists, environment values or raw logs are exposed. The known application bind failures remain separate, and natural-language chat was not tested while network restoration is deferred. This feature changes no network, model/context/reasoning, credential grants, native core or database settings. See [implementation, checks and deployment acceptance](system-status-diagnostics.md).

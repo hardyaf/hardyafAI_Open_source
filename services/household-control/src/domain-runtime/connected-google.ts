@@ -1,5 +1,6 @@
 import { googleMessageReadInput } from "../domains/google/message-read.ts";
 import { request } from "node:http";
+import {runGog,type GogResponse,type GogFiles} from "./gog-runner.ts";
 import path from "node:path";
 import { householdCalendarConnectionId, memberAgendaConnectionId, type ConnectedGooglePort } from "../domains/google/connections-port.ts";
 import { NativeDomainError } from "../domains/native-contracts.ts";
@@ -33,8 +34,17 @@ export class ConnectedGoogleClient implements ConnectedGooglePort {
     return this.call({ action: this.connectionAction("read", connectionId, tool, context), connectionId,
       tool, args: tool === "household_email_read" ? googleMessageReadInput(args) : args }, context);
   }
+  website(args:Record<string,unknown>,write:boolean,context:NativeDomainContext) {
+    return this.call({args,action:write?"write":"read"},context,"/website");
+  }
   bank(args: unknown, context: NativeDomainContext) {
     return this.call({ args }, context, "/plaid");
+  }
+  async gog(service:"gmail"|"calendar",connectionId:string,argv:string[],writable:boolean,context:NativeDomainContext,binary?:string,files?:GogFiles){
+    const catalog=await this.list(context,service) as {connections:{connectionId:string;account?:string}[]};
+    const connection=catalog.connections.find(row=>row.connectionId===connectionId);
+    if(!connection?.account)throw new NativeDomainError("connection_not_available",403);
+    return runGog(["--account",connection.account,...argv],request=>this.call({service,connectionId,action:writable?"gog_write":"gog_read",args:request},context) as Promise<GogResponse>,context.signal,binary,files);
   }
   private connectionAction(action: "read" | "write", connectionId: string, tool: string, context: NativeDomainContext) {
     if (context.requesterStores) return "catalog_"+action;
@@ -53,10 +63,12 @@ export class ConnectedGoogleClient implements ConnectedGooglePort {
       consumerPath === "/google" && ["list_household_calendar", "read_household_calendar", "write_household_calendar"].includes(String(input.action));
     if (!context.credentialAuthority || (context.audience !== "private" && !context.requesterStores && !sharedCalendar))
       throw new NativeDomainError("private_connection_context_required", 403);
-    const unavailable = consumerPath === "/plaid" ? "plaid_provider_unavailable" : "connected_google_unavailable";
+    const unavailable = consumerPath === "/website" ? "website_provider_unavailable" : consumerPath === "/plaid" ? "plaid_provider_unavailable" : "connected_google_unavailable";
     const body = JSON.stringify({ ...input, context: context.credentialAuthority });
     return new Promise((resolve, reject) => {
-      const writing=(String(input.action).startsWith('write') || input.action==='catalog_write'),transportError=()=>new NativeDomainError(writing?'connected_google_write_outcome_unknown':unavailable,503,writing?'unknown':'not_sent');
+      const writing=String(input.action).startsWith('write') || input.action==='catalog_write' ||
+        (input.action==='gog_write' && !['GET','HEAD'].includes((input.args as {method:string}).method));
+      const transportError=()=>new NativeDomainError(writing?(consumerPath==='/website'?'website_write_outcome_unknown':'connected_google_write_outcome_unknown'):unavailable,503,writing?'unknown':'not_sent');
       const outbound = request({ socketPath: this.socketPath, method: "POST", path: consumerPath,
         signal: context.signal,
         headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },

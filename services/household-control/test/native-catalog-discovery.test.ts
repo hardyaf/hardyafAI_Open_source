@@ -71,10 +71,14 @@ test("optional metadata session generation must match canonical projection and n
   assert.throws(()=>f.authorization.resolve(f.metadata),/trusted_native_context_required/);assert.equal(f.effects(),0);
  }finally{await f.close();}
 });
-test("household metadata remains in shared scopes and sandbox helper catalogs retain their roles",async()=>{
+test("Jarvis can discover connector operations while account access remains separate from metadata",async()=>{
  const f=await fixture("household");try{
   const names=f.factory.create(f.metadata).map((tool:any)=>tool.name);
-  assert.ok(names.includes("household_calendar_connections"));assert.equal(names.includes("household_email_connections"),false);
+  assert.ok(names.includes("household_calendar_connections"));assert.ok(names.includes("household_email_connections"));
+  const search=f.factory.create(f.metadata).find((tool:any)=>tool.name==="household_email_search");
+  const refused=await search.execute("fixture-call",{query:"in:inbox"});
+  assert.equal(refused.isError,true);
+  assert.equal(f.effects(),0);
   f.grant.scopes=["personal"];assert.equal(f.authorization.catalogGrant(f.metadata),null);
   assert.deepEqual(f.runtime.catalog({agentId:"household-analysis"}).map(tool=>tool.nativeName),["household_analysis_publish_output"]);
   assert.deepEqual(f.runtime.catalog({agentId:"household-diagnostics"}),[]);

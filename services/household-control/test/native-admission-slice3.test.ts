@@ -326,12 +326,35 @@ test("a current image-only Discord prompt admits its owned original without borr
 });
 
 
+test("a shared family schedule inherits its declared workshop while each capability remains independently checked",async()=>{
+  const f=await fixture();try{
+    const origin={id:"scheduled-family-origin",ownerProfileId:"alex",agentId:"main",sessionKey:"hardy-home:family:scheduled-family-origin",title:"Family chores",presetId:null,audience:"household" as const,updatedAt:new Date().toISOString()};
+    f.database.insertConversation(origin);
+    const job={id:"family-job",agentId:"main",enabled:true,configRevision:"r1",owner:{agentId:"main",sessionKey:origin.sessionKey},
+      declarationKey:"household:"+sha("natasha").slice(0,20)+":"+sha(origin.id).slice(0,20)+":journal",description:"Household task; audience=household",
+      payload:{kind:"agentTurn",message:"Update the journal",toolsAllow:["write","local_fixture_renderer","household_email_send"],toolsAllowIsDefault:false},delivery:{mode:"none"}};
+    const grant={...f.grant,domains:["schedule"],sharedDomains:["schedule"]};
+    let installed=["local_fixture_renderer"];
+    const admission=new NativeAdmission(f.database,{...f.adapter,requestDomainCapability:async()=>({job})} as unknown as OpenClawAgentAdapter,[],f.artifacts,
+      {schedulingEnabled:true,scheduledToolNames:["write"],nativeWorkshopTools:()=>installed,profileGrants:{natasha:grant}});
+    const observation={runId:"family-journal-run",sessionId:"native-session",sessionKey:"agent:main:cron:journal",agentId:"main",jobId:job.id,inputProvenance:{kind:"internal_system"}};
+    await admission.admit(observation);
+    const source=f.database.submissions.get("native-cron-"+sha(observation.runId).slice(0,48))!;
+    assert.equal(source.receipt.profileId,"natasha");assert.equal(source.taskContext!.scheduledFamilyWorkshop,true);
+    assert.deepEqual(source.taskContext!.scheduledTools,["write","local_fixture_renderer"]);
+    installed=[];
+    assert.equal(admission.scheduledToolCurrent(source.taskContext!,"natasha","local_fixture_renderer"),false);
+    assert.equal(admission.scheduledToolCurrent(source.taskContext!,"natasha","write"),true);
+    await admission.admit({...observation,jobId:null});
+  }finally{await f.close();}
+});
+
 test("scheduled admission and every later call recheck saved delivery against current route grants",async()=>{
   const f=await fixture();try{
     await f.admission.admit(f.observation);
     const origin=f.database.findConversationBySessionKey(f.observation.sessionKey!)!;
     const job={id:"scheduled-fixture-job",agentId:"main",enabled:true,configRevision:"fixture-revision-1",owner:{agentId:"main",sessionKey:origin.sessionKey},declarationKey:"household:"+sha("alex").slice(0,20)+":"+sha(origin.id).slice(0,20)+":fixture",
-      description:"Household task; audience=personal",payload:{kind:"agentTurn",message:"Read current goal status",toolsAllow:["get_goal"],toolsAllowIsDefault:false},delivery:{mode:"announce",channel:"discord",to:"channel:"+f.rule.channelId}};
+      description:"Household task; audience=personal",payload:{kind:"agentTurn",message:"Read current goal status",toolsAllow:["get_goal","household_email_send","household_email_draft_send","get_goal"],toolsAllowIsDefault:false},delivery:{mode:"announce",channel:"discord",to:"channel:"+f.rule.channelId}};
     const grant={...f.grant,domains:[...f.grant.domains,"schedule"]};
     const adapter={...f.adapter,requestDomainCapability:async()=>({job})} as unknown as OpenClawAgentAdapter;
     const admission=new NativeAdmission(f.database,adapter,[f.rule],f.artifacts,{schedulingEnabled:true,scheduledToolNames:["get_goal"],profileGrants:{alex:grant}});
@@ -340,7 +363,17 @@ test("scheduled admission and every later call recheck saved delivery against cu
     const source=f.database.submissions.get("native-cron-"+sha(observation.runId).slice(0,48))!;
     assert.equal(source.taskContext?.scheduledDelivery?.mode,"announce");
     assert.equal(admission.externalCurrent(source.taskContext!,"alex"),true);
+    assert.deepEqual(source.taskContext?.scheduledTools,["get_goal"]);
+    assert.deepEqual(source.taskContext?.scheduledUnavailableTools,["household_email_send","household_email_draft_send"]);
+    assert.equal(admission.scheduledToolCurrent(source.taskContext!,"alex","household_email_send"),false);
+    const first=admission.authority.get(observation.sessionKey);
+    await admission.admit(observation);
+    await admission.admit({...observation,jobId:null});
+    assert.deepEqual(admission.authority.get(observation.sessionKey),first);
+    for(const changed of [{jobId:"different"},{sessionId:"another"},{jobId:null,runId:"unrelated"}])
+      await assert.rejects(()=>admission.admit({...observation,...changed}),{code:"native_schedule_source_conflict"});
     f.rule.channelId="revoked-old-channel";
+    await assert.rejects(()=>admission.admit(observation),{code:"native_schedule_source_conflict"});
     assert.equal(admission.externalCurrent(source.taskContext!,"alex"),false);
     await assert.rejects(()=>admission.admit({...observation,runId:"native-scheduled-after-revocation",sessionKey:"agent:main:cron:fixture-revoked-run"}),{code:"scheduled_delivery_route_not_authorized"});
   }finally{await f.close();}

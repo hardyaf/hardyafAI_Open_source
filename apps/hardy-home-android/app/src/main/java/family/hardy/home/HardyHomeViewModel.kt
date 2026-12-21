@@ -36,12 +36,15 @@ class HardyHomeViewModel(
 
 
     override fun setConversationQuery(value: String) = repository.setConversationQuery(value)
+    override suspend fun recentPlaneAlerts()=repository.recentPlaneAlerts()
+    override fun changeProject(id:String,action:String,index:Int?)=repository.changeProject(id,action,index)
     override fun openTasks() = repository.openTasks()
     override suspend fun createNamedConversation(title: String, audience: String, presetId: String?) = repository.createNamedConversation(title, audience, presetId)
     override suspend fun createFolder(name: String, folderId: String) = repository.createFolder(name, folderId)
     override suspend fun renameFolder(id: String, name: String) = repository.renameFolder(id, name)
     override suspend fun deleteFolder(id: String) = repository.deleteFolder(id)
     override suspend fun moveConversation(id: String, folderId: String?) = repository.moveConversation(id, folderId)
+    override suspend fun deleteExchange(id: String, messageId: String) = repository.deleteExchange(id, messageId)
     override suspend fun deleteConversation(id: String) = repository.deleteConversation(id)
     override fun refreshFitbit() = repository.refreshFitbit()
     override fun controlFitbit(start: Boolean) = repository.controlFitbit(start)
@@ -49,6 +52,7 @@ class HardyHomeViewModel(
     override fun refreshImageChat() = repository.refreshImageChat()
 
     override val state = repository.state
+    internal suspend fun readJarvisActivity() = repository.readJarvisActivity()
     override fun setContextMode(value: family.hardy.home.model.ContextMode) = repository.setContextMode(value)
     override fun setDraft(value: String) = repository.setDraft(value)
     private var reminderOpenJob: kotlinx.coroutines.Job? = null
@@ -72,12 +76,15 @@ class HardyHomeViewModel(
     override fun createConversation() = repository.createConversation()
     override suspend fun updateConversationMetadata(id: String, title: String, tags: List<String>) =
         repository.updateConversationMetadata(id, title, tags)
+    override fun steerDraft() { if (!dictationState.value.blocksSend) repository.steerDraft() }
+    override fun sendSteeringFollowup(message: family.hardy.home.model.ChatMessage) = repository.sendSteeringFollowup(message)
     override fun sendDraft() {
         if (!dictationState.value.blocksSend) repository.sendDraft()
     }
     override fun setDrawerOpen(open: Boolean) = repository.setDrawerOpen(open)
     override fun setDiagnosticsVisible(visible: Boolean) = repository.setDiagnosticsVisible(visible)
     override fun setStatusNotice(message: String?) = repository.setStatusNotice(message)
+    override fun switchRoute() = repository.switchRoute()
     override fun setServerUrl(value: String) = repository.setServerUrl(value)
     override fun setEnrollmentCode(value: String) = repository.setEnrollmentCode(value)
     override fun enroll() = repository.enroll()
@@ -103,6 +110,7 @@ class HardyHomeViewModel(
     override fun closePreview() = repository.closePreview()
     override fun controlGoal(action: String) = repository.controlGoal(action)
     override fun cancelTask() = repository.cancelTask()
+    override fun stopJarvis(snapshot: String) = repository.stopJarvis(snapshot)
     override fun retryDelivery(id: String) = repository.retryDelivery(id)
     override fun dismissDelivery(id: String) = repository.dismissDelivery(id)
     override fun forgetDevice() {

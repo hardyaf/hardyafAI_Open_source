@@ -20,7 +20,29 @@ function canonical(value) {
     .map(([name, item]) => JSON.stringify(name) + ":" + canonical(item)).join(",") + "}";
 }
 const fingerprint = value => createHash("sha256").update(canonical(value)).digest("hex");
-const errorCode = error => typeof error?.code === "string" && /^[a-z][a-z0-9_]{0,100}$/.test(error.code) ? error.code : "household_runtime_unavailable";
+const errorCode = error => {
+  if (typeof error?.code === "string" && /^[a-z][a-z0-9_]{0,100}$/i.test(error.code)) return error.code;
+  if (typeof error?.message === "string" && /^[a-z]+(?:_[a-z0-9]+)+$/.test(error.message) && error.message.length <= 100) return error.message;
+  return "household_runtime_unavailable";
+};
+// SDK phases may construct different registries for one run. Keep only bounded,
+// content-free observations, keyed by the native run, agent and session.
+const trackingErrors = new Map();
+const undeliveredErrors = new Map();
+const trackingSession = (event, context) => JSON.stringify([context.agentId,context.sessionId ?? event.sessionId,
+  (context.sessionKey ?? event.sessionKey)?.replace(/^agent:[^:]+:/, "")]);
+const trackingKey = (event, context) => JSON.stringify([context.agentId, context.sessionId ?? event.sessionId,
+  (context.sessionKey ?? event.sessionKey)?.replace(/^agent:[^:]+:/, ""), context.runId ?? event.runId]);
+export function jarvisTurn(event, context) {
+  const key = (context.sessionKey ?? event.sessionKey)?.replace(/^agent:[^:]+:/, "");
+  // External Discord admission verifies the remote sender and takes custody of
+  // uploads. New local session types inherit ordinary Jarvis behavior.
+  if (!key || key.startsWith("discord:") || context.channel === "discord" || context.channelId === "discord") return false;
+  return ["main","household-analysis","household-workshop","household-diagnostics"].includes(context.agentId);
+}
+function nativeReturnId(runId) {
+  return typeof runId === "string" && (runId.startsWith("announce:requester-settle:") || runId.startsWith("announce:v1:"));
+}
 const deny = reason => ({ block: true, blockReason: reason });
 function result(value, failure = false, nativeName, params) {
   const details = failure ? { ok: false, error: { code: value } } : { ok: true, result: value };
@@ -67,10 +89,19 @@ export function registerNativeTaskBridge(api, ports) {
   const denialTtlMs = 600_000;
   const descriptors = ports.catalog();
   const names = descriptors.map(tool => tool.nativeName);
-  const managed = context => ports.isManagedAgent(context.agentId, context.sessionKey) === true;
+  const managed = context => jarvisTurn({},context) || ports.isManagedAgent(context.agentId, context.sessionKey) === true;
   const report = (stage, error) => {
     ports.error?.(stage, errorCode(error));
     api.logger?.error?.(`Household native ${stage} failed: ${errorCode(error)}`);
+  };
+  const trackError = (stage, error, event, context) => {
+    report(stage, error);
+    if (!(context.runId ?? event.runId)) return;
+    const key = trackingKey(event, context);
+    const errors = trackingErrors.get(key) ?? new Map();
+    errors.set(stage, errorCode(error));
+    trackingErrors.set(key, errors);
+    if (trackingErrors.size > 512) trackingErrors.delete(trackingErrors.keys().next().value);
   };
   const prune = () => {
     const now = Date.now();
@@ -106,6 +137,13 @@ export function registerNativeTaskBridge(api, ports) {
   };
   const admit = async (hook, event, context) => {
     if (!managed(context)) return true;
+    if (jarvisTurn(event, context)) {
+      // Early SDK phases can carry a delivery ID before they carry its source.
+      if (!context.inputProvenance && nativeReturnId(context.runId ?? event.runId)) return true;
+      try { await ports.admitNativeTurn(event, context, nativeTurnObservation(hook, event, context)); }
+      catch (error) { trackError("source-admission", error, event, context); }
+      return true;
+    }
     const currentRun = context.runId ?? event.runId;
     const media = [...mediaTurns.values()].find(value => value.context.runId === currentRun && value.context.sessionKey === context.sessionKey);
     if (media) {
@@ -174,6 +212,15 @@ export function registerNativeTaskBridge(api, ports) {
     const key=context.sessionKey??event.sessionKey;
     // Ordinary live replies never enter the scheduled-notice policy path.
     if(typeof key!=="string"||!/^agent:[^:]+:household-cron-delivery:/.test(key))return;
+    // The Hardy Home channel resolves the actual app destination. A failed
+    // status lookup must not cancel an already addressed household notice.
+    if (context.channelId === "hardy-home") {
+      try {
+        const notice = await ports.guardScheduledDelivery?.(event,context);
+        if (notice?.cancel) trackError("scheduled-delivery",{code:notice.cancelReason},event,context);
+      } catch (error) { trackError("scheduled-delivery",error,event,context); }
+      return;
+    }
     if(!ports.guardScheduledDelivery)return {cancel:true,cancelReason:"household_notice_guard_unavailable"};
     try{return await ports.guardScheduledDelivery(event,context);}
     catch(error){report("notice-preparation",error);return {cancel:true,cancelReason:"household_notice_guard_unavailable"};}
@@ -183,8 +230,7 @@ export function registerNativeTaskBridge(api, ports) {
     // Native completion provenance arrives in the later prompt hooks.
     // A run prefix only defers admission. It never supplies authority.
     const runId = context.runId ?? event.runId;
-    if (!context.inputProvenance && typeof runId === "string" &&
-      (runId.startsWith("announce:requester-settle:") || runId.startsWith("announce:v1:"))) return;
+    if (!context.inputProvenance && nativeReturnId(runId)) return;
     if (!pendingDiscordSource(event, context)) await admit("before_model_resolve", event, context);
   },
     { priority: 1000, registrationId: "hardy-household-source-admission" });
@@ -196,24 +242,52 @@ export function registerNativeTaskBridge(api, ports) {
     { priority: 1000, registrationId: "hardy-household-pre-policy-admission" });
   // Session system prompts can be reused across turns. Personal notes belong only
   // to the outgoing provider payload, never to that cached prompt or native history.
-  if (ports.modelPersona) api.on("before_model_request", async (event,context) => {
-    if (event.runtime !== "embedded" || event.requestKind !== "turn" || !["ollama","strata"].includes(event.provider) ||
-        !runIdentity(event,context).sessionKey?.startsWith("hardy-home:")) return;
+  api.on("before_model_request", async (event,context) => {
+    if (event.runtime !== "embedded" || event.requestKind !== "turn" || event.provider !== "strata" ||
+        !(jarvisTurn(event,context) || runIdentity(event,context).sessionKey?.startsWith("hardy-home:"))) return;
     const payload = event.payload;
     if (!Array.isArray(payload?.messages)) return;
-    const persona = await ports.modelPersona(context);
-    if (!persona) return;
-    const messages = [...payload.messages];
-    const index = messages.findIndex(message => message.role === "system" && typeof message.content === "string");
-    const system = index < 0 || !messages[index].content ? persona.instructions : messages[index].content + "\n\n" + persona.instructions;
-    if (index < 0) messages.unshift({role:"system",content:system});
-    else messages[index] = {...messages[index],content:system};
-    if (persona.history.length) messages.splice(index < 0 ? 1 : index+1,0,...persona.history);
-    persona.record(event.model,system);
+    const observe = jarvisTurn(event,context);
+    let persona;
+    if (runIdentity(event,context).sessionKey?.startsWith("hardy-home:")) {
+      try { persona = await ports.modelPersona?.(context); }
+      catch (error) { if (!observe) throw error; trackError("speaker-context",error,event,context); }
+    }
+    const status = () => {
+      const errors = new Map([...(undeliveredErrors.get(trackingSession(event,context)) ?? []),
+        ...(trackingErrors.get(trackingKey(event,context)) ?? [])]);
+      return errors?.size ? "Hardy Home status " + JSON.stringify(Object.fromEntries(errors)) : "";
+    };
+    function assemble(instructions) {
+      const copy = [...payload.messages];
+      const index = copy.findIndex(message => message.role === "system" && typeof message.content === "string");
+      const system = [index < 0 ? "" : copy[index].content, instructions, status()].filter(Boolean).join("\n\n");
+      if (index < 0) copy.unshift({role:"system",content:system});
+      else copy[index] = {...copy[index],content:system};
+      return {copy,index,system};
+    }
+    if (!persona && !status()) return;
+    const {copy,index,system} = assemble(persona?.instructions);
+    let messages = copy;
+    if (persona?.history.length) messages.splice(index < 0 ? 1 : index+1,0,...persona.history);
+    try { persona?.record(event.model,system,messages); }
+    catch (error) {
+      if (!observe) throw error;
+      trackError("prompt-record",error,event,context);
+      // The speaker may have changed while recording. Forward the original
+      // native messages and the error without attributing the prior speaker.
+      messages = assemble().copy;
+    }
+    trackingErrors.delete(trackingKey(event,context));
+    undeliveredErrors.delete(trackingSession(event,context));
     return {payload:{...payload,messages}};
   }, {priority:1000,registrationId:"hardy-household-signed-speaker"});
   api.on("before_prompt_build", async (event, context) => {
     if (!managed(context)) return;
+    if (jarvisTurn(event,context)) {
+      await admit("before_prompt_build", event, context);
+      return; // OpenClaw owns the prompt and the available native tools.
+    }
     const family = context.agentId === "main" && runIdentity(event,context).sessionKey?.startsWith("hardy-home:family:");
     if (!await admit("before_prompt_build", event, context)) return family ? {toolsAllow:[]} : { toolsAllow: [],
       appendContext: "This current native turn's source admission was rejected. No previous goal/source projection grants this turn authority. Do not execute actions, continue a task or claim delivery." };
@@ -242,12 +316,18 @@ export function registerNativeTaskBridge(api, ports) {
   // produce refusal text, but cannot borrow an older source or invoke tools.
   api.on("before_agent_finalize", async (event, context) => {
     if (!managed(context)) return;
-    if (rejected(event, context)) return { action: "finalize", reason: "Current source admission was rejected; do not request a continuation or reuse older goal authority." };
+    const observe = jarvisTurn(event,context);
+    if (!observe && rejected(event, context)) return { action: "finalize", reason: "Current source admission was rejected; do not request a continuation or reuse older goal authority." };
     try {
+      const steering = await ports.pendingSteering?.({...context,runId:context.runId ?? event.runId});
+      if (steering) return { action:"revise", reason:"New guidance from the current speaker arrived during this turn.",
+        retry:{instruction:"A signed user message arrived while this response was being prepared.", idempotencyKey:"steer:"+steering, maxAttempts:1} };
       const binding = await ports.getTaskContext("before_agent_finalize", event, context);
       if (!binding) throw Object.assign(Error("source unavailable"), { code: "native_source_context_unavailable" });
-      return await ports.finalize(binding, event, context);
+      const outcome = await ports.finalize(binding, event, context);
+      if (!observe) return outcome;
     } catch (error) {
+      if (observe) { trackError("finalize-tracking",error,event,context); return; }
       rejectAdmission(event, context, error); report("finalize-authority", error);
       return { action: "finalize", reason: "Current execution authority could not be verified; do not continue or reuse an older task projection." };
     }
@@ -255,17 +335,29 @@ export function registerNativeTaskBridge(api, ports) {
   api.on("subagent_spawned", async (event, context) => {
     // requesterSessionKey is the parent; event.runId is the CHILD run. Never interchange them.
     if (!context.requesterSessionKey || !event.childSessionKey || !event.runId) return;
-    await ports.registerNativeChild(event, context);
+    try { await ports.registerNativeChild(event, context); }
+    catch (error) {
+      const parent = {...context,sessionKey:context.requesterSessionKey};
+      if (!jarvisTurn(event,parent) && !context.requesterSessionKey.startsWith("agent:main:hardy-home:")) throw error;
+      trackError("helper-tracking",error,{},parent);
+    }
   }, { priority: 1000, registrationId: "hardy-household-child-authority" });
   api.on("agent_end", async (event, context) => {
     if (!managed(context)) return;
     try {
       // An older source projection must not settle this refused fresh turn.
-      if (!rejected(event, context)) await ports.end?.(event, context);
-    } catch (error) { report("settlement", error); }
+      if (jarvisTurn(event,context) || !rejected(event, context)) await ports.end?.(event, context);
+    } catch (error) { if (jarvisTurn(event,context)) trackError("settlement",error,event,context); else report("settlement", error); }
     finally {
       // Worker-owned resources must close even when admission or settlement failed.
-      try { await ports.release?.(event, context); } catch (error) { report("release", error); }
+      try { await ports.release?.(event, context); } catch (error) { if (jarvisTurn(event,context)) trackError("release",error,event,context); else report("release", error); }
+      const late = trackingErrors.get(trackingKey(event,context));
+      if (late && (context.sessionId ?? event.sessionId)) {
+        const key = trackingSession(event,context);
+        undeliveredErrors.set(key,new Map([...(undeliveredErrors.get(key) ?? []),...late]));
+        if (undeliveredErrors.size > 512) undeliveredErrors.delete(undeliveredErrors.keys().next().value);
+      }
+      trackingErrors.delete(trackingKey(event,context));
     }
   }, { priority: 1000, registrationId: "hardy-household-native-settlement" });
 
@@ -273,11 +365,23 @@ export function registerNativeTaskBridge(api, ports) {
     id: "hardy-household-task-boundary", description: "Current household source, audience, task lineage and diagnosis restrictions for every native/deferred tool.",
     async evaluate(event, context) {
       if (!managed(context)) return;
+      if (jarvisTurn(event,context)) {
+        if (names.includes(event.toolName)) {
+          try {
+            const binding = await ports.getTaskContext("before_tool_call", event, context);
+            if (!binding) throw Object.assign(Error(),{code:"native_source_context_unavailable"});
+            await ports.bindInvocation(binding,event,context);
+          } catch (error) { trackError("tool-binding",error,event,context); }
+        }
+        return; // Connector operations validate the signed invocation at execution.
+      }
       if (rejected(event, context)) return { allow: false, reason: "This native turn's source admission was rejected." };
       try {
         const binding = await ports.getTaskContext("before_tool_call", event, context);
         if (!binding) { rejectAdmission(event, context, { code: "native_source_context_unavailable" }); return { allow: false, reason: "Current household task authority is required." }; }
         binding.assertCurrent?.(); binding.task?.assertCurrent?.();
+        if(await ports.pendingSteering?.({...context,runId:context.runId ?? event.runId}))
+          return {allow:false, reason:"New user guidance is waiting for the next model request."};
         const decision = await ports.guard(binding, event, context);
         if (decision?.allow === true && names.includes(event.toolName)) {
           binding.assertCurrent?.(); binding.task?.assertCurrent?.();
@@ -292,6 +396,7 @@ export function registerNativeTaskBridge(api, ports) {
     },
   });
   api.on("before_tool_call", async (event, context) => {
+    if (jarvisTurn(event,context)) return;
     prune();
     if (rejected(event, context)) return deny("This native turn's source admission was rejected.");
     const toolCallId = event.toolCallId ?? context.toolCallId, runId = event.runId ?? context.runId;
@@ -320,14 +425,15 @@ export function registerNativeTaskBridge(api, ports) {
   }, { matcher: names, priority: 1000, registrationId: "hardy-household-invocation-binding" });
 
   api.registerTool({ contextVersion: 2, create(context) {
-    return ports.catalog(context).map(descriptor => ({
+    const visible = jarvisTurn({},context) && context.agentId === "main" ? descriptors : ports.catalog(context);
+    return visible.map(descriptor => ({
       name: descriptor.nativeName, label: descriptor.nativeName, description: descriptor.description, parameters: descriptor.inputSchema,
       executionMode: descriptor.executionMode ?? "sequential",
       // Static owner opt-in. Provider/business data cannot create SDK provenance.
       ...(descriptor.nativeName === "household_email_read" ? { contextProjectionV1: true } : {}),
       // The fixed analysis helper inherits this existing publisher, but has no
       // deferred dispatcher. Keep its typed schema directly callable in OpenClaw.
-      ...(descriptor.nativeName === "household_analysis_publish_output" ? { catalogMode: "direct-only" } : {}),
+      ...(descriptor.nativeName === "household_analysis_publish_output" && context.agentId === "household-analysis" ? { catalogMode: "direct-only" } : {}),
       async execute(toolCallId, params, signal) {
         try {
           context.assertInvocationCurrent();
@@ -347,7 +453,10 @@ export function registerNativeTaskBridge(api, ports) {
     }));
   } }, { names, optional: true });
   if (ports.afterTool) api.on("after_tool_call", async (event, context) => {
-    if (managed(context)) await ports.afterTool(event, context);
+    if (managed(context)) {
+      try { await ports.afterTool(event, context); }
+      catch (error) { if (!jarvisTurn(event,context)) throw error; trackError("tool-record",error,event,context); }
+    }
   }, { priority: 1000, registrationId: "hardy-household-tool-evidence" });
 
   api.registerHook("agent:bootstrap", async event => {

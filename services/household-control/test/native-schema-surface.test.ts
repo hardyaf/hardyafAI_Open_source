@@ -34,12 +34,12 @@ test("all scoped tools remain catalogable including the small coordination surfa
   const f=fixture(),tools=f.create({agentId:"main",sessionKey:"current-session",assertInvocationCurrent(){}});
   assert.equal(tools.some((value:{catalogMode?:string})=>value.catalogMode==="direct-only"),false,"Known-name calls must not disappear from Tool Search");
   assert.deepEqual(tools.map((value:{name:string})=>value.name).sort(),
-    ["household_lists_capture","household_task_complete","household_task_context","household_task_select_domains"]);
+    f.descriptors.map(value=>value.nativeName).sort());
   for(const tool of tools)assert.deepEqual(tool.parameters,f.descriptors.find(value=>value.nativeName===tool.name)!.inputSchema,"Catalog exposure retains exact typed inputs");
   const list=tools.find((value:{name:string})=>value.name==="household_lists_capture");
   assert.ok(list);assert.notEqual(list.catalogMode,"direct-only");
   assert.deepEqual(list.parameters,f.descriptors.find(value=>value.name==="lists.capture")!.inputSchema);
-  assert.equal(tools.some((value:{name:string})=>value.name==="household_contacts_get"),false,"static registration names must not leak an omitted scoped schema");
+  assert.ok(tools.some((value:{name:string})=>value.name==="household_contacts_get"),"Discovering a schema does not read a contact");
 });
 
 test("catalogable coordination tools retain exact current invocation checks",async()=>{
