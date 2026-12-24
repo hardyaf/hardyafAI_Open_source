@@ -38,15 +38,12 @@ export function createWorkspace({ api, context, element, media, notice, showErro
     if (!allowTask || mode === 'diagnostic' && !allowDiagnostic) mode = 'conversation';
     $('mode-field').hidden = !allowTask;
     const brainDumpOption = $('mode').querySelector('[value=brain_dump]');
-    const simpleHome = profile?.webLayout === 'simple';
-    brainDumpOption.hidden = brainDumpOption.disabled = !isPrivate || simpleHome;
+    brainDumpOption.hidden = brainDumpOption.disabled = !isPrivate;
     const diagnosticOption = $('mode').querySelector('[value=diagnostic]');
     diagnosticOption.hidden = diagnosticOption.disabled = !isPrivate || !allowDiagnostic;
     $('mode').disabled = locked;
     $('mode').value = mode;
-    if (simpleHome) {
-      $('mode-note').textContent = '';
-    } else if (allowTask && !isPrivate) {
+    if (allowTask && !isPrivate) {
       $('mode-note').textContent = allowDiagnostic ? 'Brain dump and diagnostics use an Only me conversation.' : 'Brain dump uses an Only me conversation.';
     } else {
       $('mode-note').textContent = mode === 'diagnostic' ? 'Read-only diagnosis. Jarvis can explain a problem and suggest repairs.' :

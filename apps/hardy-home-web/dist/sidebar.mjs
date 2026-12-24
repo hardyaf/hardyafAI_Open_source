@@ -294,14 +294,6 @@ export function createSidebar({ api, element, context, select, changed, removed,
     const selection = focused?.selectionStart === undefined ? null : [focused.selectionStart,focused.selectionEnd];
     const query = $('filter').value.trim().toLowerCase();
     const chats = context().conversations.filter(chat => [chat.title,...(chat.tags ?? [])].some(value => value.toLowerCase().includes(query)));
-    if (context().profile?.webLayout === 'simple') {
-      const ordinary = chats.filter(chat => !(chat.ownerProfileId === context().profile.id && chat.tags?.includes('hardy-home-tasks')));
-      $('conversations').replaceChildren(...ordinary.map(chatRow));
-      if (!ordinary.length && query) $('conversations').append(element('p','No matching conversations.','empty'));
-      $('folder-controls').replaceChildren();
-      $('sidebar-status').textContent = '';
-      return;
-    }
     const ordered = [...folders].sort((a,b) => a.name.localeCompare(b.name));
     const known = new Set(folders.map(folder => folder.id));
     const groups = [...ordered.map(folder => ({folder,chats:chats.filter(chat => chat.folderId===folder.id)})),{folder:null,chats:chats.filter(chat => !known.has(chat.folderId))}];
@@ -323,7 +315,6 @@ export function createSidebar({ api, element, context, select, changed, removed,
     }
   }
   async function load() {
-    if (context().profile?.webLayout === 'simple') return;
     const current=generation,revision=++loadRevision;
     try {
       const result=await api('GET',folderPath());

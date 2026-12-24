@@ -7,7 +7,7 @@ import { createWorkspace } from './workspace.mjs';
 import { createFitbit } from './fitbit.mjs';
 import { createConnections } from './connections.mjs';
 import { createSidebar } from './sidebar.mjs';
-import { canStartHouseholdConversation, findTasksConversation, LocalTimeline, openTasksConversation, requiresPrivateConversation } from './chat.mjs';
+import { canStartHouseholdConversation, LocalTimeline, requiresPrivateConversation } from './chat.mjs';
 import { renderMarkdown } from './markdown.mjs';
 import { createDictation } from './dictation.mjs';
 import { createReceipts } from './receipts.mjs';
@@ -28,8 +28,6 @@ const states = {
 let database;
 let identity;
 let profile;
-const simpleHome = () => profile?.webLayout === 'simple';
-let openingTasks;
 let conversations = [];
 let selectedId;
 let editingId;
@@ -138,7 +136,7 @@ const library = createLibrary({
   },
 });
 const workspace = createWorkspace({
-  api, context, element, media, notice, showError, setViews: views => library.setAvailable(simpleHome() ? [] : views),
+  api, context, element, media, notice, showError, setViews: views => library.setAvailable(views),
   submitApproval: (questionId, decision) => {
     void prepareSend(decision === 'approve' ? 'Approve this action.' : 'Do not carry out this action.', {
       mode: 'task', replyToQuestionId: questionId, approval: { questionId, decision },
@@ -191,10 +189,6 @@ async function conversationRemoved(id) {
 function renderHeader() {
   const chat = selected();
   const writable = Boolean(chat && canReply(chat));
-  $('open-tasks').hidden = !simpleHome();
-  $('open-tasks').disabled = Boolean(openingTasks || pending || sending);
-  $('first-chat').hidden = !simpleHome() || Boolean(chat);
-  $('workspace').dataset.tasks = String(Boolean(chat && simpleHome() && findTasksConversation(conversations, profile.id)?.id === chat.id));
   $('chat-title').textContent = chat?.title ?? 'Chat with Jarvis';
   $('audience').textContent = chat ? (chat.audience === 'household' ? 'Household chat' : 'Private chat') : 'Hardy Home';
   $('tags').replaceChildren(...(chat?.tags ?? []).map(tag => element('span', tag, 'tag')));
@@ -353,7 +347,7 @@ async function refresh() {
     if (revision !== listRequest) return;
     conversations = result.conversations;
     if (!selected()) {
-      const first = simpleHome() ? conversations.find(chat => owned(chat) && !chat.tags?.includes('hardy-home-tasks')) : conversations[0];
+      const first = conversations[0];
       select(conversations.find(chat => chat.id === pending?.id)?.id ?? planes.main ?? first?.id);
       return;
     }
@@ -375,8 +369,6 @@ function showError(error, fallback) {
 }
 
 async function disconnect(message = '') {
-  openingTasks = undefined;
-  document.body.classList.remove('simple-home');
   planes.reset(); $('plane-alerts').hidden=true;
   fitbit.disconnect();
   voice.disconnect();
@@ -545,7 +537,6 @@ async function connect(device) {
   profile = result.profile;
   await planes.connect();
   $('plane-alerts').hidden=false;
-  document.body.classList.toggle('simple-home', simpleHome());
   const local = await listLocalDrafts(database,device.deviceId);
   if(identity !== device)return;
   drafts.clear();
@@ -559,12 +550,10 @@ async function connect(device) {
   }
   preferredConversationId=local.find(row=>row.key==='selected-conversation')?.value;
   const setting=local.find(row=>row.key==='context-mode')?.value;contextMode=['fast','middle','high'].includes(setting)?setting:defaultContextMode;
-  if (!simpleHome()) {
-    diagnostics.connect(profile);
-    void receiptCapture.connect(profile);
-    fitbit.connect();
-    connections.connect(device, profile);
-  }
+  diagnostics.connect(profile);
+  void receiptCapture.connect(profile);
+  fitbit.connect();
+  connections.connect(device, profile);
   $('profile').textContent = profile.displayName;
   $('enroll').hidden = true;
   $('workspace').hidden = $('disconnect').hidden = false;
@@ -575,7 +564,7 @@ async function connect(device) {
   await refresh();
   if (identity !== device) return;
   try { await restoreDelivery(); } catch { notice('Could not read saved browser delivery.'); }
-  if (!simpleHome()) void loadOptions(device);
+  void loadOptions(device);
 }
 
 async function loadOptions(device) {
@@ -789,37 +778,6 @@ $('context-mode').addEventListener('change',()=>{
 });
 $('refresh').addEventListener('click', () => { void refresh(); });
 $('new').addEventListener('click', () => openConversationDialog());
-$('first-chat').addEventListener('click', () => openConversationDialog());
-$('open-tasks').addEventListener('click', async () => {
-  if (!simpleHome() || openingTasks || pending || sending) return;
-  const device = identity;
-  const profileId = profile.id;
-  const startingSelection = selectedId;
-  openingTasks = device;
-  renderHeader();
-  const boundRequest = (method, path, body) => {
-    if (identity !== device) throw new Error('enrollment_changed');
-    return request(device, method, path, body);
-  };
-  try {
-    const open = () => openTasksConversation(boundRequest, profileId);
-    const chat = await navigator.locks.request('hardy-home-tasks-' + profileId, open);
-    if (identity !== device) return;
-    conversationChanged(chat);
-    if (selectedId === startingSelection) {
-      select(chat.id);
-      sidebar.closeDrawer();
-      $('chat-title').focus();
-    }
-  } catch (error) {
-    if (identity === device) {
-      sidebar.closeDrawer();
-      showError(error, 'Could not open Tasks. Try again to check your saved conversations.');
-    }
-  } finally {
-    if (openingTasks === device) { openingTasks = undefined; renderHeader(); }
-  }
-});
 async function removeFromChat(id, messageId) {
   const device = identity, chat = selected();
   if (!device || !chat || id !== selectedId) return;

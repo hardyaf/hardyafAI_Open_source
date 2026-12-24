@@ -193,18 +193,9 @@ details summary { cursor: pointer; }
 .receipt-dialog label { display: block; margin-block: .7rem; }
 .receipt-dialog button { margin: .3rem; }
 #capture-actions { margin-top: .8rem; }
-.simple-home .workspace { grid-template-columns: minmax(0, 1fr); }
-.simple-home .chat { grid-column: 1; }
-.simple-home .rail { position: absolute; inset: 0 auto 0 0; z-index: 12; width: min(360px, 100%); transform: translateX(-105%); visibility: hidden; border-right: 1px solid var(--border); box-shadow: 8px 0 24px #172c2430; }
-.simple-home .workspace[data-sidebar-open="true"] .rail { transform: translateX(0); visibility: visible; }
-.simple-home #open-tasks { width: 100%; margin-block: .75rem; text-align: left; }
-.simple-home #first-chat { align-self: center; margin: 1rem; }
-.simple-home .conversation-row { grid-template-columns: 1fr; }
-.simple-home :is(#people, #enable-notifications, #library-tabs, #context-field, #tags, #folder-controls, #edit, #preset-field, .row-menu-toggle, .rail-header .eyebrow),
-.simple-home .workspace[data-tasks="false"] #mode-field { display: none; }
 #voice-status { font-size: .85rem; }
 
-.workspace,.simple-home .workspace{grid-template-columns:minmax(0,1fr)}
+.workspace{grid-template-columns:minmax(0,1fr)}
 .workspace .chat,.workspace .library{grid-column:1}
 .workspace>.rail{position:absolute;inset:0 auto 0 0;z-index:12;width:min(360px,100%);visibility:hidden;transform:translateX(-105%);background:white;overflow-y:auto}
 .workspace[data-sidebar-open=true]>.rail{visibility:visible;transform:translateX(0)}
