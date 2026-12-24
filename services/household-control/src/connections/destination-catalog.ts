@@ -79,6 +79,16 @@ export class DestinationCatalog {
   list(actor:string,service:Service) {
     return this.rows().filter(r=>r.service===service&&destinationAccess(r,actor).read).map(r=>publicView(r,actor));
   }
+  /** Household-wide catalog visibility (owner directive, Alex, 2026-12-21): metadata for every connection of the
+   *  service with per-speaker access marked. Visibility only — content access stays enforced by resolve(). */
+  view(actor:string,service:"gmail"|"calendar") {
+    if(service!=="gmail" && service!=="calendar")return [];
+    return this.rows().filter(r=>r.service===service).map(r=>{
+      if(destinationAccess(r,actor).read)return publicView(r,actor);
+      const {connectionId,ownerProfileId,service,label,account,preset,status}=r;
+      return {connectionId,ownerProfileId,service,label,account,preset,status,access:"none"};
+    });
+  }
   manage(owner:string) {
     return this.rows().filter(r=>r.ownerProfileId===owner).map(r=>({...publicView(r,owner),sourceId:r.sourceId,target:r.target,jointOwners:r.jointOwners}));
   }

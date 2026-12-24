@@ -53,6 +53,7 @@ export async function executeConnectedExtra(port:ConnectedGooglePort|undefined,n
 export async function executeConnectedCalendar(port:ConnectedGooglePort,name:string,args:unknown,context:NativeDomainContext,defaultZone:string){
  const {connectionId,...body}=record(args);if(typeof connectionId!=='string'||!port.write)throw new NativeDomainError('connected_google_unavailable',503);
  const kind=name.replace('household_calendar_',''),zone=timezone(body.timeZone??defaultZone);
+ if(kind==='create' && body.allDay===undefined && [body.start,body.end].every(v=>typeof v==="string" && /^\d{4}-\d{2}-\d{2}$/.test(v)))body.allDay=true;
  for(const endpoint of ['start','end']){
   if(body[endpoint]!==undefined)body[endpoint]=body.allDay===true?calendarDay(body[endpoint],zone):calendarInstant(body[endpoint],zone);
  }

@@ -47,14 +47,14 @@ test("HH-SESSION-SCOPE-001 permits a declared family journal run to use its cale
 });
 import {SqliteHouseholdStore} from "../src/sqlite-household-store.ts";
 import {OpenClawAgentAdapter} from "../src/openclaw-adapter.ts";
-function fixtureSigner(f:Awaited<ReturnType<typeof fixture>>,proposal:{id:string;commitment:string}){
+function fixtureSigner(f:Awaited<ReturnType<typeof fixture>>,proposal:{id:string;commitment:string},owner="alex"){
    const {privateKey,publicKey}=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
    f.sql.prepare("UPDATE devices SET public_key_der_base64=? WHERE id='fixture-device'").run(publicKey.export({type:"spki",format:"der"}).toString("base64"));
    return function decide(action:string,sequence:number,days=7){
      const timestamp=String(Date.now()),nonce=randomUUID(),body=Buffer.from(JSON.stringify({action,sequence,id:proposal!.id,commitment:proposal!.commitment,
        ...(action==="approve"?{expiresAt:Number(timestamp)+days*86400000}:{})}));
      const signature=sign("sha256",Buffer.from(canonicalDeviceRequest({method:"POST",path:capabilityPath,timestamp,nonce,body})),privateKey).toString("base64");
-     return new ScheduleCapabilities(f.database).decide("alex","fixture-device",body,{"x-hardy-signature":signature,"x-hardy-nonce":nonce,"x-hardy-timestamp":timestamp});
+     return new ScheduleCapabilities(f.database).decide(owner,"fixture-device",body,{"x-hardy-signature":signature,"x-hardy-nonce":nonce,"x-hardy-timestamp":timestamp});
    }
 }
 test("a signed unified account grant binds the selected account and delegates Google operations to Jarvis",async()=>{
@@ -190,6 +190,40 @@ import {PlaidStore} from "../src/connections/plaid-store.ts";
 import {ConnectionRepository} from "../src/connections/repository.ts";
 import type {ConnectionVault,GoogleProvider} from "../src/connections/contracts.ts";
 
+test("HH-CONV-DOMAIN-001 private adult scheduling uses her own signed mailbox approval and limits scheduled discovery",async()=>{
+ const f=await fixture(false,"private",true,true,"natasha",undefined,true);
+ try{
+   Object.assign(f.grant,{domains:["memory","documents","calendar","schedule"],sharedDomains:["memory","documents","calendar"]});
+   const id="connection-natasha-mail";
+   const original=f.store.get("alex",f.connectionId)!;
+   const account="member@example.invalid",accountId="member-subject",secretId="member-fixture-secret";
+   f.store.save({...original,id,ownerProfileId:"natasha",account,accountId,secretId});
+   f.values.set(secretId,JSON.stringify({...JSON.parse(f.values.get(original.secretId)!),email:account,accountId}));
+   let job:any;
+   f.runtime.configureNativePolicyReader(()=>({session:{scope:"per-sender"}}));
+   (f.runtime as any).adapter.requestDomainCapability=async(method:string,params:any)=>{
+     if(method==="cron.list")return {jobs:[],hasMore:false};
+     if(method==="cron.add")job={...params,id:"member-job",configRevision:"r1"};
+     else assert.equal(method,"cron.get");
+     return {job};
+   };
+   await f.invoke("household_schedule_list",{});
+   await f.invoke("household_schedule_create",{operationId:"member-schedule-001",scope:"personal",name:"Review mail",
+     message:"Review the fixture",schedule:{kind:"every",everyMs:60000},delivery:{mode:"none"},
+     connectionAccess:{mode:"capability",connectionId:id,permissions:["read"],purpose:"Review mail"}});
+   const ledger=new ScheduleCapabilities(f.database),[proposal]=ledger.list("natasha");
+   assert.equal(proposal?.status,"pending");
+   assert.equal(ledger.list("alex").length,0);
+   assert.equal(f.providerCalls.length,0);
+   assert.equal(fixtureSigner(f,proposal!,"natasha")("approve",0)?.status,"active");
+   const sessionKey="agent:main:cron:member-job:run:fixture";
+   await f.runtime.admission.admit({...f.context,sessionKey,jobId:job.id,inputProvenance:{kind:"internal_system"}});
+   const result=await f.invoke("household_email_connections",{},{sessionKey}) as any;
+   assert.deepEqual(result.connections.map((row:any)=>row.connectionId),[id]);
+   await f.invoke("household_email_search",{connectionId:id,query:"fixture"},{sessionKey});
+   assert.equal(f.providerCalls.length,1);
+ }finally{await f.close();}
+});
 async function fixture(goal=false,audience:"private"|"household"="private",write=false,family=false,speaker="alex",listWorkspace?:string,scheduled=false){
  const root=await mkdtemp(path.join(tmpdir(),"hardy-native-credential-snapshot-")),workspace=path.join(root,"workspace"),skills=path.join(root,"skills");
  await mkdir(workspace);await mkdir(skills);await writeFile(path.join(skills,"household-domains.json"),JSON.stringify({schemaVersion:1,domains:{}}));
@@ -218,7 +252,7 @@ async function fixture(goal=false,audience:"private"|"household"="private",write
   refresh:async(_client,token)=>{refreshes++;const account=token.split(":").at(-1);return{accessToken:"fixture-access-secret:"+account,refreshToken:"fixture-rotated-secret:"+account};},
   write:async(access,operation,input,context)=>{writes++;assert.equal(access,"fixture-access-secret:"+context.from);if(writeUnknown)throw new ConnectionsError("google_write_outcome_unknown",503,"unknown");providerCalls.push({operation,input});return {state:"committed",operationId:(input as any).operationId,result:{id:"fixture-sent"}};},
   read:async(access,operation,input)=>{providerReads++;assert.match(access,/^fixture-access-secret:/);providerCalls.push({operation,input});return operation==="gmail.search"?{messages:[{id:"fixture-message"}]}:{id:"fixture-message",payload:{headers:[]}};}};
- const store=new ConnectionRepository(sql);const service=new ConnectionsService({store,vault,google:provider,securityReady:()=>true}),current=()=>{};
+ const store=new ConnectionRepository(sql);const service=new ConnectionsService({store,vault,google:provider,providerOwner:"alex",securityReady:()=>true}),current=()=>{};
  await service.configureGoogle("alex",{operationId:"fixture-config-0001",clientId:"fixture.apps.googleusercontent.com",clientSecret:"fixture-client-secret",redirectUri:"http://localhost:8787/oauth2/callback"},current);
  const flow=await service.startGoogle("alex",{operationId:"fixture-google-0001",label:"Fixture",expectedEmail:"fixture@example.invalid",preset:"gmail_read"},current);
  await service.completeGoogle("alex",{flowId:flow.flowId,callbackUrl:"http://localhost:8787/oauth2/callback?state="+new URL(flow.authorizationUrl).searchParams.get("state")+"&code=fixture-code"},current);
@@ -228,7 +262,7 @@ async function fixture(goal=false,audience:"private"|"household"="private",write
  const plaid={async invoke(owner:string,args:any,current:()=>void){current();plaidCalls.push({owner,args});return {accountId:args.accountId};}};
  const server=createNativeCredentialConsumer({database,service,configuration,plaid:plaid as any}),socket=path.join(root,"consumer.sock");await listenNativeCredentialConsumer(server,socket);
  const client=new ConnectedGoogleClient(socket);let observed:any;
- const connected={bank:(args:any,context:any)=>client.bank(args,context),writeDefaultEmail(tool:string,args:unknown,context:any){observed=context;return client.writeDefaultEmail(tool,args,context);},write(id:string,tool:string,args:unknown,context:any){observed=context;return client.write(id,tool,args,context);},readDefaultEmail(tool:string,args:unknown,context:any){observed=context;return client.readDefaultEmail(tool,args,context);},list(context:any,service?:"gmail"|"calendar"){observed=context;return client.list(context,service);},read(id:string,tool:string,args:unknown,context:any){observed=context;return client.read(id,tool,args,context);}};
+ const connected={bank:(args:any,context:any)=>client.bank(args,context),writeDefaultEmail(tool:string,args:unknown,context:any){observed=context;return client.writeDefaultEmail(tool,args,context);},write(id:string,tool:string,args:unknown,context:any){observed=context;return client.write(id,tool,args,context);},readDefaultEmail(tool:string,args:unknown,context:any){observed=context;return client.readDefaultEmail(tool,args,context);},list(context:any,service?:"gmail"|"calendar",view?:boolean){observed=context;return client.list(context,service,view);},read(id:string,tool:string,args:unknown,context:any){observed=context;return client.read(id,tool,args,context);}};
  const artifacts=new ArtifactStore({root:path.join(root,"artifacts")});await artifacts.initialize();
  const runtime=new HouseholdDomainRuntime({database,artifacts,configuration,connectedGoogle:connected,adapter:{getContext:async()=>({...native}),listMessages:async()=>[{id:"fixture-user",role:"user",text}]} as any});
  if(!listWorkspace)(runtime as any).runner.runJson=async()=>{legacyCalls++;throw Error("legacy_must_not_run");};
@@ -469,7 +503,9 @@ for (const audience of ['private','household'] as const) for (const speaker of [
   const f=await fixture(false,audience,false,true,speaker);
   try {
    const catalog=await f.invoke('household_email_connections',{}) as any;
-   assert.equal(catalog.connections.length,speaker==='alex'?1:0);
+   assert.equal(catalog.connections.length,1);
+   assert.equal(catalog.connections[0].ownerProfileId,"alex");
+   if(speaker!=="alex")assert.equal(catalog.connections[0].access,"none");
    if(speaker==='alex'){
     const result=await f.invoke('household_email_search',search) as any;
     assert.equal(result.result.connectionId,f.connectionId); assert.equal(f.counts().providerReads,1);

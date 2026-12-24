@@ -50,9 +50,11 @@ export function projectGoogleMessage(value:unknown,input:GoogleMessageReadInput,
     }catch{projectionComplete=false;omissions.add('invalid_text_encoding');}
   }
   const snippet=typeof message.snippet==='string'?message.snippet:'';
-  const bodySource=plain.length?'text/plain':html.length?'text/html':'snippet';
-  if(!plain.length&&!html.length&&input.format!=='metadata'){projectionComplete=false;omissions.add('snippet_only');}
-  const text=plain.length?plain.join('\n'):html.length?html.join('\n'):snippet;
+  const plainBody=plain.join('\n');
+  const htmlBody=html.join('\n');
+  const bodySource=plainBody.trim()?'text/plain':htmlBody.trim()?'text/html':'snippet';
+  if(bodySource==='snippet'&&input.format!=='metadata'){projectionComplete=false;omissions.add('snippet_only');}
+  const text=bodySource==='text/plain'?plainBody:bodySource==='text/html'?htmlBody:snippet;
   const version='sha256-v1:'+createHash('sha256').update(JSON.stringify({projection,messageScope,id:message.id,threadId:message.threadId??'',headers:allHeaders,snippet,internalDate:message.internalDate??'',bodySource,text,attachments,projectionComplete,omissions:[...omissions].sort()})).digest('hex');
   const offset=input.bodyWindow?.offset??0,chars=Array.from(text),totalChars=chars.length;
   if(input.bodyWindow?.version!==undefined&&input.bodyWindow.version!==version)throw new ConnectionsError('google_message_version_changed',409);

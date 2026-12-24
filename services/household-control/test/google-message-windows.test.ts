@@ -33,6 +33,27 @@ test("Unicode code-point windows reconstruct one stable projection and preserve 
  }while(offset!==null);
  assert.equal(joined,text);assert.equal(last.bodyWindow.complete,true);assert.equal(last.bodyComplete,false);assert.equal(last.bodyWindow.totalChars,Array.from(text).length);
 });
+test("empty text/plain part falls back to the HTML body instead of shadowing it",()=>{
+ const html="<p>Track your shipment</p>";
+ const value:any={id:"fixture-message",threadId:"fixture-thread",snippet:"Fixture snippet",internalDate:"123",
+  payload:{mimeType:"multipart/alternative",headers:[{name:"Subject",value:"Fixture subject"}],
+   parts:[{mimeType:"text/plain",body:{size:0}},{mimeType:"text/html",body:{data:Buffer.from(html).toString("base64url")}}]}};
+ const full=project(value,{messageId:"fixture-message"});
+ assert.equal(full.bodySource,"text/html");
+ assert.match(full.body,/Track your shipment/);
+ assert.equal(full.bodyComplete,true);
+ const [plain,rich]=value.payload.parts;
+ plain.body={data:Buffer.from(" \t\n").toString("base64url")};
+ const part=project(value,{messageId:"fixture-message",bodyWindow:{maxChars:5}});
+ const rest=project(value,{messageId:"fixture-message",bodyWindow:{offset:part.bodyWindow.nextOffset!,maxChars:100,version:part.bodyWindow.version}});
+ assert.equal(part.body+rest.body,full.body);
+ plain.body={data:Buffer.from("Plain").toString("base64url")};
+ assert.equal(project(value,{messageId:"fixture-message"}).body,"Plain");
+ plain.body=rich.body={size:0};
+ const fallback=project(value,{messageId:"fixture-message"});
+ assert.equal(fallback.body,value.snippet);
+ assert.equal(fallback.bodyComplete,false);
+});
 test("continuations bind message identity projected content and trusted connection scope",()=>{
  const value=message("First body section then the remainder"),first=project(value,{messageId:"fixture-message",bodyWindow:{maxChars:5}});
  const next={messageId:"fixture-message",bodyWindow:{offset:first.bodyWindow.nextOffset!,maxChars:8,version:first.bodyWindow.version}};

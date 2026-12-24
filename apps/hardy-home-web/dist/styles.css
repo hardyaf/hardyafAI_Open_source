@@ -228,3 +228,20 @@ details summary { cursor: pointer; }
 #plane-status{font-weight:400;font-size:.8rem}
 #plane-alert-list{display:grid;gap:6px;margin:.7rem 0}
 @media(max-height:530px){.plane-rail{max-height:100%;overflow-y:auto}.plane-rail>button{writing-mode:horizontal-tb;width:62px;min-height:38px}}
+
+/* HH-CHATUI-001: on desktop the transcript is flex-basis:0 and only ever received
+   what the header, tools, composer and project bar left over — on short desktop
+   windows the message list collapsed to ~100px. Compact the chrome and floor the
+   transcript so the conversation stays the dominant surface. Guarded to
+   (min-height:601px) so the existing short-window overrides keep priority. */
+@media (min-width: 721px) and (min-height: 601px) {
+  .chat-header { padding-block: .6rem; }
+  .chat-header h1 { font-size: 1.4rem; }
+  .chat-tools { display: flex; flex-wrap: wrap; align-items: center; column-gap: 1.25rem; max-height: 20dvh; }
+  .chat-tools > .task-panel { flex: 1 0 100%; }
+  .transcript { min-height: 8rem; }
+  .composer { flex-shrink: 1; padding-block: .6rem; }
+  .composer label { margin-block: .4rem .25rem; }
+  #project-bar { padding-block: 2px 6px; }
+  .project-bar-head button { min-height: 36px; }
+}

@@ -82,10 +82,10 @@ export function createNativeCredentialConsumer(options: {
         else if(request.url==="/plaid"){
           if(object(input.args).action==="connect")throw new ConnectionsError("signed_bank_enrollment_required",403);
           tool="household_bank";
-        }else if(input.action==="catalog_list" || input.action==="gog_read" || input.action==="gog_write"){
+        }else if(input.action==="catalog_list" || input.action==="catalog_view" || input.action==="gog_read" || input.action==="gog_write"){
           const domain=input.service==="gmail"?"email":input.service==="calendar"?"calendar":null;
           if(!domain)throw new ConnectionsError("invalid_connection_request",400);
-          tool="household_"+domain+(input.action==="catalog_list"?"_connections":input.action==="gog_read"?"_gog":"_gog_write");
+          tool="household_"+domain+((input.action==="catalog_list"||input.action==="catalog_view")?"_connections":input.action==="gog_read"?"_gog":"_gog_write");
         }else{
           if(!["catalog_read","catalog_write","read_default_email","write_default_email"].includes(String(input.action)))
             throw new ConnectionsError("connection_operation_not_allowed",403);
@@ -107,7 +107,7 @@ export function createNativeCredentialConsumer(options: {
         if(typeof tool!=="string" || !scope.packet.scheduledTools?.includes(tool))throw new ConnectionsError("scheduled_tool_not_authorized",403);
       }else if(scheduledCalendar){
         const tool=typeof input.tool==="string"?input.tool:"household_calendar_connections";
-        const listing=["list","catalog_list","list_household_calendar"].includes(String(input.action));
+        const listing=["list","catalog_list","catalog_view","list_household_calendar"].includes(String(input.action));
         if (request.url === "/google" && (input.service === "gmail" || tool.startsWith("household_email_") ||
             ["read_default_email","write_default_email"].includes(String(input.action)))) {
           throw new ConnectionsError("scheduled_mail_connection_access_required",403);
@@ -182,9 +182,10 @@ export function createNativeCredentialConsumer(options: {
             }
             sendJson(response,200,reply);return;
           }
-          if (input.action === "catalog_list") {
+          if (input.action === "catalog_list" || input.action === "catalog_view") {
             if (input.service !== "gmail" && input.service !== "calendar") throw new ConnectionsError("connection_operation_not_allowed",403);
-            sendJson(response,200,{connections:catalog.list(actor,input.service).filter(row=>!capability || row.connectionId===capability.connectionId)}); return;
+            const rows=input.action==="catalog_view" && !scheduledCalendar ? catalog.view(actor,input.service) : catalog.list(actor,input.service);
+            sendJson(response,200,{connections:rows.filter(row=>!capability || row.connectionId===capability.connectionId)}); return;
           }
           if (typeof input.tool !== "string" || !Object.hasOwn(operations,input.tool)) throw new ConnectionsError("connection_operation_not_allowed",403);
           const tool = input.tool as keyof typeof operations;

@@ -140,6 +140,13 @@ test("a Household calendar write uses the virtual calendar ID before broker reso
   assert.equal((submitted as {calendarId: string}).calendarId, "household-calendar");
   await domain.execute("household_calendar_create", { ...event, attendees: ["other@example.invalid"] }, context);
   assert.deepEqual((submitted as {attendees:string[]}).attendees,["other@example.invalid"]);
+  const dates={...event,start:"2026-12-22",end:"2026-12-23"};
+  await domain.execute("household_calendar_create",dates,context);
+  assert.equal((submitted as any).allDay,true);
+  assert.equal((submitted as any).end,dates.end);
+  await assert.rejects(domain.execute("household_calendar_create",{...dates,allDay:false},context),/explicit_offset_required/);
+  await assert.rejects(domain.execute("household_calendar_create",{...dates,start:"2026-02-30"},context));
+  await assert.rejects(domain.execute("household_calendar_create",{...dates,end:event.end},context));
 });
 
 test("connected calendar date windows retain configured midnight offsets across DST", async () => {

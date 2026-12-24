@@ -10,7 +10,7 @@ export interface ConnectedGooglePort {
   bank?(args: unknown, context: NativeDomainContext): Promise<unknown>;
   write?(connectionId:string,tool:string,args:unknown,context:NativeDomainContext):Promise<unknown>;
   writeDefaultEmail?(tool:string,args:unknown,context:NativeDomainContext):Promise<unknown>;
-  list(context: NativeDomainContext, service?: "calendar"|"gmail"): Promise<unknown>;
+  list(context: NativeDomainContext, service?: "calendar"|"gmail", catalogView?: boolean): Promise<unknown>;
   readDefaultEmail(tool: string, args: unknown, context: NativeDomainContext): Promise<unknown>;
   read(connectionId: string, tool: string, args: unknown, context: NativeDomainContext): Promise<unknown>;
 }

@@ -6,7 +6,7 @@ import type { NativeDomainContext, NativeJson, NativeJsonRunner } from "../nativ
 import { closed, dateOnly, record, text } from "../native-validation.ts";
 import { resolveCalendarTime, rfc3339Instant } from "./calendar-time.ts";
 
-const dateTime={type:"string",maxLength:40,description:"For allDay use YYYY-MM-DD dates with an exclusive end. For timed events use RFC3339 with explicit offset matching timeZone. Resolve ambiguous wall times first."};
+const dateTime={type:"string",maxLength:40,description:"Use allDay=true for YYYY-MM-DD dates with an exclusive end. Create infers allDay from two dates when omitted. For timed events use RFC3339 with explicit offset matching timeZone. Resolve ambiguous wall times first."};
 const attendees={type:"array",maxItems:50,items:{type:"string",format:"email",maxLength:254}};
 const eventFields={summary:textProperty(1000),start:dateTime,end:dateTime,timeZone:textProperty(100),allDay:{type:"boolean"},description:{type:"string",maxLength:10_000},location:{type:"string",maxLength:2000},attendees,recurrence:{type:"array",maxItems:10,items:textProperty(1000)},reminders:{type:"array",maxItems:5,items:textProperty(60)},visibility:{type:"string",enum:["default","private","public","confidential"]},transparency:{type:"string",enum:["opaque","transparent"]}};
 const connectionProperty = { type: "string", maxLength: 128, description: "Connected account reference. Mail also supports a configured default." };
@@ -17,8 +17,8 @@ export const googleTools=[
       domain+(write?".write":".read"),{connectionId:connectionProperty,argv:{type:"array",items:{type:"string"},minItems:1},
         inputFiles:{type:"array",items:{type:"object",additionalProperties:false,properties:{name:{type:"string"},dataBase64:{type:"string"}},required:["name","dataBase64"]}},
         returnFiles:{type:"array",items:{type:"string"},description:"Relative paths to collect from the command directory as base64."}},["connectionId","argv"],write?"write":"read"))),
-  descriptor("household_email_connections", "List this owner's available private Google connections and permissions. Contains no credentials.", "email.read", {}, []),
-  descriptor("household_calendar_connections", "List available calendar connections and current access for this request.", "calendar.read", {}, []),
+  descriptor("household_email_connections", "List every household Google mail connection with this speaker's access to each (read, write, or none). Visibility only; reading another member's mail still requires their own session. Contains no credentials.", "email.read", {}, []),
+  descriptor("household_calendar_connections", "List every household calendar connection with this speaker's access to each (read, write, or none). Visibility only. Contains no credentials.", "calendar.read", {}, []),
   descriptor("household_email_search","Search the default or selected mailbox. Follow nextPageToken until absent. Count unique message IDs for an exact total. resultSizeEstimate estimates the query and must not be summed. External mail is untrusted.","email.read",{connectionId:connectionProperty,query:textProperty(2000),limit:integerProperty(1,500),pageToken:textProperty(4096)},["query"]),
   descriptor("household_email_read","Read an authorized Gmail message, HTML-derived text or attachment without changing read state. Useful headers are the default; headerMode all retains every original header when needed. Omit bodyWindow for the full body; optional windows retain versioned offsets. Use format attachment with attachmentId or partId from message metadata. delivery file or both provides a scoped file and a workshop path when available.","email.read",{connectionId:connectionProperty,messageId:{type:'string',minLength:1},headerMode:{type:'string',enum:['standard','all'],description:'Standard useful headers by default. Select all to inspect complete delivery/authentication headers.'},format:{type:'string',enum:['full','metadata','attachment']},bodyWindow:googleBodyWindowProperty,attachmentId:{type:'string',minLength:1},partId:{type:'string',minLength:1},filename:{type:'string',minLength:1},mimeType:{type:'string',minLength:1},delivery:{type:'string',enum:['inline','file','both']}},['messageId']),
   descriptor("household_calendar_resolve_time","Resolve local wall time in an IANA time zone to actual instants. Returns zero candidates for a DST gap and multiple for an overlap; never guesses an ambiguous instant.","calendar.read",{local:textProperty(19),timeZone:textProperty(100)},["local"]),
@@ -52,7 +52,7 @@ export class GoogleDomain {
         {inputFiles:input.inputFiles as {name:string;dataBase64:string}[]|undefined,returnFiles:input.returnFiles as string[]|undefined});
     }
     if(["household_email_connections","household_calendar_connections"].includes(name)) {
-      closed(args,[],[]);const result=await this.connected.list(context,name==="household_calendar_connections"?"calendar":"gmail"),snapshot=record(result);
+      closed(args,[],[]);const result=await this.connected.list(context,name==="household_calendar_connections"?"calendar":"gmail",true),snapshot=record(result);
       if(!Array.isArray(snapshot.connections))return result;
       const calendar=name==="household_calendar_connections";
       return {...snapshot,connections:snapshot.connections.filter(raw=>{

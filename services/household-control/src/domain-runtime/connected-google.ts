@@ -17,8 +17,8 @@ export class ConnectedGoogleClient implements ConnectedGooglePort {
     return this.call({ action: this.connectionAction("write", connectionId, tool, context), connectionId, tool, args }, context);
   }
   writeDefaultEmail(tool:string,args:unknown,context:NativeDomainContext){return this.call({action:'write_default_email',tool,args},context);}
-  async list(context: NativeDomainContext, service?: "calendar"|"gmail") {
-    if (context.requesterStores) return this.call({action:"catalog_list",service:service??"calendar"},context);
+  async list(context: NativeDomainContext, service?: "calendar"|"gmail", catalogView?: boolean) {
+    if (context.requesterStores) return this.call({action:catalogView?"catalog_view":"catalog_list",service:service??"calendar"},context);
     if (service === "calendar" && context.audience === "private" && context.familyCalendar) {
       const family = await this.call({action:"list_household_calendar"},context) as {connections:unknown[]};
       if (!context.personalConnections) return family;
