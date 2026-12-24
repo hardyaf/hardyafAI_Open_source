@@ -76,6 +76,15 @@ export function createNativeCredentialConsumer(options: {
           throw new ConnectionsError("schedule_grant_scope_required",403);
       };
       assertCapability();
+      if(request.url==="/google" && input.action==="fitbit_stats"){
+        fields(input,["action","args","context"]);
+        if(scheduledCalendar || !scope.principal.requesterStores || !scope.principal.originDeviceId)
+          throw new ConnectionsError("signed_member_required",403);
+        const current=()=>{scope.principal.assertCurrent();options.service.assertSecure();};
+        current();
+        const result=await options.service.fitbitStats(scope.principal.profileId,input.args,current);
+        current();sendJson(response,200,result);return;
+      }
       if(scheduledCalendar && capability && scope.packet?.scheduledMemberGrant){
         let tool:unknown;
         if(request.url==="/website")tool=input.action==="write"?"household_website_publish":"household_website_read";

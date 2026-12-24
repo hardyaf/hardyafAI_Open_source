@@ -11,9 +11,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-internal data class AccountConnection(val id: String, val label: String, val status: String, val kind: String = "", val account: String = "", val gmail: String = "off", val calendar: String = "off")
+internal data class AccountConnection(val id: String, val label: String, val status: String, val kind: String = "", val account: String = "", val gmail: String = "off", val calendar: String = "off", val health: Boolean = false)
 internal data class BankConnection(val id: String, val label: String, val status: String, val accounts: List<String>)
+internal data class FitbitView(val accountId: String, val title: String, val counts: List<Pair<String, Long?>>, val devices: List<String>)
 internal data class ConnectionsState(
+    val fitbit: FitbitView? = null,
     val open: Boolean = false,
     val busy: Boolean = false,
     val ready: Boolean = false,
@@ -120,7 +122,7 @@ internal class Connections(
             request("POST", "/google/config", JSONObject().put("operationId", operationId())
                 .put("clientId", clientId.trim()).put("clientSecret", clientSecret.trim()).put("redirectUri", redirectUri.trim()))
         }
-    fun startGoogle(label: String, expectedEmail: String, gmail: String, calendar: String, connectionId: String? = null) {
+    fun startGoogle(label: String, expectedEmail: String, gmail: String, calendar: String, connectionId: String? = null, health: Boolean = false) {
         if (!state.value.googleConfigured) return
         val message = if (state.value.redirectUri.startsWith("http:"))
             "Open Google to approve access. Then paste the complete return URL and choose Finish Google connection."
@@ -128,10 +130,43 @@ internal class Connections(
         change(message) {
             val result = request("POST", "/google/start", JSONObject().put("operationId", operationId())
                 .put("label", label.trim()).put("expectedEmail", expectedEmail.trim()).put("permissions", JSONObject()
-                    .put("gmail", gmail).put("calendar", calendar)).apply { connectionId?.let { put("connectionId", it) } })
+                    .put("gmail", gmail).put("calendar", calendar).put("health", if (health) "read" else "off")).apply { connectionId?.let { put("connectionId", it) } })
             val url = URI(result.getString("authorizationUrl"))
             require(url.scheme == "https" && url.host == "accounts.google.com" && url.userInfo == null)
             mutable.update { it.copy(authorizationUrl = url.toASCIIString(), flowId = result.getString("flowId")) }
+        }
+    }
+    fun showFitbit(id: String, days: Int) {
+        val session = generation
+        perform("Reading Google Health…") {
+            mutable.update { it.copy(fitbit = null) }
+            val data = request("POST", "/google/health", JSONObject().put("metric", "overview").put("days", days))
+            val readings = data.optJSONArray("days")
+            val values = (0 until (readings?.length() ?: 0)).associate { index ->
+                val day = requireNotNull(readings).getJSONObject(index)
+                day.getString("date") to day.getLong("count")
+            }
+            val start = data.optJSONObject("range")?.getString("startDate")?.let { java.time.LocalDate.parse(it) }
+            val series = if (start == null) emptyList() else (0 until days).map { offset ->
+                val date = start.plusDays(offset.toLong()).toString()
+                date to values[date]
+            }
+            val title = when {
+                data.has("stepsError") -> "Steps unavailable. Check Google Health activity access."
+                values.isEmpty() -> "No step data"
+                else -> "${values.values.sum()} steps · ${values.size} of $days days reported"
+            }
+            val paired = data.optJSONArray("devices")
+            val devices = (0 until (paired?.length() ?: 0)).map { index ->
+                val watch = requireNotNull(paired).getJSONObject(index)
+                val stamp = runCatching {
+                    val date = java.time.Instant.parse(watch.getString("lastSyncTime")).atZone(java.time.ZoneId.systemDefault())
+                    "Last sync " + java.time.format.DateTimeFormatter.ofPattern("MMM d, h:mm a").format(date)
+                }.getOrDefault("Sync time unknown")
+                watch.optString("model", "Device") + " · " + stamp
+            }.ifEmpty { listOf(if (data.has("devicesError")) "Device settings unavailable" else "No paired devices reported") }
+            if (generation == session && isOwner()) mutable.update { it.copy(fitbit = FitbitView(id, title, series, devices)) }
+            "Fitbit data updated."
         }
     }
     private fun googleNextStep(): String = if (state.value.redirectUri.startsWith("http:"))
@@ -196,6 +231,7 @@ internal class Connections(
         val bank = json.optJSONObject("plaid")?.optJSONObject("production")
         val bankFlow = bank?.optString("flowId")?.takeIf(String::isNotBlank)
         mutable.update { it.copy(
+            fitbit = null,
             ready = json.optJSONObject("security")?.optBoolean("ready") == true,
             canConfigureProviders = json.optBoolean("canConfigureProviders"),
             vaultConfigured = json.optJSONObject("vault")?.optBoolean("configured") == true,
@@ -214,13 +250,19 @@ internal class Connections(
             redirectUri = google?.optString("redirectUri")?.takeIf(String::isNotBlank) ?: defaultRedirect(),
             connections = json.optJSONArray("connections").objectsSafe().map { value ->
                 AccountConnection(value.getString("id"), value.optString("label", "Account connection"), value.optString("status"), value.optString("kind"), value.optString("account"), value.optJSONObject("permissions")?.optString("gmail", "off") ?: "off",
-                    value.optJSONObject("permissions")?.optString("calendar", "off") ?: "off")
+                    value.optJSONObject("permissions")?.optString("calendar", "off") ?: "off",
+                    value.optJSONObject("permissions")?.optString("health") == "read")
             },
         ) }
     }
 }
 
 private val connectionFailures = mapOf(
+    "fitbit_cloud_read_denied" to "Check Google Health API setup and consent for activity and device settings.",
+    "fitbit_cloud_read_failed" to "Google Health could not return data. Try again later.",
+    "fitbit_identity_mismatch" to "The Health identity changed. Check your tracker account.",
+    "fitbit_account_already_linked" to "Edit the Google account already linked to Fitbit.",
+    "fitbit_binding_conflict" to "This Health account is already linked. Check the profile.",
     "plaid_credentials_rejected" to "Plaid rejected these credentials. Check the client ID and Production secret.",
     "plaid_link_expired" to "This bank sign-in expired. Choose Connect bank to start again.",
     "plaid_link_in_progress" to "Finish the bank sign-in already in progress on your other device.",
@@ -260,6 +302,7 @@ private val connectionFailures = mapOf(
 )
 
 private val restartGoogleFailures = setOf(
+    "fitbit_binding_conflict", "fitbit_cloud_read_denied", "fitbit_identity_mismatch", "fitbit_cloud_read_failed",
     "google_client_credentials_rejected",
     "google_authorization_code_rejected",
     "google_redirect_uri_mismatch",

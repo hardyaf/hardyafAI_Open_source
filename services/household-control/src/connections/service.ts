@@ -1,3 +1,6 @@
+import {GoogleHealthClient, civilRange, identityMatches, projectDevices, projectSteps} from "../fitbit/health.ts";
+import {NativeDomainError} from "../domains/native-contracts.ts";
+import {healthScopes} from "./contracts.ts";
 import {calendarId,googleWriteInput,providerId} from "../domains/google/write-input.ts";
 import {householdCalendarConnectionId} from "../domains/google/connections-port.ts";
 import { googleMessageReadInput } from "../domains/google/message-read.ts";
@@ -17,7 +20,13 @@ const sharedCalendarReads={
 } satisfies Record<HouseholdCalendarRead,string[]>;
 const sharedCalendarWrites=new Set<HouseholdCalendarWrite>(["calendar.create","calendar.update"]);
 
+const healthDigest=(id:string)=>createHash("sha256").update(id).digest("hex");
+function healthError(error:unknown):never {
+  if(error instanceof NativeDomainError && error.code.startsWith("fitbit_"))throw new ConnectionsError(error.code,error.statusCode);
+  throw error;
+}
 type Flow = {
+  healthPin?:string;
   operationId:string; targetFingerprint?:string; targetCredentialDigest?:string; previousCredential?:string; priorSecretId?:string; id: string; owner: string; connectionId: string; label: string; preset: GooglePreset; createdAt: string;
   authorization: GoogleAuthorization; authorizationUrl: string; expiresAt: number; clientSecretId: string; assertCurrent: () => void;
   state: "ready" | "exchanging" | "saving" | "failed" | "complete"; grant?: GoogleGrant;
@@ -34,7 +43,9 @@ export class ConnectionsService {
   #store: ConnectionsStore; #vault: ConnectionVault; #google: GoogleProvider; #securityReady: () => boolean;
   #now: () => number; #flows = new Map<string, Flow>(); #busy = new Map<string,Promise<void>>();
   readonly #providerOwner?: string;
-  constructor(options: { providerOwner?: string; store: ConnectionsStore; vault: ConnectionVault; google: GoogleProvider; securityReady: () => boolean; now?: () => number }) {
+  readonly #timeZone:string;
+  constructor(options: { timeZone?:string; providerOwner?: string; store: ConnectionsStore; vault: ConnectionVault; google: GoogleProvider; securityReady: () => boolean; now?: () => number }) {
+    this.#timeZone=options.timeZone??"America/New_York";
     this.#providerOwner = options.providerOwner;
     this.#store = options.store; this.#vault = options.vault; this.#google = options.google;
     this.#securityReady = options.securityReady; this.#now = options.now ?? Date.now;
@@ -66,13 +77,68 @@ export class ConnectionsService {
     const sources = this.#providerOwner && this.#providerOwner !== owner ? [this.#providerOwner, owner] : [owner];
     return sources.flatMap(id => this.#store.list(id).filter(item => item.kind === "google_client"));
   }
+  async fitbitStats(owner:string,input:unknown,current:()=>void) {
+    const args=object(input);
+    fields(args,["metric","days","sourceFamily"]);
+    const metric=args.metric??"steps",days=args.days??7,source=args.sourceFamily??"google-wearables";
+    if((metric!=="steps" && metric!=="devices" && metric!=="overview") ||
+       typeof days!=="number" || !Number.isInteger(days) || days<1 || days>30 ||
+       (source!=="google-wearables" && source!=="all-sources"))throw new ConnectionsError("invalid_fitbit_request",400);
+    const link=this.#store.healthLink?.(owner);
+    if(!link)throw new ConnectionsError("fitbit_cloud_not_configured",409);
+    return this.#owned(owner,link.id,current,async()=>{
+      const row=this.#store.get(owner,link.id);
+      if(!row || row.kind!=="google" || !["connected","unknown"].includes(row.status))
+        throw new ConnectionsError("connection_not_available",409);
+      const check=()=>{
+        current();
+        const actual=this.#store.healthLink?.(owner);
+        if(actual?.id!==link.id || actual.identityDigest!==link.identityDigest)throw new ConnectionsError("fitbit_identity_mismatch",403);
+      };
+      check();
+      const token=await this.#refreshGoogle(row,check,{owner,digest:link.identityDigest});
+      const client=new GoogleHealthClient(async()=>token);
+      try {
+        const identity=await client.getIdentity(token);
+        check();
+        if(!identity.healthUserId || healthDigest(identity.healthUserId)!==link.identityDigest)
+          throw new ConnectionsError("fitbit_identity_mismatch",403);
+        const result:Record<string,unknown>={metric};
+        if(metric!=="devices"){
+          const range=civilRange(this.#timeZone,days,new Date(this.#now()));
+          try {
+            const steps=projectSteps(await client.stepsDailyRollUp(token,range,source),range);
+            Object.assign(result,{range,sourceFamily:source,...steps});
+          }catch(error){
+            if(metric!=="overview" || !(error instanceof NativeDomainError))throw error;
+            result.stepsError=error.code;
+          }
+          check();
+        }
+        if(metric!=="steps"){
+          try { result.devices=projectDevices(await client.listPairedDevices(token)); }
+          catch(error){
+            if(metric!=="overview" || !(error instanceof NativeDomainError) || result.stepsError)throw error;
+            result.devicesError=error.code;
+          }
+          check();
+        }
+        return result;
+      }catch(error){healthError(error);}
+    });
+  }
   async snapshot(owner: string) {
+    const health=this.#store.healthLink?.(owner);
     const client = this.#clients(owner).filter(item => item.status === "connected").at(-1);
     return {
       security: { ready: this.#securityReady(), ...(!this.#securityReady() ? { reason: "credential_isolation_unavailable" } : {}) },
       vault: { configured: this.#securityReady() && await this.#vault.configured() },
       google: { configured: !!client, ...(client ? { clientId: client.clientId, redirectUri: client.redirectUri } : {}) },
-      connections: this.#store.list(owner).filter(item => item.kind !== "google_client").map(publicRecord),
+      connections: this.#store.list(owner).filter(item => item.kind !== "google_client").map(item=>{
+        const row=publicRecord(item);
+        if(health?.id===item.id) return {...row,permissions:{...row.permissions,health:"read"}};
+        return row;
+      }),
       providerPresets: Object.keys(presets),
     };
   }
@@ -225,6 +291,9 @@ export class ConnectionsService {
     const target = body.connectionId === undefined ? matches[0] : this.#store.get(owner,string(body.connectionId,128));
     if (body.connectionId !== undefined && (!target || target.kind !== "google" || target.preset !== preset || target.status === "disconnected" || target.account?.toLowerCase() !== expectedEmail))
       throw new ConnectionsError("connection_identity_mismatch",403);
+    const health=this.#store.healthLink?.(owner);
+    if(requested.includes(healthScopes[0]) && health && health.id!==target?.id)
+      throw new ConnectionsError("fitbit_account_already_linked",409);
     if (matches.length > 1) throw new ConnectionsError("google_connection_ambiguous",409);
     if (this.#store.list(owner).some(row => row.kind === "google" && row.preset !== preset && row.status !== "disconnected" && row.account?.toLowerCase() === expectedEmail))
       throw new ConnectionsError("google_remove_old_connections",409);
@@ -297,6 +366,24 @@ export class ConnectionsService {
           flow.grant = await this.#google.exchange(flow.authorization, code); current(); flow.assertCurrent();
           if ((prior?.accountId && flow.grant.accountId !== prior.accountId) || !equal(flow.grant.email.toLowerCase(), flow.authorization.expectedEmail)) throw new ConnectionsError("google_account_mismatch", 403);
 
+          const linked=this.#store.healthLink?.(owner);
+          const priorPin=flow.previousCredential ? object(JSON.parse(flow.previousCredential)).healthPin : undefined;
+          if(linked?.id===flow.connectionId){
+            if(typeof priorPin!=="string" || healthDigest(priorPin)!==linked.identityDigest || object(JSON.parse(flow.previousCredential!)).healthOwner!==owner)
+              throw new ConnectionsError("fitbit_identity_mismatch",403);
+            flow.healthPin=priorPin;
+          }
+          if(flow.authorization.scopes.includes(healthScopes[0])){
+            if(linked && linked.id!==flow.connectionId)throw new ConnectionsError("fitbit_account_already_linked",409);
+            const access=flow.grant.accessToken;
+            if(!access || !this.#store.bindHealth)throw new ConnectionsError("fitbit_cloud_credentials_unavailable",503);
+            const identity=await new GoogleHealthClient(async()=>access).getIdentity(access).catch(healthError);
+            current();flow.assertCurrent();
+            if(!identity.healthUserId || !identityMatches(identity,flow.healthPin??identity.healthUserId))
+              throw new ConnectionsError("fitbit_identity_mismatch",403);
+            flow.healthPin=identity.healthUserId;
+          }
+          delete flow.grant.accessToken;
           flow.state = "saving";
         } catch (error) { flow.state = "failed"; flow.grant = undefined; flow.previousCredential=undefined; throw error; }
       }
@@ -309,15 +396,31 @@ export class ConnectionsService {
       }
       if (!refreshToken) throw new ConnectionsError("google_grant_incomplete",409);
       const credential = JSON.stringify({ type: "google_oauth_v1", refreshToken, clientId: flow.authorization.clientId,
+        ...(flow.healthPin?{healthPin:flow.healthPin,healthOwner:owner}:{}),
         email: grant.email, accountId: grant.accountId, scopes: grant.scopes, clientSecretId: flow.clientSecretId });
       current(); flow.assertCurrent(); const record: ConnectionRecord = { id: flow.connectionId, ownerProfileId: owner, label: flow.label, kind: "google", account: grant.email, accountId: grant.accountId,
         preset: flow.preset, scopes: grant.scopes, secretId: this.#store.get(owner, flow.connectionId)?.secretId ?? "", status: "connected", createdAt: flow.createdAt, updatedAt: new Date(this.#now()).toISOString() };
       const latest=this.#store.get(owner,flow.connectionId);
       if(flow.targetFingerprint&&(!latest||![flow.targetFingerprint,authorityFingerprint({...record,status:'unknown'})].includes(authorityFingerprint(latest))))throw new ConnectionsError('google_connection_changed',409);
       const replacement=flow.priorSecretId&&flow.previousCredential?{secretId:flow.priorSecretId,previous:flow.previousCredential}:undefined;
-      const saved = await this.#commit(record, credential, current,replacement);
-      flow.grant = undefined; flow.previousCredential=undefined; flow.authorization.clientSecret = ""; flow.authorization.verifier = ""; flow.state = "complete";
-      return { connection: publicRecord(saved) };
+      const save=async()=>{
+        if(flow.healthPin && this.#store.healthConflict?.(owner,record.id,healthDigest(flow.healthPin))){
+          flow.state="failed";flow.grant=undefined;flow.previousCredential=undefined;
+          throw new ConnectionsError("fitbit_binding_conflict",409);
+        }
+        const saved = await this.#commit(record, credential, current,replacement);
+        if(flow.healthPin){
+          const linked=this.#store.healthLink?.(owner);
+          const healthOnly=(!flow.targetFingerprint || linked?.healthOnly===true) &&
+            flow.authorization.scopes.every(scope=>healthScopes.includes(scope));
+          try { this.#store.bindHealth!(owner,saved.id,healthDigest(flow.healthPin),healthOnly); }
+          catch { flow.state="failed";flow.grant=undefined;flow.previousCredential=undefined;throw new ConnectionsError("fitbit_binding_conflict",409); }
+        }
+        flow.grant = undefined; flow.previousCredential=undefined; flow.authorization.clientSecret = ""; flow.authorization.verifier = ""; flow.state = "complete";
+        return { connection: publicRecord(saved) };
+      };
+      // Serialize first-time Health links across profiles before changing a shared provider grant.
+      return flow.healthPin ? this.#owned("health-bindings","enrollment",current,save) : save();
       }));
     });
   }
@@ -484,7 +587,7 @@ export class ConnectionsService {
       return {connectionId: id, account: record.account, operation, untrusted: true, result};
     });
   }
-  async #refreshGoogle(record:ConnectionRecord,current:()=>void) {
+  async #refreshGoogle(record:ConnectionRecord,current:()=>void,health?:{owner:string;digest:string}) {
     current();
     if (!record.secretId || !record.account || !record.accountId) throw new ConnectionsError("connection_reconciliation_required",409);
     const previous = await this.#vault.read(record.secretId); current();
@@ -493,6 +596,8 @@ export class ConnectionsService {
     const grant = object(JSON.parse(previous));
     if (grant.email !== record.account || grant.accountId !== record.accountId || grant.type !== "google_oauth_v1")
       throw new ConnectionsError("connection_identity_mismatch", 403);
+    if(health && (grant.healthOwner!==health.owner || typeof grant.healthPin!=="string" || healthDigest(grant.healthPin)!==health.digest))
+      throw new ConnectionsError("fitbit_identity_mismatch",403);
     const clientSecretId = string(grant.clientSecretId);
     if (!this.#clients(record.ownerProfileId).some(row => row.secretId === clientSecretId))
       throw new ConnectionsError("google_client_not_configured", 409);

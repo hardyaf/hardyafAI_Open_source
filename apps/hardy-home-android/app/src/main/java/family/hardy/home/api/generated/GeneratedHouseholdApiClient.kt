@@ -1,5 +1,5 @@
 // Generated from contracts/household-api/openapi.json. Do not edit by hand.
-// Contract SHA-256: ca99861467c3f7f69bfefbe77976cbe7186018a1f40043f1e87a445fee0ca56c
+// Contract SHA-256: a76e59105fabe7d9a7c53d560befb930aaea465fa265d49b55dda8bcb6007916
 package family.hardy.home.api.generated
 
 import java.net.HttpURLConnection
@@ -24,7 +24,7 @@ class GeneratedHouseholdApiClient(
 
     companion object {
         const val contractVersion = "0.12.0"
-        const val contractSha256 = "ca99861467c3f7f69bfefbe77976cbe7186018a1f40043f1e87a445fee0ca56c"
+        const val contractSha256 = "a76e59105fabe7d9a7c53d560befb930aaea465fa265d49b55dda8bcb6007916"
     }
 
     suspend fun getHealth(): ApiResponse =
@@ -216,6 +216,9 @@ class GeneratedHouseholdApiClient(
 
     suspend fun deleteExchange(conversationId: String, messageId: String): ApiResponse =
         execute("DELETE", "/v1/conversations/${encodePath(conversationId)}/messages/${encodePath(messageId)}", null, true)
+
+    suspend fun readGoogleHealth(body: String): ApiResponse =
+        execute("POST", "/v1/connections/google/health", body, true)
 
     private fun withQuery(path: String, parameters: List<Pair<String, String?>>): String {
         val query = parameters.filter { it.second != null }

@@ -177,6 +177,9 @@ test("step and device projections distinguish no observations from measured zero
   assert.equal(steps.countSum,30);
   assert.deepEqual(steps.days,[{date:"2026-12-19",count:10},{date:"2026-12-20",count:20}]);
   assert.equal(projectSteps({}).countSum,null);
+  const gap={civilStartTime:point(18,"1").civilStartTime};
+  assert.deepEqual(projectSteps({rollupDataPoints:[gap]}),{days:[],countSum:null});
+  assert.deepEqual(projectSteps({rollupDataPoints:[gap,point(20,"0")]}),{days:[{date:"2026-12-20",count:0}],countSum:0});
   assert.equal(projectSteps({rollupDataPoints:[point(20,"0")]}).countSum,0);
   for (const bad of [{rollupDataPoints:[point(20,"-2")]},{rollupDataPoints:[point(32,"2")]},
       {rollupDataPoints:[point(19,"1"),point(19,"2")]},{nextPageToken:"more"},{bucket:[]}]){

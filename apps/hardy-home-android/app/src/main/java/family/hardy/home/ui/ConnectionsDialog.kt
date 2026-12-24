@@ -67,6 +67,28 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                             Text(connectionStatus(connection.status), style = MaterialTheme.typography.bodySmall)
                             if (connection.kind == "google") {
                                 Text(connection.account, style = MaterialTheme.typography.bodySmall)
+                                if (connection.health && connection.status == "connected") {
+                                    Text("Fitbit · Google wearables", style = MaterialTheme.typography.titleSmall)
+                                    Row {
+                                        listOf(7, 30).forEach { days ->
+                                            TextButton(onClick = { connections.showFitbit(connection.id, days) }, enabled = state.ready && !state.busy) {
+                                                Text("View $days days")
+                                            }
+                                        }
+                                    }
+                                    state.fitbit?.takeIf { it.accountId == connection.id }?.let { chart ->
+                                        Text(chart.title)
+                                        val peak = (chart.counts.mapNotNull { it.second }.maxOrNull() ?: 1L).coerceAtLeast(1L)
+                                        chart.counts.forEach { (date, count) ->
+                                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(date.takeLast(5), style = MaterialTheme.typography.bodySmall)
+                                                LinearProgressIndicator(progress = { (count ?: 0L).toFloat() / peak }, modifier = Modifier.weight(1f))
+                                                Text(count?.toString() ?: "No data", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                        chart.devices.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                }
                                 if (connection.account.isNotBlank() && connection.status != "disconnected") {
                                     TextButton(onClick = { editingGoogle = connection; editor = "google" }, enabled = state.ready && !state.busy) {
                                         Text("Edit Google permissions")
@@ -122,8 +144,8 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
                             connections.saveGoogle(clientId, clientSecret, redirect)
                         }
                         "google" -> key(editingGoogle?.id) {
-                            GoogleConnectionForm(editingGoogle) { label, email, gmail, calendar ->
-                                connections.startGoogle(label, email, gmail, calendar, editingGoogle?.id)
+                            GoogleConnectionForm(editingGoogle) { label, email, gmail, calendar, health ->
+                                connections.startGoogle(label, email, gmail, calendar, editingGoogle?.id, health)
                                 editor = null
                                 editingGoogle = null
                             }
@@ -174,7 +196,7 @@ internal fun ConnectionsDialog(state: ConnectionsState, connections: Connections
         AlertDialog(onDismissRequest = { disconnect = null },
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             title = { Text("Disconnect this account?") },
-            text = { Text(connection.label) },
+            text = { Text(if (connection.kind == "google") "Revoke Google access for ${connection.account}? This affects Gmail, Calendar and Google Health on this account." else connection.label) },
             confirmButton = { TextButton(onClick = { disconnect = null; connections.disconnect(connection.id) }) { Text("Disconnect") } },
             dismissButton = { TextButton(onClick = { disconnect = null }) { Text("Keep connected") } })
     }
@@ -254,10 +276,11 @@ private fun GoogleSetupForm(defaultRedirect: String, save: (String, String, Stri
 }
 
 @Composable
-private fun GoogleConnectionForm(existing: AccountConnection?, save: (String, String, String, String) -> Unit) {
+private fun GoogleConnectionForm(existing: AccountConnection?, save: (String, String, String, String, Boolean) -> Unit) {
     var label by remember { mutableStateOf(existing?.label.orEmpty()) }
     var email by remember { mutableStateOf(existing?.account.orEmpty()) }
     var gmail by remember { mutableStateOf(existing?.gmail ?: "off") }
+    var health by remember { mutableStateOf(existing?.health == true) }
     var calendar by remember { mutableStateOf(existing?.calendar ?: "off") }
     Text(if (existing == null) "Connect a Google account" else "Edit Google account", style = MaterialTheme.typography.titleMedium)
     ConnectionField("Connection label", label, { label = it }, maximum = 120)
@@ -265,9 +288,14 @@ private fun GoogleConnectionForm(existing: AccountConnection?, save: (String, St
     else Text(email)
     GooglePermission("Gmail", gmail) { gmail = it }
     GooglePermission("Calendar", calendar) { calendar = it }
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Checkbox(checked = health, onCheckedChange = { health = it })
+        Text("Google Health (Fitbit) · Read only")
+    }
+    if (health) Text("Use the tracker’s Google account. Activity and device settings show steps and last sync. Access is saved for future reads. Answers in Main are shared with the household.", style = MaterialTheme.typography.bodySmall)
     Text("Google shows the requested permissions before you approve access. You can remove existing permissions in your Google account.", style = MaterialTheme.typography.bodySmall)
-    Button(onClick = { save(label, email, gmail, calendar) },
-        enabled = label.isNotBlank() && email.contains('@') && (gmail != "off" || calendar != "off")) {
+    Button(onClick = { save(label, email, gmail, calendar, health) },
+        enabled = label.isNotBlank() && email.contains('@') && (gmail != "off" || calendar != "off" || health)) {
         Text(if (existing != null) "Save changes" else "Start Google authorization")
     }
 }

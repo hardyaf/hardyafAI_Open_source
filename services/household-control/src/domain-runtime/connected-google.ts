@@ -37,6 +37,9 @@ export class ConnectedGoogleClient implements ConnectedGooglePort {
   website(args:Record<string,unknown>,write:boolean,context:NativeDomainContext) {
     return this.call({args,action:write?"write":"read"},context,"/website");
   }
+  fitbitStats(args:unknown,context:NativeDomainContext) {
+    return this.call({action:"fitbit_stats",args},context);
+  }
   bank(args: unknown, context: NativeDomainContext) {
     return this.call({ args }, context, "/plaid");
   }

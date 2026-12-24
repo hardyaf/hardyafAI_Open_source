@@ -1969,7 +1969,7 @@
     "/v1/connections/google/start": {
       "post": {
         "operationId": "startGoogleOAuth",
-        "description": "Owner-only isolated HTTPS connection management. Values bypass all chat and submission storage.",
+        "description": "Connect or extend a Google account for the signed profile on a personal HTTPS device.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1980,8 +1980,7 @@
                 "required": [
                   "operationId",
                   "label",
-                  "expectedEmail",
-                  "preset"
+                  "expectedEmail"
                 ],
                 "properties": {
                   "operationId": {
@@ -2004,8 +2003,56 @@
                       "calendar_read",
                       "household_calendar_manage"
                     ]
+                  },
+                  "connectionId": {
+                    "type": "string"
+                  },
+                  "permissions": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "gmail",
+                      "calendar"
+                    ],
+                    "properties": {
+                      "gmail": {
+                        "type": "string",
+                        "enum": [
+                          "off",
+                          "read",
+                          "write"
+                        ]
+                      },
+                      "calendar": {
+                        "type": "string",
+                        "enum": [
+                          "off",
+                          "read",
+                          "write"
+                        ]
+                      },
+                      "health": {
+                        "type": "string",
+                        "enum": [
+                          "off",
+                          "read"
+                        ]
+                      }
+                    }
                   }
-                }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "preset"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "permissions"
+                    ]
+                  }
+                ]
               }
             }
           }
@@ -3148,6 +3195,59 @@
           },
           "503": {
             "description": "Native conversation state cannot be verified"
+          }
+        }
+      }
+    },
+    "/v1/connections/google/health": {
+      "post": {
+        "operationId": "readGoogleHealth",
+        "description": "Signed personal device read of Fitbit steps and device sync times from the profile's linked Google account.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "metric": {
+                    "type": "string",
+                    "enum": [
+                      "devices",
+                      "steps",
+                      "overview"
+                    ]
+                  },
+                  "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 30
+                  },
+                  "sourceFamily": {
+                    "type": "string",
+                    "enum": [
+                      "google-wearables",
+                      "all-sources"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Non-secret connection status"
+          },
+          "403": {
+            "description": "Owner, enrolled device or HTTPS required"
+          },
+          "409": {
+            "description": "Reconciliation or setup required"
+          },
+          "503": {
+            "description": "Protected credential service unavailable"
           }
         }
       }

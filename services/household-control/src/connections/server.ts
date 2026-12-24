@@ -176,7 +176,7 @@ async function main() {
   const profile = applicationOwner && database.getProfile(applicationOwner);
   const providerOwner = profile && profile.role === "admin" && profile.capabilities.includes("manageAccess") ? profile.id : undefined;
   const service = new ConnectionsService({ store: new ConnectionRepository(database.domainConnection()),
-    vault, google: await createGoogleProvider(), securityReady: credentialIsolationReady, providerOwner });
+    vault, timeZone:configuration.google.timezone, google: await createGoogleProvider(), securityReady: credentialIsolationReady, providerOwner });
   const plaid = new PlaidService({ store: new PlaidStore(database.domainConnection()), vault, provider: new HttpPlaidProvider(), providerOwner });
   const application = createCredentialIngress({ database, service, plaid,
     catalog: configuration.requesterStorePolicy ? new DestinationCatalog(database.domainConnection(),configuration.google) : undefined,

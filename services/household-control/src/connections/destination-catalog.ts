@@ -56,6 +56,8 @@ export class DestinationCatalog {
       const owner=String(id);
       for(const row of this.google.list(owner)){
         if (row.kind !== "google") continue;
+        const health=this.google.healthLink(owner);
+        if(health?.id===row.id && health.healthOnly)continue;
         for (const service of googleServices.filter(service => row.preset==="google_account" || hasService(row,service))) {
           const family = owner === this.config.householdCalendarOwnerProfileId && row.account?.toLowerCase() === this.config.account.toLowerCase();
           const legacyFamily = householdCalendarPreset(row.preset);

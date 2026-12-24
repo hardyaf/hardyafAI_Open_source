@@ -22,6 +22,15 @@ export const connectionMetadataMigration = `
   );
   CREATE INDEX IF NOT EXISTS credential_connections_owner
     ON credential_connections(owner_profile_id, updated_at);
+  CREATE TABLE IF NOT EXISTS health_account_bindings (
+    owner_id TEXT PRIMARY KEY REFERENCES profiles(id),
+    connection_id TEXT NOT NULL UNIQUE REFERENCES credential_connections(id) ON DELETE CASCADE,
+    identity_digest TEXT NOT NULL UNIQUE,
+    health_only INTEGER NOT NULL
+  );
+  CREATE TRIGGER IF NOT EXISTS disconnect_health AFTER UPDATE OF status ON credential_connections
+    WHEN NEW.status='disconnected'
+    BEGIN DELETE FROM health_account_bindings WHERE connection_id=NEW.id; END;
   CREATE TABLE IF NOT EXISTS connection_destinations (
       source_id TEXT NOT NULL, target TEXT NOT NULL, policy TEXT NOT NULL, PRIMARY KEY(source_id,target));
   CREATE TRIGGER IF NOT EXISTS removed_connection_destinations AFTER DELETE ON credential_connections
@@ -50,6 +59,25 @@ export class ConnectionRepository implements ConnectionsStore {
   private readonly database: DatabaseSync;
 
   constructor(database: DatabaseSync) { this.database = database; }
+
+  healthLink(owner:string) {
+    const row=this.database.prepare("SELECT * FROM health_account_bindings WHERE owner_id=?").get(owner);
+    return row ? {id:String(row.connection_id), identityDigest:String(row.identity_digest), healthOnly:!!row.health_only} : undefined;
+  }
+
+  healthConflict(owner:string,id:string,digest:string) {
+    return !!this.database.prepare(`SELECT 1 FROM health_account_bindings
+      WHERE (owner_id=? OR connection_id=? OR identity_digest=?)
+        AND NOT (owner_id=? AND connection_id=? AND identity_digest=?)`).get(owner,id,digest,owner,id,digest);
+  }
+
+  bindHealth(owner:string,id:string,identityDigest:string,healthOnly:boolean) {
+    const result=this.database.prepare(`INSERT INTO health_account_bindings(owner_id,connection_id,identity_digest,health_only)
+      SELECT owner_profile_id,id,?,? FROM credential_connections WHERE owner_profile_id=? AND id=? AND kind='google' AND status='connected'
+      ON CONFLICT(owner_id) DO UPDATE SET health_only=excluded.health_only
+      WHERE connection_id=excluded.connection_id AND identity_digest=excluded.identity_digest`).run(identityDigest,Number(healthOnly),owner,id);
+    if(result.changes!==1)throw new Error("fitbit_binding_conflict");
+  }
 
   sharedWebsiteConnections(): ConnectionRecord[] {
     return this.database.prepare("SELECT * FROM credential_connections WHERE kind='password' AND status='connected' AND EXISTS (SELECT 1 FROM json_each(scopes_json) WHERE value='website:family')").all().map(row=>fromRow(row));

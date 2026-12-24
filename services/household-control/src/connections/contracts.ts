@@ -9,6 +9,9 @@ export type ConnectionRecord = {
 };
 /** The existing household database owns non-secret connection metadata. */
 export interface ConnectionsStore {
+  healthLink?(owner: string): {id:string; identityDigest:string; healthOnly:boolean} | undefined;
+  healthConflict?(owner:string,id:string,digest:string):boolean;
+  bindHealth?(owner:string, id:string, identityDigest:string, healthOnly:boolean): void;
   list(ownerProfileId: string): ConnectionRecord[];
   get(ownerProfileId: string, id: string): ConnectionRecord | undefined;
   save(record: ConnectionRecord): void;
@@ -27,7 +30,7 @@ export type GoogleAuthorization = {
   clientId: string; clientSecret: string; redirectUri: string;
   existingOfflineGrant?: boolean; state: string; verifier: string; nonce: string; scopes: string[]; expectedEmail: string;
 };
-export type GoogleGrant = { refreshToken?: string; email: string; accountId: string; scopes: string[] };
+export type GoogleGrant = { accessToken?: string; refreshToken?: string; email: string; accountId: string; scopes: string[] };
 export type GoogleReadOperation = "gmail.search" | "gmail.get" | "gmail.drafts.list" | "gmail.drafts.get" | "gmail.profile" | "gmail.history" | "gmail.thread" | "gmail.filters.list" | "gmail.labels.list" | "calendar.list" | "calendar.get" | "calendar.calendars" | "calendar.find_operation";
 import type {GoogleWriteOperation} from '../domains/google/write-input.ts';
 export type {GoogleWriteOperation} from '../domains/google/write-input.ts';
@@ -78,10 +81,15 @@ export function hasService(row: AccountScopes, service: string) {
   return service === "calendar" && presets.calendar_manage.some(scope => row.scopes.includes(scope));
 }
 
+export const healthScopes = [
+  "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
+  "https://www.googleapis.com/auth/googlehealth.settings.readonly",
+];
 export function chosenScopes(value: unknown): string[] {
   const input = object(value);
-  fields(input, googleServices);
-  const scopes: string[] = [];
+  fields(input, [...googleServices,"health"]);
+  if(input.health!==undefined && input.health!=="off" && input.health!=="read")throw new ConnectionsError("invalid_google_permissions",400);
+  const scopes: string[] = input.health==="read" ? [...healthScopes] : [];
   for (const service of googleServices) {
     const level = input[service];
     if (level === "off") continue;

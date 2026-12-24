@@ -5,9 +5,15 @@ function defaultGoogleRedirect() {
   const local = host === 'localhost' || host.endsWith('.localhost') || host.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || !host.includes('.');
   return local ? 'http://localhost:8787/oauth2/callback' : location.origin + '/v1/connections/google/callback';
 }
-const connectionPath = /^\/v1\/connections(?:\/(?:bitwarden|password|schedule-grants|website(?:\/connection-[a-f0-9]{32})?|destination|google\/(?:config|start|complete)|plaid\/(?:config|start|complete|edit|disconnect)|connection-[a-f0-9-]+))?$/;
+const connectionPath = /^\/v1\/connections(?:\/(?:bitwarden|password|schedule-grants|website(?:\/connection-[a-f0-9]{32})?|destination|google\/(?:config|start|complete|health)|plaid\/(?:config|start|complete|edit|disconnect)|connection-[a-f0-9-]+))?$/;
 const sign = createDeviceSigner(path => connectionPath.test(path), 'connection_path');
 const failures = {
+  fitbit_account_already_linked: 'This profile already has a Fitbit account. Edit its Google connection.',
+  fitbit_binding_conflict: 'This Health account is already linked. Check the profile and tracker account.',
+  fitbit_cloud_read_denied: 'Check Google Health API setup and consent for activity and device settings.',
+  fitbit_cloud_read_failed: 'Google Health could not return data. Try again later.',
+  fitbit_identity_mismatch: 'The Health identity changed. Check the signed profile and tracker account.',
+  fitbit_cloud_not_configured: 'Add Google Health to the Google account linked to your tracker.',
   google_remove_old_connections: 'Disconnect and remove the old Google entries for this email before creating its Google account connection.',
   invalid_google_permissions: 'Select which Google permissions to request.',
 
@@ -62,6 +68,7 @@ const restartGoogleFailures = new Set([
   'google_authorization_expired',
   'google_authorization_restart_required',
   'google_account_mismatch',
+  'fitbit_binding_conflict', 'fitbit_cloud_read_denied', 'fitbit_identity_mismatch', 'fitbit_cloud_read_failed',
 ]);
 
 
@@ -248,7 +255,7 @@ export function createConnections({ element }) {
       remove.addEventListener('click', () => {
         const label = row.label || row.account || 'this account';
         const question = disconnected ? 'Remove “' + label + '” and its saved routing settings from Hardy Home?' : row.kind==='google'
-          ? 'Revoke Hardy Home’s Google access for ' + row.account + '? This affects Gmail and Calendar for this Google account.'
+          ? 'Revoke Hardy Home’s Google access for ' + row.account + '? This revokes shared access for Gmail, Calendar and Google Health on this account.'
           : 'Disconnect “' + label + '” from Jarvis?';
         if (!confirm(question)) return;
         void perform(async () => {
@@ -261,7 +268,7 @@ export function createConnections({ element }) {
         if (row.account) info.append(element('p', row.account, 'hint'));
         if (row.preset==='google_account') {
           const granted=Object.entries(row.permissions ?? {}).filter(([,level])=>level!=='off')
-            .map(([service,level])=>(service==='gmail'?'Gmail':'Calendar')+' · '+(level==='write'?'Read and write':'Read only'));
+            .map(([service,level])=>(service==='gmail'?'Gmail':service==='health'?'Google Health':'Calendar')+' · '+(level==='write'?'Read and write':'Read only'));
           info.append(element('p',granted.join(' / ') || 'Google account connected', 'hint'));
           const scopeDetails=element('details');scopeDetails.append(element('summary','Permissions reported by Google'));
           for (const scope of row.scopes ?? []) scopeDetails.append(element('p',scope.replace('https://www.googleapis.com/auth/',''),'hint'));
@@ -279,6 +286,7 @@ export function createConnections({ element }) {
               googleLabel.focus();
             });
             card.append(edit);
+            if(row.permissions?.health==='read')info.append(healthPanel());
           }
         } else info.append(element('p','Previous single-service connection','hint'));
       }
@@ -380,6 +388,49 @@ export function createConnections({ element }) {
     return ({ connected: 'Connected', ready: 'Connected', active: 'Connected', disconnected: 'Disconnected',
       unknown: 'Needs verification', needs_reauthorization: 'Reconnect this account', needs_attention: 'Needs attention', reconnect: 'Reconnect this account', expired: 'Authorization expired',
       error: 'Needs attention', pending: 'Waiting for authorization' })[value] ?? 'Connection saved';
+  }
+  function healthPanel(){
+    const panel=element('section', '', 'health-panel');
+    const result=element('div');result.setAttribute('aria-live','polite');
+    const controls=element('div','','inline-actions');
+    for(const days of [7,30]){
+      const show=element('button','View '+days+' days');
+      show.type='button';
+      show.addEventListener('click',async()=>{
+        const signed=device;
+        if(!signed || !panel.isConnected)return;
+        for(const button of controls.children)button.disabled=true;
+        result.textContent='Reading Google Health…';
+        try{
+          const data=await call('POST','/google/health',{metric:'overview',days});
+          if(signed!==device || !panel.isConnected)return;
+          result.replaceChildren();
+          if(data.stepsError)result.append(element('p','Steps unavailable. Check activity access.'));
+          else {
+            const values=new Map(data.days.map(row=>[row.date,row.count]));
+            const peak=Math.max(1,...values.values());
+            const start=Date.parse(data.range.startDate+'T00:00:00Z');
+            result.append(element('strong',data.countSum==null?'No step data':data.countSum.toLocaleString()+' steps'),
+              element('p',values.size+' of '+days+' days reported · Google wearables · '+data.range.timeZone,'hint'));
+            for(let i=0;i<days;i++){
+              const date=new Date(start+i*86400000).toISOString().slice(0,10);
+              const count=values.get(date);
+              const line=element('div','','health-day');
+              const bar=element('progress');bar.max=peak;bar.value=count??0;bar.setAttribute('aria-hidden','true');
+              line.append(element('time',date),bar,element('span',count==null?'No data':count.toLocaleString()));
+              result.append(line);
+            }
+          }
+          if(data.devicesError)result.append(element('p','Sync time unavailable. Check device settings access.'));
+          else if(!data.devices?.length)result.append(element('p','No paired devices reported.'));
+          else for(const watch of data.devices)result.append(element('p',(watch.model||'Device')+' · '+(watch.lastSyncTime?'Last sync '+new Date(watch.lastSyncTime).toLocaleString():'Sync time unknown')));
+        }catch(error){result.textContent=error.safeMessage||'Could not load Fitbit data. Check the Google connection.';}
+        finally {for(const button of controls.children)button.disabled=false;}
+      });
+      controls.append(show);
+    }
+    panel.append(element('strong','Fitbit steps & sync'),controls,result);
+    return panel;
   }
   async function call(method, suffix = '', body) {
     return connectionRequest(device, method, '/v1/connections' + suffix, body);
@@ -503,13 +554,13 @@ export function createConnections({ element }) {
   const email = field(googleForm, 'Google account email', 'expectedEmail', { type: 'email', maximum: 320 });
   let editingGoogle;
   const services={};
-  for (const [service,name,write] of [['gmail','Gmail','Manage inbox and drafts'],['calendar','Calendar','Read and write']]) {
+  for (const [service,name,write] of [['gmail','Gmail','Manage inbox and drafts'],['calendar','Calendar','Read and write'],['health','Google Health (Fitbit)',null]]) {
     const caption=element('label',name), select=document.createElement('select');
     select.name=service;
-    for (const [value,label] of [['off','No additional permission'],['read','Read only'],['write',write]]) select.append(new Option(label,value));
+    for (const [value,label] of [['off','No additional permission'],['read','Read only'],['write',write]]) if(label)select.append(new Option(label,value));
     caption.append(select); googleForm.append(caption); services[service]=select;
   }
-  googleForm.append(element('p','Choose permissions to request from Google. You can add more later.','hint'));
+  googleForm.append(element('p','Use your tracker’s Google account. Health reads activity and device settings to show steps and last sync. Your connection is saved for future reads. Asking in Main shares your answer with the household.','hint'));
   const googleStart = submit(googleForm, 'Start Google authorization', async () => {
     const permissions=Object.fromEntries(Object.entries(services).map(([key,select])=>[key,select.value]));
     return beginGoogle(googleLabel.value.trim(),email.value.trim(),permissions,editingGoogle);

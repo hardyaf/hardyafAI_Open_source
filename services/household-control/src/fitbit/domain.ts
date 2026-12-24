@@ -26,7 +26,7 @@ export const fitbitTools: NativeToolDescriptor[] = [
     { action: { type: "string", enum: ["start", "stop"], description: "start begins the session; stop ends only the signed speaker's active session." } },
     ["action"], "write"),
   descriptor("household_fitbit_stats",
-    "Read the signed speaker's own Google Health cloud data for their Fitbit: daily steps (with total) or paired devices with last-sync time. Requires the owner-completed cloud setup (Google Health API consent + trusted credential binding); until then this reports fitbit_cloud_not_configured. Window is at most 30 days. Missing or unworn data is not proof of a zero-step sync. Never another person's data.",
+    "Read the signed speaker's own Google Health cloud data for their Fitbit: daily steps (with total) or paired devices with last-sync time. To connect, use Connections → Google account → Google Health in the speaker’s own profile. The steps chart is in Connections. Show the date range and note gaps. Window is at most 30 days. Missing or unworn data is not proof of a zero-step sync. Never another person's data.",
     "fitbit.read",
     { metric: { type: "string", enum: ["steps", "devices"], description: "steps returns daily step rollups; devices returns paired devices and last-sync times." },
       days: { type: "integer", minimum: 1, maximum: 30, description: "Steps window in days ending today (default 7)." },
@@ -46,7 +46,9 @@ export class FitbitDomain {
   private readonly runner: FitbitControllerRunner;
   private readonly health: FitbitHealthPort | undefined;
   private readonly timeZone: string;
-  constructor(config: FitbitConfiguration | undefined, runner: FitbitControllerRunner, health?: FitbitHealthPort, timeZone = "America/New_York") {
+  private readonly privateReader?: (args:unknown,context:NativeDomainContext)=>Promise<unknown>;
+  constructor(config: FitbitConfiguration | undefined, runner: FitbitControllerRunner, health?: FitbitHealthPort, timeZone = "America/New_York", privateReader?: (args:unknown,context:NativeDomainContext)=>Promise<unknown>) {
+    this.privateReader=privateReader;
     this.config = config; this.runner = runner; this.health = health; this.timeZone = timeZone;
   }
   private binding(context: NativeDomainContext): { guestId: "guest1" | "guest2" } {
@@ -102,6 +104,10 @@ export class FitbitDomain {
     return { metric: "steps", sourceFamily, range, countSum: steps.countSum, days: steps.days };
   }
   async execute(name: string, args: unknown, context: NativeDomainContext): Promise<unknown> {
+    if(name==="household_fitbit_stats" && this.privateReader){
+      context.assertCurrent();
+      return this.privateReader(args,context);
+    }
     const binding = this.binding(context);
     if (name === "household_fitbit_status") {
       const snapshot = projectSnapshot(await this.control("status", binding.guestId, context), this.config?.locationLabel);

@@ -79,7 +79,7 @@ function civilPoint(text: string) {
 export function projectSteps(value: unknown, range?: FitbitCivilRange) {
   const seen = new Set<string>();
   let total = 0;
-  const days = rows(value,"rollupDataPoints").map(row => {
+  const days = rows(value,"rollupDataPoints").flatMap(row => {
     const point = row.civilStartTime as ReturnType<typeof civilPoint> | undefined;
     const {year,month,day} = point?.date ?? {};
     if (![year,month,day].every(Number.isInteger)) invalid();
@@ -88,12 +88,14 @@ export function projectSteps(value: unknown, range?: FitbitCivilRange) {
     if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0,10)!==date ||
         seen.has(date) || range && (date<range.startDate || date>=range.endDateExclusive)) invalid();
     seen.add(date);
+    // Google can return the civil interval without a rollup value for an unworn day.
+    if (row.steps === undefined) return [];
     const raw = (row.steps as {countSum?:unknown})?.countSum;
     if (typeof raw!=="string" || !/^[0-9]{1,16}$/.test(raw)) invalid();
     const count = Number(raw);
     total += count;
     if (!Number.isSafeInteger(total)) invalid();
-    return {date,count};
+    return [{date,count}];
   });
   days.sort((left,right)=>left.date.localeCompare(right.date));
   return {countSum:days.length ? total : null, days};

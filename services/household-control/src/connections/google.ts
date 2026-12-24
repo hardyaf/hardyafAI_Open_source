@@ -27,7 +27,7 @@ export async function createGoogleProvider(): Promise<GoogleProvider> {
     },
     async exchange(input, code) {
       const oauth = client(input);
-      let tokens: {id_token?: string | null; refresh_token?: string | null; scope?: string} | undefined;
+      let tokens: {access_token?: string | null; id_token?: string | null; refresh_token?: string | null; scope?: string} | undefined;
       try {
         ({ tokens } = await oauth.getToken({ code, codeVerifier: input.verifier, redirect_uri: input.redirectUri }));
       } catch (error) {
@@ -47,7 +47,7 @@ export async function createGoogleProvider(): Promise<GoogleProvider> {
         throw new ConnectionsError("google_identity_not_verified", 403);
       const scopes = (tokens.scope ?? "").split(/\s+/).filter(Boolean);
       // Google can return previously granted scopes. The connector enables only the owner’s selected operations.
-      return { ...(tokens.refresh_token ? {refreshToken:tokens.refresh_token} : {}), email: payload.email, accountId: payload.sub, scopes };
+      return { ...(tokens.access_token ? {accessToken:tokens.access_token} : {}), ...(tokens.refresh_token ? {refreshToken:tokens.refresh_token} : {}), email: payload.email, accountId: payload.sub, scopes };
     },
     async refresh(configuration, refreshToken) {
       try {

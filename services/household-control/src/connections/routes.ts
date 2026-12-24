@@ -76,6 +76,7 @@ export function createConnectionsRoutes(options: {
         "/v1/connections/bitwarden": options.service.bootstrap.bind(options.service),
         "/v1/connections/password": options.service.savePassword.bind(options.service),
         "/v1/connections/google/config": options.service.configureGoogle.bind(options.service),
+        "/v1/connections/google/health": options.service.fitbitStats.bind(options.service),
         "/v1/connections/google/start": options.service.startGoogle.bind(options.service),
         "/v1/connections/google/complete": options.service.completeGoogle.bind(options.service),
       };
