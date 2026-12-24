@@ -230,6 +230,7 @@ test("HH-FITBIT-001 signed Health discovery and broker "+speaker+" "+audience,as
  const original=globalThis.fetch,current=()=>{};
  const peer=speaker==="theo"?"belle":"theo";
  let identity="fixture-health-"+speaker,reads=0,deny=false;
+ const manual:string[]=[];
  try{
    f.provider.exchange=async input=>({email:input.expectedEmail,accountId:"google-"+speaker,accessToken:"oauth-fixture",
      refreshToken:"fixture-refresh-secret:"+input.expectedEmail,scopes:[]});
@@ -240,6 +241,21 @@ test("HH-FITBIT-001 signed Health discovery and broker "+speaker+" "+audience,as
      reads++;
      if(target.endsWith("pairedDevices"))return Response.json({pairedDevices:[{deviceVersion:"Charge 6",lastSyncTime:"2026-12-01T13:30:00Z",secret:"ignored"}]});
      if(deny)return new Response("protected provider body",{status:403});
+     if(target.includes("/sleep/dataPoints:reconcile?")){
+       assert.equal(new URL(target).searchParams.get("filter"),'sleep.interval.civil_end_time >= "2026-12-22" AND sleep.interval.civil_end_time < "2026-12-25"');
+       return Response.json({dataPoints:[{dataPointName:"users/123/dataTypes/sleep/dataPoints/night-1",sleep:{isMainSleep:true}}]});
+     }
+     if(target.includes("/exercise/dataPoints")){
+       const data=JSON.parse(String(options?.body));
+       manual.push(String(options?.method));
+       if(target.endsWith(":batchDelete"))assert.deepEqual(data.names,["users/me/dataTypes/exercise/dataPoints/entry-1"]);
+       else {
+         assert.equal(data.dataSource.recordingMethod,"MANUAL");
+         assert.equal(data.exercise.interval.startUtcOffset,"-18000s");
+         assert.equal(data.exercise.metricsSummary.distanceMillimeters,1000000);
+       }
+       return Response.json({done:true,response:{name:"users/123/dataTypes/exercise/dataPoints/entry-1"}});
+     }
      const request=JSON.parse(String(options?.body));
      assert.equal(request.dataSourceFamily,"users/me/dataSourceFamilies/google-wearables");
      return Response.json({rollupDataPoints:[{civilStartTime:request.range.start,steps:{countSum:"0"}}]});
@@ -249,7 +265,7 @@ test("HH-FITBIT-001 signed Health discovery and broker "+speaker+" "+audience,as
      return f.service.completeGoogle(owner,{flowId:flow.flowId,callbackUrl:"http://localhost:8787/oauth2/callback?state="+new URL(flow.authorizationUrl).searchParams.get("state")+"&code=fixture"},current);
    };
    const permissions={gmail:"off",calendar:"off",health:"read"};
-   await assert.rejects(link(speaker,{...permissions,health:"write"}),/invalid_google_permissions/);
+   await assert.rejects(link(speaker,{...permissions,health:"admin"}),/invalid_google_permissions/);
    await link(speaker,permissions);
    const id=f.store.healthLink(speaker)!.id;
    const snapshot=await f.service.snapshot(speaker);
@@ -262,6 +278,21 @@ test("HH-FITBIT-001 signed Health discovery and broker "+speaker+" "+audience,as
    assert.equal(f.store.list(peer).length,0);
    await assert.rejects(link(speaker,permissions,"second@example.invalid"),/fitbit_account_already_linked/);
    const invoke=(args:object)=>f.invoke("household_fitbit_stats",args) as Promise<any>;
+   const sleep=await invoke({metric:"sleep",days:3,endDate:"2026-12-24"});
+   assert.equal(sleep.points[0].pointId,"night-1");
+   assert.equal(sleep.points[0].sleep.isMainSleep,true);
+   const entry={metric:"exercise",action:"create",startTime:"2026-12-23T09:00:00-05:00",endTime:"2026-12-23T09:10:00-05:00",exerciseType:"WALKING",distanceMeters:1000};
+   const log=(args:object)=>f.invoke("household_fitbit_sync",args) as Promise<any>;
+   const created=await log(entry);
+   assert.equal(created.result.pointId,"entry-1");
+   await log(entry); // durable operation receipt prevents duplicate writes
+   await log({...entry,action:"update",pointId:"entry-1"});
+   const remove={metric:"exercise",action:"delete",pointId:"entry-1"};
+   await log(remove);
+   assert.deepEqual(manual,["POST","PATCH","POST"]);
+   await assert.rejects(invoke(remove));
+   await assert.rejects(f.service.fitbitStats(speaker,remove,current));
+   await assert.rejects(log({...remove,pointId:"../entry-1"}));
    const steps=await invoke({metric:"steps",days:7});
    assert.equal(steps.countSum,0);assert.equal(steps.days.length,1);
    const devices=await invoke({metric:"devices"});
@@ -279,6 +310,7 @@ test("HH-FITBIT-001 signed Health discovery and broker "+speaker+" "+audience,as
    identity="different-account";
    const before=reads;
    await assert.rejects(invoke({metric:"devices"}),/fitbit_identity_mismatch/);
+   await assert.rejects(log({...entry,distanceMeters:2000}),/fitbit_identity_mismatch/);
    assert.equal(reads,before);
    await f.service.disconnect(speaker,id,{operationId:"disconnect-health-fixture"},current);
    assert.equal(f.store.healthLink(speaker),undefined);
@@ -323,7 +355,7 @@ async function fixture(goal=false,audience:"private"|"household"="private",write
  const plaid={async invoke(owner:string,args:any,current:()=>void){current();plaidCalls.push({owner,args});return {accountId:args.accountId};}};
  const server=createNativeCredentialConsumer({database,service,configuration,plaid:plaid as any}),socket=path.join(root,"consumer.sock");await listenNativeCredentialConsumer(server,socket);
  const client=new ConnectedGoogleClient(socket);let observed:any;
- const connected={fitbitStats:client.fitbitStats.bind(client),bank:(args:any,context:any)=>client.bank(args,context),writeDefaultEmail(tool:string,args:unknown,context:any){observed=context;return client.writeDefaultEmail(tool,args,context);},write(id:string,tool:string,args:unknown,context:any){observed=context;return client.write(id,tool,args,context);},readDefaultEmail(tool:string,args:unknown,context:any){observed=context;return client.readDefaultEmail(tool,args,context);},list(context:any,service?:"gmail"|"calendar",view?:boolean){observed=context;return client.list(context,service,view);},read(id:string,tool:string,args:unknown,context:any){observed=context;return client.read(id,tool,args,context);}};
+ const connected={fitbitEntry:client.fitbitEntry.bind(client),fitbitStats:client.fitbitStats.bind(client),bank:(args:any,context:any)=>client.bank(args,context),writeDefaultEmail(tool:string,args:unknown,context:any){observed=context;return client.writeDefaultEmail(tool,args,context);},write(id:string,tool:string,args:unknown,context:any){observed=context;return client.write(id,tool,args,context);},readDefaultEmail(tool:string,args:unknown,context:any){observed=context;return client.readDefaultEmail(tool,args,context);},list(context:any,service?:"gmail"|"calendar",view?:boolean){observed=context;return client.list(context,service,view);},read(id:string,tool:string,args:unknown,context:any){observed=context;return client.read(id,tool,args,context);}};
  const artifacts=new ArtifactStore({root:path.join(root,"artifacts")});await artifacts.initialize();
  const runtime=new HouseholdDomainRuntime({database,artifacts,configuration,connectedGoogle:connected,adapter:{getContext:async()=>({...native}),listMessages:async()=>[{id:"fixture-user",role:"user",text}]} as any});
  if(!listWorkspace)(runtime as any).runner.runJson=async()=>{legacyCalls++;throw Error("legacy_must_not_run");};

@@ -81,15 +81,33 @@ export function hasService(row: AccountScopes, service: string) {
   return service === "calendar" && presets.calendar_manage.some(scope => row.scopes.includes(scope));
 }
 
-export const healthScopes = [
+const basicHealthScopes = [
   "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
   "https://www.googleapis.com/auth/googlehealth.settings.readonly",
 ];
+const trackerScopes = [...basicHealthScopes, ...[
+  "health_metrics_and_measurements", "sleep", "ecg", "irn", "location", "mindfulness",
+].map(name => "https://www.googleapis.com/auth/googlehealth." + name + ".readonly")];
+const manualScopes = ["activity_and_fitness","sleep","health_metrics_and_measurements"]
+  .map(name => "https://www.googleapis.com/auth/googlehealth." + name + ".writeonly");
+export const healthScopes = [...trackerScopes, ...manualScopes];
+
+// Report provider metadata for the editor. Google decides each request.
+export function healthAccess(scopes: string[]) {
+  if (manualScopes.some(scope => scopes.includes(scope))) return "write";
+  return trackerScopes.slice(basicHealthScopes.length).some(scope => scopes.includes(scope)) ? "tracker" : "read";
+}
 export function chosenScopes(value: unknown): string[] {
   const input = object(value);
   fields(input, [...googleServices,"health"]);
-  if(input.health!==undefined && input.health!=="off" && input.health!=="read")throw new ConnectionsError("invalid_google_permissions",400);
-  const scopes: string[] = input.health==="read" ? [...healthScopes] : [];
+  const scopes: string[] = [];
+  switch (input.health) {
+    case undefined: case "off": break;
+    case "read": scopes.push(...basicHealthScopes); break;
+    case "tracker": scopes.push(...trackerScopes); break;
+    case "write": scopes.push(...healthScopes); break;
+    default: throw new ConnectionsError("invalid_google_permissions",400);
+  }
   for (const service of googleServices) {
     const level = input[service];
     if (level === "off") continue;

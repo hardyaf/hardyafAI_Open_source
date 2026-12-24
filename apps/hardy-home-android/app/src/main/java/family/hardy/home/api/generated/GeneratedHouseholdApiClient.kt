@@ -1,5 +1,5 @@
 // Generated from contracts/household-api/openapi.json. Do not edit by hand.
-// Contract SHA-256: a76e59105fabe7d9a7c53d560befb930aaea465fa265d49b55dda8bcb6007916
+// Contract SHA-256: 01fa770e046348a6ba18a05aea451b74a1b372cffe862ac432abf66729d18aec
 package family.hardy.home.api.generated
 
 import java.net.HttpURLConnection
@@ -24,7 +24,7 @@ class GeneratedHouseholdApiClient(
 
     companion object {
         const val contractVersion = "0.12.0"
-        const val contractSha256 = "a76e59105fabe7d9a7c53d560befb930aaea465fa265d49b55dda8bcb6007916"
+        const val contractSha256 = "01fa770e046348a6ba18a05aea451b74a1b372cffe862ac432abf66729d18aec"
     }
 
     suspend fun getHealth(): ApiResponse =

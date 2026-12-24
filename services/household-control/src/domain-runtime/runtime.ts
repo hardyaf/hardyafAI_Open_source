@@ -188,7 +188,7 @@ export class HouseholdDomainRuntime {
       documents:this.documents,access:this.documentAccess,allowed:principal=>{const grant=this.config.profiles[principal.profileId];return Boolean(grant?.enabled&&grant.domains.includes("documents")&&(principal.requesterStores||principal.audience!=="household"||grant.sharedDomains.includes("documents")));}}));
     this.contactTools=createContactsTools(this.contacts);
     this.lists=new ListDomain({...this.config.capture,householdOwner:this.config.execution.workshop?.ownerProfileId},this.runner);
-    this.fitbit=new FitbitDomain(this.config.fitbit,this.runner,undefined,this.config.google.timezone,options.connectedGoogle?.fitbitStats?.bind(options.connectedGoogle));
+    this.fitbit=new FitbitDomain(this.config.fitbit,this.runner,undefined,this.config.google.timezone,options.connectedGoogle?.fitbitStats?.bind(options.connectedGoogle),options.connectedGoogle?.fitbitEntry?.bind(options.connectedGoogle));
     this.credentialConsumer = options.connectedGoogle;
     this.google=new GoogleDomain({...this.config.google,timeZone:this.config.google.timezone},this.runner,options.connectedGoogle);
     const rpc:NativeRpcPort={request:async(method,params,context)=>{

@@ -137,7 +137,7 @@ binding gets `fitbit_not_bound`. Pair and verify a new guest before binding it.
 The family tools work without enabling any unrelated child profile grants.
 
 - `household_fitbit_status` reports session state and where to keep the tracker.
-- `household_fitbit_sync` accepts start or stop. Hardy Home records the operation.
+- `household_fitbit_sync` accepts start or stop for physical sync and create, update or delete for manual Health entries. Hardy Home records the operation.
   The controller manages the Bluetooth lock and ends a session after 20 minutes.
   A busy radio can require a retry after another session finishes.
 - `household_fitbit_stats` reports `fitbit_cloud_not_configured` until cloud access

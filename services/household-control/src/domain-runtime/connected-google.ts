@@ -37,6 +37,9 @@ export class ConnectedGoogleClient implements ConnectedGooglePort {
   website(args:Record<string,unknown>,write:boolean,context:NativeDomainContext) {
     return this.call({args,action:write?"write":"read"},context,"/website");
   }
+  fitbitEntry(args:unknown,context:NativeDomainContext) {
+    return this.call({action:"fitbit_entry",args},context);
+  }
   fitbitStats(args:unknown,context:NativeDomainContext) {
     return this.call({action:"fitbit_stats",args},context);
   }
@@ -69,7 +72,7 @@ export class ConnectedGoogleClient implements ConnectedGooglePort {
     const unavailable = consumerPath === "/website" ? "website_provider_unavailable" : consumerPath === "/plaid" ? "plaid_provider_unavailable" : "connected_google_unavailable";
     const body = JSON.stringify({ ...input, context: context.credentialAuthority });
     return new Promise((resolve, reject) => {
-      const writing=String(input.action).startsWith('write') || input.action==='catalog_write' ||
+      const writing=String(input.action).startsWith('write') || input.action==='fitbit_entry' || input.action==='catalog_write' ||
         (input.action==='gog_write' && !['GET','HEAD'].includes((input.args as {method:string}).method));
       const transportError=()=>new NativeDomainError(writing?(consumerPath==='/website'?'website_write_outcome_unknown':'connected_google_write_outcome_unknown'):unavailable,503,writing?'unknown':'not_sent');
       const outbound = request({ socketPath: this.socketPath, method: "POST", path: consumerPath,

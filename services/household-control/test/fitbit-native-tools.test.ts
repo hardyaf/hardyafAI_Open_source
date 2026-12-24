@@ -247,3 +247,80 @@ test("a revoked request cannot proceed from identity to health data",async()=>{
   }}),/revoked/);
   assert.deepEqual(health.calls,["token:belle","identity"]);
 });
+
+test("HH-FITBIT-001 queries typed tracker streams and preserves missing days, provenance and page boundaries",async()=>{
+  const range=civilRange("America/New_York",3,new Date("2026-12-24T20:00:00Z"));
+  const seen:URL[]=[];
+  const client=new GoogleHealthClient(async()=>"token",async(input,options)=>{
+    const url=new URL(String(input));seen.push(url);
+    assert.equal(url.origin,"https://health.googleapis.com");
+    assert.equal(options?.redirect,"error");
+    if(url.pathname.endsWith("dailyRollUp")){
+      assert.equal(JSON.parse(String(options?.body)).range.end.date.day,25);
+      return Response.json({rollupDataPoints:[{civilStartTime:{date:{day:22}}},{heartRate:{beatsPerMinuteAvg:64}}]});
+    }
+    const type=url.pathname.split("/")[5];
+    const key=type.replace(/-([a-z])/g,(_,v)=>v.toUpperCase());
+    if(url.searchParams.has("pageToken"))return Response.json({});
+    return Response.json({dataPoints:[{[key]:{fixture:1},dataSource:{recordingMethod:"DERIVED",application:{id:"private"}}}],nextPageToken:"page+2=="});
+  });
+  for(const metric of ["daily-heart-rate-variability","daily-oxygen-saturation","daily-vo2-max","daily-respiratory-rate","daily-resting-heart-rate","daily-sleep-temperature-derivations","heart-rate-variability","irregular-rhythm-notification","skin-temperature-sensors","heart-rate-notification","exercise"]){
+    const row=await client.measurements("token",metric,range,"google-wearables",{}) as any;
+    assert.equal(row.complete,false);
+    assert.equal(row.points[0].recordingMethod,"DERIVED");
+    assert.doesNotMatch(JSON.stringify(row),/private/);
+    const url=seen.at(-1)!;
+    if(metric.startsWith("daily-"))assert.match(url.searchParams.get("filter")!,/\.date >= "2026-12-22"/);
+    if(metric==="skin-temperature-sensors")assert.match(url.pathname,/^\/v4beta\//);
+    const next=await client.measurements("token",metric,range,"google-wearables",{pageToken:row.nextPageToken}) as any;
+    assert.equal(seen.at(-1)!.searchParams.get("pageToken"),"page+2==");
+    assert.equal(next.complete,true);assert.deepEqual(next.points,[]);
+  }
+  const summary=await client.measurements("token","heart-rate",range,"google-wearables",{}) as any;
+  assert.equal(summary.points[0].heartRate,undefined);
+  assert.equal(summary.points[1].heartRate.beatsPerMinuteAvg,64);
+  await client.measurements("token","heart-rate",range,"google-wearables",{view:"list"});
+  assert.match(seen.at(-1)!.searchParams.get("filter")!,/heart_rate.sample_time.civil_time/);
+  await assert.rejects(client.measurements("token","../identity",range,"google-wearables",{}),/invalid_fitbit_request/);
+});
+
+test("HH-FITBIT-001 bounds ECG to local dates and pages waveform samples and exercise TCX",async()=>{
+  const range=civilRange("America/New_York",1,new Date("2026-03-08T18:00:00Z"));
+  const client=new GoogleHealthClient(async()=>"token",async(input)=>{
+    const url=new URL(String(input));
+    if(url.pathname.endsWith(":exportExerciseTcx")){
+      assert.equal(url.search,"?alt=media");
+      return new Response("<TrainingCenterDatabase>"+"x".repeat(15000)+"</TrainingCenterDatabase>");
+    }
+    assert.match(url.searchParams.get("filter")!,/2026-03-08T05:00:00\.000Z/);
+    return Response.json({dataPoints:["2026-03-09T04:00:00Z","2026-03-09T03:59:00Z"].map(startTime=>({
+      electrocardiogram:{interval:{startTime},waveformSamples:Array.from({length:900},(_,i)=>i)}
+    }))});
+  });
+  const ecg=await client.measurements("token","electrocardiogram",range,"google-wearables",{offset:800}) as any;
+  assert.equal(ecg.points.length,1);
+  assert.equal(ecg.points[0].electrocardiogram.waveform.samples.length,100);
+  const route=await client.measurements("token","exercise-route",range,"google-wearables",{pointId:"run-1"}) as any;
+  assert.equal(route.nextOffset,12000);
+  await assert.rejects(client.measurements("token","exercise-route",range,"google-wearables",{pointId:"../profile"}),/invalid_fitbit_request/);
+});
+
+test("HH-FITBIT-001 manual sleep and measurements stay separate from original readings and handle ambiguous results",async()=>{
+  const sent:any[]=[];
+  let status=200;
+  const client=new GoogleHealthClient(async()=>"token",async(_,opts)=>{
+    sent.push(JSON.parse(String(opts?.body)));
+    return status===200?Response.json({done:false}):new Response("sensitive provider result",{status});
+  });
+  const entry={action:"create",metric:"sleep",startTime:"2026-03-07T22:00:00-05:00",endTime:"2026-03-08T08:00:00-04:00"};
+  assert.equal((await client.manualEntry("token",entry)).state,"pending");
+  assert.equal(sent[0].sleep.interval.endUtcOffset,"-14400s");
+  for(const metric of ["weight","height","body-fat"])await client.manualEntry("token",{action:"create",metric,startTime:entry.startTime,value:20});
+  assert.equal(sent[1].weight.weightGrams,20000);
+  assert.equal(sent[2].height.heightMillimeters,"200");
+  assert.equal(sent[3].bodyFat.percentage,20);
+  await assert.rejects(client.manualEntry("token",{...entry,metric:"heart-rate"}),/invalid_fitbit_request/);
+  status=403;await assert.rejects(client.manualEntry("token",entry),/fitbit_write_denied/);
+  status=503;await assert.rejects(client.manualEntry("token",entry),(e:any)=>e.deliveryOutcome==="unknown" && !e.message.includes("sensitive"));
+  assert.equal(sent.length,6);
+});

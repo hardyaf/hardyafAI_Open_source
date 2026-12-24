@@ -122,7 +122,7 @@ internal class Connections(
             request("POST", "/google/config", JSONObject().put("operationId", operationId())
                 .put("clientId", clientId.trim()).put("clientSecret", clientSecret.trim()).put("redirectUri", redirectUri.trim()))
         }
-    fun startGoogle(label: String, expectedEmail: String, gmail: String, calendar: String, connectionId: String? = null, health: Boolean = false) {
+    fun startGoogle(label: String, expectedEmail: String, gmail: String, calendar: String, connectionId: String? = null, health: String = "off") {
         if (!state.value.googleConfigured) return
         val message = if (state.value.redirectUri.startsWith("http:"))
             "Open Google to approve access. Then paste the complete return URL and choose Finish Google connection."
@@ -130,7 +130,7 @@ internal class Connections(
         change(message) {
             val result = request("POST", "/google/start", JSONObject().put("operationId", operationId())
                 .put("label", label.trim()).put("expectedEmail", expectedEmail.trim()).put("permissions", JSONObject()
-                    .put("gmail", gmail).put("calendar", calendar).put("health", if (health) "read" else "off")).apply { connectionId?.let { put("connectionId", it) } })
+                    .put("gmail", gmail).put("calendar", calendar).put("health", health)).apply { connectionId?.let { put("connectionId", it) } })
             val url = URI(result.getString("authorizationUrl"))
             require(url.scheme == "https" && url.host == "accounts.google.com" && url.userInfo == null)
             mutable.update { it.copy(authorizationUrl = url.toASCIIString(), flowId = result.getString("flowId")) }
@@ -251,14 +251,14 @@ internal class Connections(
             connections = json.optJSONArray("connections").objectsSafe().map { value ->
                 AccountConnection(value.getString("id"), value.optString("label", "Account connection"), value.optString("status"), value.optString("kind"), value.optString("account"), value.optJSONObject("permissions")?.optString("gmail", "off") ?: "off",
                     value.optJSONObject("permissions")?.optString("calendar", "off") ?: "off",
-                    value.optJSONObject("permissions")?.optString("health") == "read")
+                    value.optJSONObject("permissions")?.optString("health") in setOf("read", "tracker", "write"))
             },
         ) }
     }
 }
 
 private val connectionFailures = mapOf(
-    "fitbit_cloud_read_denied" to "Check Google Health API setup and consent for activity and device settings.",
+    "fitbit_cloud_read_denied" to "Check Google Health API setup and consent for the requested data.",
     "fitbit_cloud_read_failed" to "Google Health could not return data. Try again later.",
     "fitbit_identity_mismatch" to "The Health identity changed. Check your tracker account.",
     "fitbit_account_already_linked" to "Edit the Google account already linked to Fitbit.",

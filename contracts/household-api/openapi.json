@@ -2035,7 +2035,9 @@
                         "type": "string",
                         "enum": [
                           "off",
-                          "read"
+                          "read",
+                          "tracker",
+                          "write"
                         ]
                       }
                     }

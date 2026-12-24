@@ -1,6 +1,6 @@
-import {GoogleHealthClient, civilRange, identityMatches, projectDevices, projectSteps} from "../fitbit/health.ts";
+import {GoogleHealthClient, healthWindow, trackerMetrics, identityMatches, projectDevices, projectSteps} from "../fitbit/health.ts";
 import {NativeDomainError} from "../domains/native-contracts.ts";
-import {healthScopes} from "./contracts.ts";
+import {healthScopes,healthAccess} from "./contracts.ts";
 import {calendarId,googleWriteInput,providerId} from "../domains/google/write-input.ts";
 import {householdCalendarConnectionId} from "../domains/google/connections-port.ts";
 import { googleMessageReadInput } from "../domains/google/message-read.ts";
@@ -22,7 +22,7 @@ const sharedCalendarWrites=new Set<HouseholdCalendarWrite>(["calendar.create","c
 
 const healthDigest=(id:string)=>createHash("sha256").update(id).digest("hex");
 function healthError(error:unknown):never {
-  if(error instanceof NativeDomainError && error.code.startsWith("fitbit_"))throw new ConnectionsError(error.code,error.statusCode);
+  if(error instanceof NativeDomainError && error.code.startsWith("fitbit_"))throw new ConnectionsError(error.code,error.statusCode,error.deliveryOutcome);
   throw error;
 }
 type Flow = {
@@ -79,11 +79,19 @@ export class ConnectionsService {
   }
   async fitbitStats(owner:string,input:unknown,current:()=>void) {
     const args=object(input);
-    fields(args,["metric","days","sourceFamily"]);
+    fields(args,["metric","days","endDate","sourceFamily","pageToken","view","pointId","offset"]);
+    return this.#healthRequest(owner,args,current,false);
+  }
+  async fitbitEntry(owner:string,input:unknown,current:()=>void) {
+    const args=object(input);
+    fields(args,["action","metric","startTime","endTime","pointId","exerciseType","displayName","distanceMeters","value","operationId","outcomeId"]);
+    return this.#healthRequest(owner,args,current,true);
+  }
+  async #healthRequest(owner:string,args:Record<string,unknown>,current:()=>void,writing:boolean) {
     const metric=args.metric??"steps",days=args.days??7,source=args.sourceFamily??"google-wearables";
-    if((metric!=="steps" && metric!=="devices" && metric!=="overview") ||
+    if(typeof metric!=="string" || (!trackerMetrics.includes(metric) && metric!=="overview") ||
        typeof days!=="number" || !Number.isInteger(days) || days<1 || days>30 ||
-       (source!=="google-wearables" && source!=="all-sources"))throw new ConnectionsError("invalid_fitbit_request",400);
+       (source!=="google-wearables" && source!=="all-sources" && source!=="self-sources"))throw new ConnectionsError("invalid_fitbit_request",400);
     const link=this.#store.healthLink?.(owner);
     if(!link)throw new ConnectionsError("fitbit_cloud_not_configured",409);
     return this.#owned(owner,link.id,current,async()=>{
@@ -103,9 +111,20 @@ export class ConnectionsService {
         check();
         if(!identity.healthUserId || healthDigest(identity.healthUserId)!==link.identityDigest)
           throw new ConnectionsError("fitbit_identity_mismatch",403);
+        if(writing){
+          const result=await client.manualEntry(token,args);
+          try{check();}catch{throw new ConnectionsError("fitbit_write_outcome_unknown",503,"unknown");}
+          return result;
+        }
+        const range=healthWindow(this.#timeZone,days,new Date(this.#now()),args.endDate);
+        if(metric!=="overview" && metric!=="devices" && (metric!=="steps" || args.view || args.pageToken || source==="self-sources")){
+          const result=await client.measurements(token,metric,range,source,args);
+          check();
+          return result;
+        }
+        if(source==="self-sources")throw new ConnectionsError("invalid_fitbit_request",400);
         const result:Record<string,unknown>={metric};
         if(metric!=="devices"){
-          const range=civilRange(this.#timeZone,days,new Date(this.#now()));
           try {
             const steps=projectSteps(await client.stepsDailyRollUp(token,range,source),range);
             Object.assign(result,{range,sourceFamily:source,...steps});
@@ -136,7 +155,7 @@ export class ConnectionsService {
       google: { configured: !!client, ...(client ? { clientId: client.clientId, redirectUri: client.redirectUri } : {}) },
       connections: this.#store.list(owner).filter(item => item.kind !== "google_client").map(item=>{
         const row=publicRecord(item);
-        if(health?.id===item.id) return {...row,permissions:{...row.permissions,health:"read"}};
+        if(health?.id===item.id) return {...row,permissions:{...row.permissions,health:healthAccess(item.scopes)}};
         return row;
       }),
       providerPresets: Object.keys(presets),

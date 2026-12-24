@@ -276,11 +276,11 @@ private fun GoogleSetupForm(defaultRedirect: String, save: (String, String, Stri
 }
 
 @Composable
-private fun GoogleConnectionForm(existing: AccountConnection?, save: (String, String, String, String, Boolean) -> Unit) {
+private fun GoogleConnectionForm(existing: AccountConnection?, save: (String, String, String, String, String) -> Unit) {
     var label by remember { mutableStateOf(existing?.label.orEmpty()) }
     var email by remember { mutableStateOf(existing?.account.orEmpty()) }
     var gmail by remember { mutableStateOf(existing?.gmail ?: "off") }
-    var health by remember { mutableStateOf(existing?.health == true) }
+    var health by remember { mutableStateOf("off") }
     var calendar by remember { mutableStateOf(existing?.calendar ?: "off") }
     Text(if (existing == null) "Connect a Google account" else "Edit Google account", style = MaterialTheme.typography.titleMedium)
     ConnectionField("Connection label", label, { label = it }, maximum = 120)
@@ -288,22 +288,24 @@ private fun GoogleConnectionForm(existing: AccountConnection?, save: (String, St
     else Text(email)
     GooglePermission("Gmail", gmail) { gmail = it }
     GooglePermission("Calendar", calendar) { calendar = it }
-    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Checkbox(checked = health, onCheckedChange = { health = it })
-        Text("Google Health (Fitbit) · Read only")
-    }
-    if (health) Text("Use the tracker’s Google account. Activity and device settings show steps and last sync. Access is saved for future reads. Answers in Main are shared with the household.", style = MaterialTheme.typography.bodySmall)
+    GooglePermission("Google Health (Fitbit)", health, listOf(
+        "off" to "No additional access", "read" to "Steps and devices",
+        "tracker" to "All tracker data", "write" to "All tracker data and manual entries"
+    )) { health = it }
+    if (health != "off") Text("Use the tracker account for steps and last sync. Jarvis can use this saved access later. Answers in Main are shared.", style = MaterialTheme.typography.bodySmall)
+    if (health in listOf("tracker", "write")) Text("Includes activity, exercise routes, sleep, mindfulness, heart rate, ECG, rhythm alerts, oxygen and other measurements for questions about your health.", style = MaterialTheme.typography.bodySmall)
+    if (health == "write") Text("Jarvis can also log workouts, sleep and body measurements and edit or delete entries added by Hardy Home.", style = MaterialTheme.typography.bodySmall)
     Text("Google shows the requested permissions before you approve access. You can remove existing permissions in your Google account.", style = MaterialTheme.typography.bodySmall)
     Button(onClick = { save(label, email, gmail, calendar, health) },
-        enabled = label.isNotBlank() && email.contains('@') && (gmail != "off" || calendar != "off" || health)) {
+        enabled = label.isNotBlank() && email.contains('@') && (gmail != "off" || calendar != "off" || health != "off" || existing != null)) {
         Text(if (existing != null) "Save changes" else "Start Google authorization")
     }
 }
 
 @Composable
-private fun GooglePermission(service: String, level: String, select: (String) -> Unit) {
+private fun GooglePermission(service: String, level: String, choices: List<Pair<String, String>> = listOf("off" to "Off", "read" to "Read only", "write" to "Read and write"), select: (String) -> Unit) {
     Text(service, style = MaterialTheme.typography.titleSmall)
-    listOf("off" to "Off", "read" to "Read only", "write" to "Read and write").forEach { (value, caption) ->
+    choices.forEach { (value, caption) ->
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             RadioButton(selected = value == level, onClick = { select(value) })
             TextButton(onClick = { select(value) }) { Text(caption) }

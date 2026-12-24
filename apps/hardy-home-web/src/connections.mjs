@@ -10,7 +10,7 @@ const sign = createDeviceSigner(path => connectionPath.test(path), 'connection_p
 const failures = {
   fitbit_account_already_linked: 'This profile already has a Fitbit account. Edit its Google connection.',
   fitbit_binding_conflict: 'This Health account is already linked. Check the profile and tracker account.',
-  fitbit_cloud_read_denied: 'Check Google Health API setup and consent for activity and device settings.',
+  fitbit_cloud_read_denied: 'Check Google Health API setup and consent for the requested data. Edit the connection to add tracker access.',
   fitbit_cloud_read_failed: 'Google Health could not return data. Try again later.',
   fitbit_identity_mismatch: 'The Health identity changed. Check the signed profile and tracker account.',
   fitbit_cloud_not_configured: 'Add Google Health to the Google account linked to your tracker.',
@@ -268,7 +268,7 @@ export function createConnections({ element }) {
         if (row.account) info.append(element('p', row.account, 'hint'));
         if (row.preset==='google_account') {
           const granted=Object.entries(row.permissions ?? {}).filter(([,level])=>level!=='off')
-            .map(([service,level])=>(service==='gmail'?'Gmail':service==='health'?'Google Health':'Calendar')+' · '+(level==='write'?'Read and write':'Read only'));
+            .map(([service,level])=>(service==='gmail'?'Gmail':service==='health'?'Google Health':'Calendar')+' · '+(service==='health'?({read:'Steps and devices',tracker:'Tracker data',write:'Tracker data and manual entries'})[level]:(level==='write'?'Read and write':'Read only')));
           info.append(element('p',granted.join(' / ') || 'Google account connected', 'hint'));
           const scopeDetails=element('details');scopeDetails.append(element('summary','Permissions reported by Google'));
           for (const scope of row.scopes ?? []) scopeDetails.append(element('p',scope.replace('https://www.googleapis.com/auth/',''),'hint'));
@@ -286,7 +286,7 @@ export function createConnections({ element }) {
               googleLabel.focus();
             });
             card.append(edit);
-            if(row.permissions?.health==='read')info.append(healthPanel());
+            if(['read','tracker','write'].includes(row.permissions?.health))info.append(healthPanel());
           }
         } else info.append(element('p','Previous single-service connection','hint'));
       }
@@ -554,13 +554,16 @@ export function createConnections({ element }) {
   const email = field(googleForm, 'Google account email', 'expectedEmail', { type: 'email', maximum: 320 });
   let editingGoogle;
   const services={};
-  for (const [service,name,write] of [['gmail','Gmail','Manage inbox and drafts'],['calendar','Calendar','Read and write'],['health','Google Health (Fitbit)',null]]) {
+  for (const [service,name,write] of [['gmail','Gmail','Manage inbox and drafts'],['calendar','Calendar','Read and write'],['health','Google Health (Fitbit)','All tracker data and manual entries']]) {
     const caption=element('label',name), select=document.createElement('select');
     select.name=service;
-    for (const [value,label] of [['off','No additional permission'],['read','Read only'],['write',write]]) if(label)select.append(new Option(label,value));
+    select.append(new Option('No additional permission','off'));
+    select.append(new Option(service==='health'?'Steps and devices':'Read only','read'));
+    if(service==='health')select.append(new Option('All tracker data','tracker'));
+    select.append(new Option(write,'write'));
     caption.append(select); googleForm.append(caption); services[service]=select;
   }
-  googleForm.append(element('p','Use your tracker’s Google account. Health reads activity and device settings to show steps and last sync. Your connection is saved for future reads. Asking in Main shares your answer with the household.','hint'));
+  googleForm.append(element('p','Use your tracker’s Google account. Basic access shows steps and last sync. All tracker data lets Jarvis answer questions about workouts and GPS routes, sleep, mindfulness, heart rate, ECG, rhythm alerts, oxygen and other measurements. Optional manual access also lets Jarvis log workouts, sleep and body measurements and edit or delete entries added by Hardy Home. Access is saved for future requests. Asking in Main shares your answer with the household.','hint'));
   const googleStart = submit(googleForm, 'Start Google authorization', async () => {
     const permissions=Object.fromEntries(Object.entries(services).map(([key,select])=>[key,select.value]));
     return beginGoogle(googleLabel.value.trim(),email.value.trim(),permissions,editingGoogle);
