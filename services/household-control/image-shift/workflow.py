@@ -1,4 +1,4 @@
-"""Build the local SDXL graph or pass through an installed ComfyUI API workflow."""
+"""Build the local FLUX.1-dev Q4 or SDXL graph or pass through an installed ComfyUI API workflow."""
 import json
 import math
 import secrets
@@ -75,21 +75,33 @@ def build_graph(prompt, settings, reference_name, reference_size):
             entry["inputs"] = substitute(entry["inputs"])
         return graph, settings.get("outputNodes")
 
-    valid = {"quality","fast","steps","cfg","sampler","scheduler","seed","denoise","negative","width","height",
+    valid = {"model","device","guidance","quality","fast","steps","cfg","sampler","scheduler","seed","denoise","negative","width","height",
              "size","aspectRatio","resolution","batch_size","checkpoint","lora","lora_strength","lora_clip_strength",
              "vae","timeoutMs","outputFormat","edge","outputNodes"}
     unknown = settings.keys() - valid
     if unknown:
         raise ValueError("Unknown preset inputs: "+", ".join(sorted(unknown))+". Use workflowJson for custom node inputs.")
+    family = settings.get("model", "sdxl" if settings.get("checkpoint") or settings.get("lora")==LIGHTNING else "flux-q4")
+    if family not in ("flux-q4","sdxl"):
+        raise ValueError("Expected flux-q4 or sdxl")
+    flux = family == "flux-q4"
     quality = settings.get("quality", "auto")
+    if flux and quality == "auto":
+        quality = "low" if settings.get("fast") else "high"
     if quality == "auto":
         quality = "high" if settings.get("fast") is False else "low"
     if quality not in PRESETS:
-        raise ValueError("Unknown SDXL quality preset: "+str(quality))
+        raise ValueError("Unknown quality preset: "+str(quality))
     steps, cfg, scheduler, lora = PRESETS[quality]
     if "fast" in settings:
         lora = LIGHTNING if settings["fast"] else None
     lora = settings.get("lora", lora)
+    if flux:
+        if settings.get("checkpoint") or settings.get("lora")==LIGHTNING:
+            raise ValueError("Use the SDXL model for SDXL checkpoints and Lightning")
+        lora = settings.get("lora")
+        steps = {"low":12,"medium":18,"high":24,"xhigh":32,"max":40}[quality]
+        cfg, scheduler = 1.0, "simple"
     seed = settings.get("seed")
     if seed is None:
         seed = secrets.randbits(52)
@@ -99,6 +111,13 @@ def build_graph(prompt, settings, reference_name, reference_size):
     batch = positive_int(settings.get("batch_size",1),"batch_size")
     graph = {"1": node("CheckpointLoaderSimple",ckpt_name=settings.get("checkpoint","sd_xl_base_1.0.safetensors"))}
     model, clip, vae = ["1",0], ["1",1], ["1",2]
+    if flux:
+        graph = {
+            "1": node("UnetLoaderGGUF",unet_name="flux1-dev-Q4_K_S.gguf"),
+            "12": node("DualCLIPLoaderGGUF",clip_name1="clip_l.safetensors",clip_name2="t5-v1_1-xxl-encoder-Q8_0.gguf",type="flux"),
+            "13": node("VAELoader",vae_name="ae.safetensors"),
+        }
+        clip,vae = ["12",0],["13",0]
     if lora:
         args = dict(model=model,lora_name=lora,strength_model=settings.get("lora_strength",1.0))
         if "lora_clip_strength" in settings:
@@ -112,6 +131,12 @@ def build_graph(prompt, settings, reference_name, reference_size):
         vae = ["10",0]
     graph["2"] = node("CLIPTextEncode",text=prompt,clip=clip)
     graph["3"] = node("CLIPTextEncode",text=settings.get("negative",""),clip=clip)
+    positive = ["2",0]
+    if flux:
+        graph["14"] = node("FluxGuidance",conditioning=positive,guidance=settings.get("guidance",3.5))
+        positive = ["14",0]
+        if not settings.get("negative"):
+            graph["3"] = node("ConditioningZeroOut",conditioning=["2",0])
     latent = ["4",0]
     if reference_name:
         graph["8"] = node("LoadImage",image=reference_name)
@@ -120,10 +145,10 @@ def build_graph(prompt, settings, reference_name, reference_size):
             graph["11"] = node("RepeatLatentBatch",samples=latent,amount=batch)
             latent = ["11",0]
     else:
-        graph["4"] = node("EmptyLatentImage",width=width,height=height,batch_size=batch)
+        graph["4"] = node("EmptySD3LatentImage" if flux else "EmptyLatentImage",width=width,height=height,batch_size=batch)
     graph["5"] = node("KSampler",model=model,seed=int(seed),steps=settings.get("steps",steps),
                       cfg=settings.get("cfg",cfg),sampler_name=settings.get("sampler","euler"),
-                      scheduler=settings.get("scheduler",scheduler),positive=["2",0],negative=["3",0],
+                      scheduler=settings.get("scheduler",scheduler),positive=positive,negative=["3",0],
                       latent_image=latent,denoise=settings.get("denoise",0.52 if reference_name else 1.0))
     graph["6"] = node("VAEDecode",samples=["5",0],vae=vae)
     graph["7"] = node("SaveImage",images=["6",0],filename_prefix="jarvis")

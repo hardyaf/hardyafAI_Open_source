@@ -65,7 +65,7 @@ def policy_checks(config, workshop=None):
     entries = agents.get("entries", {})
     image = agents.get("defaults", {}).get("mediaModels", {}).get("image", {})
     household = config.get("plugins", {}).get("entries", {}).get("hardy-household", {})
-    local_images = (isinstance(image, dict) and image.get("primary") == "hardy-local/sdxl"
+    local_images = (isinstance(image, dict) and image.get("primary") in ("hardy-local/flux-q4","hardy-local/sdxl")
                     and not image.get("fallbacks") and household.get("enabled") is True)
     checks["explicit_agent_roster"] = bool(entries) and not agents.get("list")
     checks["no_acp_dispatch"] = not config.get("acp", {}).get("enabled", False)

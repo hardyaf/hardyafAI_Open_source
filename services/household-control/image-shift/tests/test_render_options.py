@@ -20,13 +20,26 @@ def graph(options):
 
 
 class RenderControls(unittest.TestCase):
+    def test_flux_default_and_reference(self):
+        g=graph({})
+        self.assertEqual(g["1"]["class_type"],"UnetLoaderGGUF")
+        self.assertEqual(g["12"]["inputs"]["type"],"flux")
+        self.assertEqual(g["4"]["class_type"],"EmptySD3LatentImage")
+        self.assertEqual(g["5"]["inputs"]["positive"],["14",0])
+        self.assertEqual(g["14"]["inputs"]["guidance"],3.5)
+        self.assertNotIn("9",g)
+        edited=build_graph("new",{"guidance":4.25},"photo.png",(768,512))[0]
+        self.assertEqual(edited["4"]["inputs"]["vae"],["13",0])
+        self.assertEqual(edited["14"]["inputs"]["guidance"],4.25)
+        with self.assertRaises(ValueError):graph({"model":"flux-q4","lora":"sdxl_lightning_4step_lora.safetensors"})
+
     def test_default_and_overrides(self):
         for options in ({},{"quality":"auto"},{"quality":"low"}):
-            g=graph(options)
+            g=graph(dict(options,model="sdxl"))
             self.assertEqual((g["5"]["inputs"]["steps"],g["5"]["inputs"]["cfg"],g["5"]["inputs"]["scheduler"]),(4,1,"sgm_uniform"))
             self.assertIn("9",g)
         for quality,steps in (("medium",12),("high",24),("xhigh",32),("max",40)):
-            g=graph({"quality":quality})
+            g=graph({"model":"sdxl","quality":quality})
             self.assertEqual(g["5"]["inputs"]["steps"],steps)
             self.assertNotIn("9",g)
         settings={"quality":"high","steps":63,"cfg":8.25,"seed":"18446744073709551615","negative":"watermark",

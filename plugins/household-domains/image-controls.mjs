@@ -1,3 +1,9 @@
+export function recipeModel(options) {
+  const model=options.model??(options.checkpoint || options.lora==='sdxl_lightning_4step_lora.safetensors'?'sdxl':'flux-q4');
+  if(!['sdxl','flux-q4'].includes(model))throw Error('Expected flux-q4 or sdxl.');
+  if(options.device!==undefined && !['cpu','cuda'].includes(options.device))throw Error('Expected cuda or cpu.');
+  return model;
+}
 export const imageControls = {
   nativeName: 'household_image_controls',
   description: 'Control the local image renderer. Describe installed ComfyUI nodes and their inputs, prepare a reusable render recipe for image_generate, or inspect a finished render in this conversation. Ordinary images can use image_generate directly.',
@@ -14,7 +20,8 @@ export const imageControls = {
 };
 
 const controls = {
-  quality:'low (default), medium, high, xhigh, max, auto', fast:'select Lightning draft or base defaults',
+  model:'flux-q4 (default) or sdxl fallback',device:'cuda by default. cpu is deprecated and only for an explicit request.',
+  guidance:'FLUX guidance, default 3.5',quality:'low, medium, high (FLUX default), xhigh, max, auto', fast:'draft preset, Lightning for SDXL only',
   negative:'negative prompt (send the positive prompt with image_generate)', steps:'sampling steps',
   cfg:'guidance scale', sampler:'KSampler sampler_name', scheduler:'KSampler scheduler',
   seed:'integer or exact decimal string, including 64-bit seeds', denoise:'KSampler denoise',
@@ -45,8 +52,9 @@ export function registerImageControls(api,ensureOwned,queue) {
           result=queue().receipt(chat,params.jobId);
         } else if(params.action==='prepare') {
           const settings=params.settings??{};
+          const prefix='hardy-local/'+recipeModel(settings);
           const id=queue().saveRecipe(chat,settings);
-          result={model:'hardy-local/sdxl-recipe-'+id,deferredModel:'hardy-local/sdxl-idle-recipe-'+id};
+          result={model:prefix+'-recipe-'+id,deferredModel:prefix+'-idle-recipe-'+id};
         } else throw Error('Unknown image controls action');
         return {content:[{type:'text',text:JSON.stringify(result)}],details:result};
       }

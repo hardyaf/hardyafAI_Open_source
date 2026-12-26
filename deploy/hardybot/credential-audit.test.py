@@ -49,7 +49,8 @@ class IsolationPolicyTests(unittest.TestCase):
         image.pop("fallbacks")
         image["primary"] = "other/model"
         self.assertFalse(known())
-        image["primary"] = "hardy-local/sdxl"
+        image["primary"] = "hardy-local/flux-q4"
+        self.assertTrue(known())
         value["plugins"]["entries"]["hardy-household"]["enabled"] = False
         self.assertFalse(known())
 

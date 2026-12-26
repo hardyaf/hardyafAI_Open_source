@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for an idle Qwen UD-Q8 qualification window
+
+[Timer]
+OnCalendar=*-*-* 01..04:07,27,47:00 America/New_York
+AccuracySec=15s
+Persistent=false
+Unit=hardy-qwen8.service
+
+[Install]
+WantedBy=timers.target

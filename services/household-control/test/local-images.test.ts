@@ -78,6 +78,8 @@ test("local provider starts ordinary jobs automatically, binds a drawing to its 
     }}}));
     const event={toolName:"image_generate",toolCallId:"one",params:{prompt:"Paint my drawing",image:"current-upload",deliveryMode:"review"}};
     const {params}=await hook(event,{runId:"1"});
+    assert.equal(provider.defaultModel,"flux-q4");
+    assert.match(params.model,/^hardy-local\/flux-q4-[0-9a-f]{64}$/);
     assert.equal(params.deliveryMode,"review");assert.equal(params.image,"");assert.deepEqual(params.images,[]);
     const pending=provider.generateImage({model:params.model.split("/")[1],prompt:event.params.prompt});
     const [job]=q.forChat("conv-one","theo");
@@ -87,6 +89,7 @@ test("local provider starts ordinary jobs automatically, binds a drawing to its 
     q.db.prepare("UPDATE image_requests SET output=?,state='complete' WHERE id=?").run(png,job.id);
     assert.deepEqual((await pending).images[0].buffer,png);
     const later=await hook({...event,toolCallId:"two",params:{...event.params,model:"hardy-local/sdxl-idle"}},{});
+    assert.match(later.params.model,/sdxl-idle-/);
     const run=provider.generateImage({model:later.params.model.split("/")[1],prompt:"Later"});
     const [waiting]=q.forChat("conv-one","theo");assert.equal(waiting.state,"pending");
     assert.equal(q.control("conv-one","theo",waiting.id,"start")[0].state,"approved");
@@ -115,6 +118,11 @@ test("render controls bind recipes, receipt lookup and the native image request 
     const event={toolName:"image_generate",toolCallId:"original",params:{model:prepared.model,prompt:"test"}};
     const {params}=await hook(event,{});
     assert.equal(params.timeoutMs,2222000);
+    assert.match(prepared.model,/flux-q4-recipe-/);
+    const fallback=(await tool.execute("b",{action:"prepare",settings:{model:"sdxl",device:"cpu"}})).details;
+    const cpu=await hook({...event,toolCallId:"cpu",params:{model:fallback.deferredModel,prompt:"cpu"}},{});
+    assert.match(cpu.params.model,/sdxl-idle-/);
+    assert.deepEqual(JSON.parse(q.db.prepare("SELECT options FROM image_requests WHERE id=?").get(cpu.params.model.split("-").at(-1)).options),{model:"sdxl",device:"cpu"});
     const job=params.model.split("-").at(-1);
     assert.deepEqual(JSON.parse(q.db.prepare("SELECT options FROM image_requests WHERE id=?").get(job).options),settings);
     assert.ok(provider.capabilities.generate.supportsSize);

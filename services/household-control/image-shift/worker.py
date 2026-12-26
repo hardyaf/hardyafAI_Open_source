@@ -1,4 +1,4 @@
-"""Serial local image worker. Ordinary work uses CPU/RAM and never controls chat services."""
+"""Serial local image worker. Ordinary work uses the second GPU with bounded residency and never controls chat services."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, time as wall_time
@@ -30,16 +30,20 @@ def in_window(file, now=None):
 
 
 @contextmanager
-def engine(rt, directory, threads):
+def engine(rt, directory, threads, device="cuda"):
+    if device not in ("cuda","cpu"):
+        raise ValueError("Expected cuda or explicit cpu")
+    gpu = device=="cuda"
     for name in ("input","output","user","temp"):
         (directory / name).mkdir()
     with socket.socket() as check:
         check.bind(("127.0.0.1",0))
         port = check.getsockname()[1]
-    env = {**os.environ, "CUDA_VISIBLE_DEVICES":"", "HIP_VISIBLE_DEVICES":"", "HF_HUB_OFFLINE":"1",
+    env = {**os.environ, "PYTHONPATH":str(rt/"extra"),"CUDA_DEVICE_ORDER":"PCI_BUS_ID","CUDA_VISIBLE_DEVICES":"1" if gpu else "", "HIP_VISIBLE_DEVICES":"", "HF_HUB_OFFLINE":"1",
            "OMP_NUM_THREADS":str(threads), "MKL_NUM_THREADS":str(threads), "OPENBLAS_NUM_THREADS":"1"}
-    command = [str(rt / "venv/bin/python"), "main.py", "--cpu", "--listen","127.0.0.1","--port",str(port),
+    command = [str(rt / "venv/bin/python"), "main.py", "--listen","127.0.0.1","--port",str(port),
                "--disable-auto-launch","--disable-api-nodes"]
+    command.extend(["--disable-dynamic-vram","--lowvram","--disable-smart-memory","--reserve-vram","1.5"] if gpu else ["--cpu"])
     for name in ("input","output","user","temp"):
         command.extend(["--"+name+"-directory", str(directory / name)])
     with tempfile.TemporaryFile() as log:
@@ -50,16 +54,17 @@ def engine(rt, directory, threads):
             until = time.monotonic()+120
             while time.monotonic()<until:
                 if proc.poll() is not None:
-                    raise RuntimeError("Local CPU runtime failed to start")
+                    log.seek(0)
+                    raise RuntimeError("Local image runtime failed to start: "+log.read()[-500:].decode(errors="replace"))
                 try:
                     stats = json.loads(client.request("/system_stats"))
-                    if [d["type"] for d in stats["devices"]] != ["cpu"]:
-                        raise RuntimeError("Local image worker requires a CPU-only runtime")
+                    if [d["type"] for d in stats["devices"]] != [device]:
+                        raise RuntimeError("Local image runtime device mismatch")
                     break
                 except OSError:
                     time.sleep(0.25)
             else:
-                raise TimeoutError("Local CPU runtime did not become ready")
+                raise TimeoutError("Local image runtime did not become ready")
             yield client
         finally:
             if proc.poll() is None:
@@ -120,9 +125,10 @@ def cycle(db, state, runtime, window, threads):
         return not current or current[0] or current[1] < millis()-120000
     try:
         settings = json.loads(stored_options) if stored_options else {}
-        with tempfile.TemporaryDirectory(dir=state) as temp, engine(runtime,Path(temp),threads) as renderer:
+        with tempfile.TemporaryDirectory(dir=state) as temp, engine(runtime,Path(temp),threads,settings.get("device","cuda")) as renderer:
             refresh_catalog(db,renderer)
             files,receipt = renderer.render_job(prompt,reference,settings,cancelled)
+            receipt["device"]=settings.get("device","cuda")
         if cancelled():
             raise InterruptedError()
         # Publish completion only when every image and its receipt can be read together.
@@ -141,7 +147,7 @@ def cycle(db, state, runtime, window, threads):
         db.execute("UPDATE image_requests SET state='cancelled',reference=NULL,updated=? WHERE id=?",(millis(),key))
     except Exception as error:
         db.rollback()
-        print("CPU image job failed:",type(error).__name__,file=sys.stderr,flush=True)
+        print("Local image job failed:",type(error).__name__,file=sys.stderr,flush=True)
         db.execute("UPDATE image_requests SET state='failed',error=?,reference=NULL,updated=? WHERE id=?",
                    (str(error),millis(),key))
     return True

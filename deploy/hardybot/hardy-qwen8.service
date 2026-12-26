@@ -1,0 +1,15 @@
+[Unit]
+Description=Qualify Qwen UD-Q8 and FLUX on Hardybot during quiet hours
+After=hardy-strata.service hardy-image-worker.service
+RequiresMountsFor=/mnt/hardyai-documents/jarvis-workshop
+ConditionPathExists=!/mnt/hardyai-documents/jarvis-workshop/model-services/flux-strata-20261226/qualification.json
+RefuseManualStart=yes
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=25min
+TimeoutStopSec=6min
+EnvironmentFile=/etc/systemd/system/hardy-qwen8.env
+ExecStart=/usr/bin/python3 -I /opt/hardy-home-credentials/source/deploy/hardybot/qualify-qwen8.py run ${PREPARED_SHA256}
+ExecStopPost=/usr/bin/python3 -I /opt/hardy-home-credentials/source/deploy/hardybot/qualify-qwen8.py recover ${PREPARED_SHA256}

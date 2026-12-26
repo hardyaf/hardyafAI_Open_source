@@ -1,5 +1,5 @@
 [Unit]
-Description=Hardy Home local CPU image worker
+Description=Hardy Home local FLUX Q4 image worker
 RequiresMountsFor=/mnt/hardyai-documents/jarvis-workshop
 
 [Service]
@@ -10,7 +10,12 @@ Nice=12
 Restart=on-failure
 RestartSec=3
 KillMode=control-group
-PrivateDevices=true
+DevicePolicy=closed
+DeviceAllow=/dev/nvidiactl rw
+DeviceAllow=/dev/nvidia-uvm rw
+DeviceAllow=/dev/nvidia-uvm-tools rw
+DeviceAllow=/dev/nvidia0 rw
+DeviceAllow=/dev/nvidia1 rw
 PrivateNetwork=true
 PrivateTmp=true
 NoNewPrivileges=true
@@ -19,7 +24,7 @@ Environment=HF_HUB_OFFLINE=1
 StateDirectory=hardy-image-worker
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/hardy-image-worker
-ExecStart=/mnt/hardyai-documents/jarvis-workshop/image-runtime/venv/bin/python -B /opt/hardy-home-credentials/source/services/household-control/image-shift/worker.py --runtime /mnt/hardyai-documents/jarvis-workshop/image-runtime --state /var/lib/hardy-image-worker --window /mnt/hardyai-documents/jarvis-workshop/system/opt/jarvis-data/family/image-hours.json
+ExecStart=/mnt/hardyai-documents/jarvis-workshop/model-services/flux-strata-20261226/image-runtime/venv/bin/python -B /opt/hardy-home-credentials/source/services/household-control/image-shift/worker.py --runtime /mnt/hardyai-documents/jarvis-workshop/model-services/flux-strata-20261226/image-runtime --state /var/lib/hardy-image-worker --window /mnt/hardyai-documents/jarvis-workshop/system/opt/jarvis-data/family/image-hours.json
 
 [Install]
 WantedBy=multi-user.target

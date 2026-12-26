@@ -1,6 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {ImageQueue} from '../../services/household-control/src/image-shift/queue.mjs';
-import {registerImageControls} from './image-controls.mjs';
+import {registerImageControls,recipeModel} from './image-controls.mjs';
 
 // The provider request has no session identity. A bound model override carries
 // the job ID across native async dispatch, including review-before-delivery.
@@ -23,26 +23,28 @@ export function registerLocalImages(api,ensureOwned) {
       // reference slots explicitly after capturing the signed original.
       if(uploaded){params.image="";params.images=[];}
       const invocation=event.toolCallId??context.toolCallId??JSON.stringify([context.runId,event.params]);
-      const recipe=/^hardy-local\/sdxl-(idle-)?recipe-([a-f0-9]{64})$/.exec(params.model??'');
+      const recipe=/^hardy-local\/(?:flux-q4|sdxl)-(idle-)?recipe-([a-f0-9]{64})$/.exec(params.model??'');
       if(params.model?.includes('recipe-')&&!recipe)throw Error('Invalid local render recipe handle.');
       const options=recipe?queue().recipe(owner.chat,recipe[2]):{};
+      if(!recipe && /^hardy-local\/sdxl(?:-idle)?$/.test(params.model??''))options.model='sdxl';
+      const model=recipeModel(options);
       for(const key of ['quality','size','aspectRatio','resolution','timeoutMs','outputFormat'])
         if(params[key]!==undefined)options[key]=params[key];
       if(params.count!==undefined)options.batch_size=params.count;
       if(options.timeoutMs!==undefined)params.timeoutMs=options.timeoutMs;
       const id=queue().reserve({...owner,invocation,options:Object.keys(options).length?options:undefined});
-      const deferred=Boolean(recipe?.[1])||params.model==='hardy-local/sdxl-idle';
-      return {params:{...params,model:'hardy-local/'+(deferred?'sdxl-idle-':'sdxl-')+id}};
+      const deferred=Boolean(recipe?.[1])||params.model?.endsWith('-idle');
+      return {params:{...params,model:'hardy-local/'+model+(deferred?'-idle-':'-')+id}};
     } catch(error) {return {block:true,blockReason:error.message};}
   },{registrationId:'hardy-local-image-request'});
   api.registerImageGenerationProvider({
-    id:'hardy-local',label:'Hardy Home local SDXL',defaultModel:'sdxl',
+    id:'hardy-local',label:'Hardy Home local FLUX Q4',defaultModel:'flux-q4',
     capabilities:{generate:{supportsSize:true,supportsAspectRatio:true,supportsResolution:true},
       edit:{enabled:true,maxInputImages:1,supportsSize:true,supportsAspectRatio:true,supportsResolution:true},
       output:{qualities:['auto','low','medium','high','xhigh','max'],formats:['png','jpeg','webp']}},
     isConfiguredAsync:async()=>true,
     async generateImage(request) {
-      const matched=/^sdxl-(idle-)?([0-9a-f]{64})$/.exec(request.model);
+      const matched=/^(?:flux-q4|sdxl)-(idle-)?([0-9a-f]{64})$/.exec(request.model);
       const id=matched?.[2];
       if(!id || (request.inputImages?.length??0)>1) throw Error('A household image request and at most one drawing are required.');
       const q=queue();
@@ -57,7 +59,7 @@ export function registerLocalImages(api,ensureOwned) {
               const format=buffer[0]===0xff?'jpeg':buffer.toString('ascii',0,4)==='RIFF'?'webp':'png';
               return {buffer,mimeType:'image/'+format,fileName:'jarvis-drawing-'+(index+1)+'.'+format};
             });
-            return {images,model:'sdxl',metadata:{jobId:id}};
+            return {images,model:request.model.startsWith('sdxl-')?'sdxl':'flux-q4',metadata:{jobId:id}};
           }
           if(!result || ['failed','cancelled'].includes(result.state)) throw Error(result?.error??'Local image request cancelled.');
           await delay(500,undefined,{signal:request.signal});
