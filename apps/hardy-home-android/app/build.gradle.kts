@@ -11,8 +11,8 @@ android {
         applicationId = "family.hardy.home"
         minSdk = 31
         targetSdk = 37
-        versionCode = 37
-        versionName = "0.19.0-alpha"
+        versionCode = 38
+        versionName = "0.19.1-alpha"
         resValue("string", "household_public_origin", providers.gradleProperty("householdPublicOrigin").getOrElse(""))
         resValue("string", "household_lan_origins", providers.gradleProperty("householdLanOrigins").getOrElse(""))
 

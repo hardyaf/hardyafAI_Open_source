@@ -11,6 +11,7 @@ import { createSecureListener } from "../platform/secure-listener.ts";
 import { createHomeAssetRoutes } from "../client-views/static.ts";
 import { sendJson } from "../http-codec.ts";
 import { ConnectionRepository } from "./repository.ts";
+import { migrateLegacyHealthBindings, fitbitWiringDrift } from "./health-migration.ts";
 import { ConnectionsService } from "./service.ts";
 import { ConnectionsError } from "./contracts.ts";
 import { loadDomainConfiguration } from "../domain-runtime/configuration.ts";
@@ -175,8 +176,35 @@ async function main() {
   const applicationOwner = configuration.execution.workshop?.ownerProfileId;
   const profile = applicationOwner && database.getProfile(applicationOwner);
   const providerOwner = profile && profile.role === "admin" && profile.capabilities.includes("manageAccess") ? profile.id : undefined;
-  const service = new ConnectionsService({ store: new ConnectionRepository(database.domainConnection()),
+  const connectionStore = new ConnectionRepository(database.domainConnection());
+  const service = new ConnectionsService({ store: connectionStore,
     vault, timeZone:configuration.google.timezone, google: await createGoogleProvider(), securityReady: credentialIsolationReady, providerOwner });
+  // HH-FITBIT-002: carry legacy protected-config Fitbit cloud wiring into the
+  // Connections store at startup and surface wiring drift instead of failing
+  // silently at the first read. Never blocks or fails the listener.
+  void (async () => {
+    const log = (line: string) => { process.stdout.write("fitbit-wiring: " + line + "\n"); };
+    try {
+      const legacy = configuration.fitbit?.cloud?.profiles ?? {};
+      if (Object.keys(legacy).length) {
+        if(!credentialIsolationReady())throw new Error("credential_isolation_unavailable");
+        const reports = await migrateLegacyHealthBindings({
+          store: connectionStore, vault, legacy,
+          clientOwners: profileId => providerOwner && providerOwner !== profileId ? [providerOwner, profileId] : [profileId],
+        });
+        for (const report of reports) {
+          if (report.state === "migrated") log(`migrated legacy cloud binding for profile ${report.profileId} -> ${report.connectionId}`);
+          else if (report.state !== "already_linked") log(`profile ${report.profileId} ${report.state}: ${report.reason ?? "unknown"}`);
+        }
+      }
+      for (const item of fitbitWiringDrift({ deviceProfiles: Object.keys(configuration.fitbit?.profiles ?? {}),
+        cloudLinkPresent: profileId => !!connectionStore.healthLink?.(profileId) })) {
+        log(`drift ${item.issue} profile ${item.profileId}: ${item.guidance}`);
+      }
+    } catch {
+      log("startup check unavailable. Check credential isolation and Health bindings.");
+    }
+  })();
   const plaid = new PlaidService({ store: new PlaidStore(database.domainConnection()), vault, provider: new HttpPlaidProvider(), providerOwner });
   const application = createCredentialIngress({ database, service, plaid,
     catalog: configuration.requesterStorePolicy ? new DestinationCatalog(database.domainConnection(),configuration.google) : undefined,

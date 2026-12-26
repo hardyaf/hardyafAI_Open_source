@@ -65,6 +65,7 @@ test("ordinary private operator invocation returns safe live status without crea
   assert.equal(result.services.find((s:any)=>s.id==="tunnel").status,"inactive");
   assert.ok(result.operations.queue.some((r:any)=>r.status==="running"&&r.count===1));
   assert.ok(Array.isArray(result.operations.recentOperations));
+  assert.equal(result.fitbit.metadataOnly,true);
   assert.equal(JSON.stringify(result).includes("private-sentinel"),false);assert.equal(f.reads(),1);assert.equal(f.native.goal,null);
   assert.equal(f.database.getSubmissionDomainBinding("fixture-source")?.goalBound,false);
   assert.deepEqual(f.sql.prepare("SELECT COUNT(*) AS n FROM domain_effects").get(),before);

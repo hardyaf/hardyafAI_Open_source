@@ -224,15 +224,47 @@ test("HH-CONV-DOMAIN-001 private adult scheduling uses her own signed mailbox ap
    assert.equal(f.providerCalls.length,1);
  }finally{await f.close();}
 });
-for(const speaker of ["theo","belle"])for(const audience of ["private","household"] as const)
-test("HH-FITBIT-001 signed Health discovery and broker "+speaker+" "+audience,async()=>{
- const f=await fixture(false,audience,false,true,speaker);
+test("HH-FITBIT-002 selects two linked trackers in one signed turn with separate write receipts",async()=>{
+ const f=await fixture(false,"private",false,true,"alex");
+ const original=globalThis.fetch,current=()=>{},writes:string[]=[];
+ try{
+   f.provider.exchange=async input=>({email:input.expectedEmail,accountId:"google-"+input.expectedEmail,
+     accessToken:"fixture-access-secret:"+input.expectedEmail,refreshToken:"fixture-refresh-secret:"+input.expectedEmail,scopes:[]});
+   globalThis.fetch=async(url,options)=>{
+     const token=new Headers(options?.headers).get("authorization");
+     const member=/^Bearer fixture-access-secret:(theo|belle)@example[.]invalid$/.exec(token??"")?.[1];
+     assert.ok(member);
+     const target=String(url);
+     if(target.endsWith("/identity"))return Response.json({healthUserId:"fixture-id-"+member});
+     if(target.endsWith("pairedDevices"))return Response.json({pairedDevices:[{deviceVersion:member+" tracker"}]});
+     assert.ok(target.includes("/exercise/dataPoints"));
+     writes.push(member);
+     return Response.json({done:true,response:{name:"users/123/dataTypes/exercise/dataPoints/session-"+member}});
+   };
+   for(const owner of ["theo","belle"]){
+     const flow=await f.service.startGoogle(owner,{label:"Tracker",expectedEmail:owner+"@example.invalid",operationId:"fitbit-"+randomUUID(),permissions:{gmail:"off",calendar:"off",health:"read"}},current) as any;
+     await f.service.completeGoogle(owner,{flowId:flow.flowId,callbackUrl:"http://localhost:8787/oauth2/callback?state="+new URL(flow.authorizationUrl).searchParams.get("state")+"&code=fixture"},current);
+   }
+   for(const memberId of ["theo","belle","theo"]){
+     const devices=await f.invoke("household_fitbit_stats",{memberId,metric:"devices"}) as any;
+     assert.equal(devices.devices[0].model,memberId+" tracker");
+     await f.invoke("household_fitbit_sync",{memberId,action:"create",metric:"exercise",exerciseType:"WALKING",startTime:"2026-12-23T09:00:00-05:00",endTime:"2026-12-23T09:10:00-05:00"});
+   }
+   assert.deepEqual(writes,["theo","belle"]);
+   assert.equal(f.sql.prepare("SELECT count(*) AS n FROM domain_effects WHERE profile_id='alex' AND state='committed'").get()?.n,2);
+ }finally{globalThis.fetch=original;await f.close();}
+});
+
+for(const [actor,owner] of [["theo","theo"],["belle","belle"],["alex","theo"],["natasha","belle"]])for(const audience of ["private","household"] as const)
+test((actor===owner?"HH-FITBIT-001 signed Health":"HH-FITBIT-002 selected Health")+" discovery and broker "+actor+" for "+owner+" "+audience,async()=>{
+ const f=await fixture(false,audience,false,true,actor);
+ const selection=actor===owner?{}:{memberId:owner};
  const original=globalThis.fetch,current=()=>{};
- const peer=speaker==="theo"?"belle":"theo";
- let identity="fixture-health-"+speaker,reads=0,deny=false;
+ const peer=owner==="theo"?"belle":"theo";
+ let identity="fixture-health-"+owner,reads=0,deny=false;
  const manual:string[]=[];
  try{
-   f.provider.exchange=async input=>({email:input.expectedEmail,accountId:"google-"+speaker,accessToken:"oauth-fixture",
+   f.provider.exchange=async input=>({email:input.expectedEmail,accountId:"google-"+owner,accessToken:"oauth-fixture",
      refreshToken:"fixture-refresh-secret:"+input.expectedEmail,scopes:[]});
    globalThis.fetch=async(url,options)=>{
      const target=String(url);
@@ -265,25 +297,43 @@ test("HH-FITBIT-001 signed Health discovery and broker "+speaker+" "+audience,as
      return f.service.completeGoogle(owner,{flowId:flow.flowId,callbackUrl:"http://localhost:8787/oauth2/callback?state="+new URL(flow.authorizationUrl).searchParams.get("state")+"&code=fixture"},current);
    };
    const permissions={gmail:"off",calendar:"off",health:"read"};
-   await assert.rejects(link(speaker,{...permissions,health:"admin"}),/invalid_google_permissions/);
-   await link(speaker,permissions);
-   const id=f.store.healthLink(speaker)!.id;
-   const snapshot=await f.service.snapshot(speaker);
+   await assert.rejects(link(owner,{...permissions,health:"admin"}),/invalid_google_permissions/);
+   await link(owner,permissions);
+   const id=f.store.healthLink(owner)!.id;
+   const device=await f.invoke("household_fitbit_status",selection) as any;
+   assert.equal(device.wiring.profileId,owner);
+   assert.equal(device.fitbit.dataConnection,"connected");
+   assert.equal(device.fitbit.issue,"fitbit_not_bound");
+   assert.match(device.wiring.checklist,/CLOUD-SETUP-CHECKLIST/);
+   const snapshot=await f.service.snapshot(owner);
    assert.equal((snapshot.connections[0] as any).permissions.health,"read");
    assert.ok(!JSON.stringify(snapshot).includes(identity));
    const catalog=new DestinationCatalog(f.sql,f.configuration.google);
-   assert.equal(catalog.list(speaker,"gmail").length,0);
+   assert.equal(catalog.list(owner,"gmail").length,0);
    await assert.rejects(f.service.fitbitStats(peer,{},current),/fitbit_cloud_not_configured/);
    await assert.rejects(link(peer,permissions),/fitbit_binding_conflict/);
    assert.equal(f.store.list(peer).length,0);
-   await assert.rejects(link(speaker,permissions,"second@example.invalid"),/fitbit_account_already_linked/);
-   const invoke=(args:object)=>f.invoke("household_fitbit_stats",args) as Promise<any>;
+   await assert.rejects(link(owner,permissions,"second@example.invalid"),/fitbit_account_already_linked/);
+   const invoke=(args:object)=>f.invoke("household_fitbit_stats",{...selection,...args}) as Promise<any>;
+   if(actor!==owner){
+     const self=await f.invoke("household_fitbit_stats",{}) as any;
+     assert.equal(self.wiring.profileId,actor);
+     assert.equal(self.error,"fitbit_cloud_not_configured");
+   }
+   const missing=await invoke({memberId:"missing-member"});
+   assert.equal(missing.wiring.profileId,"missing-member");
+   assert.equal(missing.error,"fitbit_cloud_not_configured");
+   await assert.rejects(invoke({memberId:""}));
+   await assert.rejects(f.service.fitbitStats(actor,{memberId:owner},current));
    const sleep=await invoke({metric:"sleep",days:3,endDate:"2026-12-24"});
+   if(actor!==owner)assert.equal(sleep.memberId,owner);
    assert.equal(sleep.points[0].pointId,"night-1");
    assert.equal(sleep.points[0].sleep.isMainSleep,true);
    const entry={metric:"exercise",action:"create",startTime:"2026-12-23T09:00:00-05:00",endTime:"2026-12-23T09:10:00-05:00",exerciseType:"WALKING",distanceMeters:1000};
-   const log=(args:object)=>f.invoke("household_fitbit_sync",args) as Promise<any>;
+   const log=(args:object)=>f.invoke("household_fitbit_sync",{...selection,...args}) as Promise<any>;
    const created=await log(entry);
+   if(actor!==owner)assert.equal(created.result.memberId,owner);
+   assert.equal(f.sql.prepare("SELECT profile_id FROM domain_effects WHERE operation_id=?").get(created.operation.operationId)?.profile_id,actor);
    assert.equal(created.result.pointId,"entry-1");
    await log(entry); // durable operation receipt prevents duplicate writes
    await log({...entry,action:"update",pointId:"entry-1"});
@@ -291,29 +341,35 @@ test("HH-FITBIT-001 signed Health discovery and broker "+speaker+" "+audience,as
    await log(remove);
    assert.deepEqual(manual,["POST","PATCH","POST"]);
    await assert.rejects(invoke(remove));
-   await assert.rejects(f.service.fitbitStats(speaker,remove,current));
+   await assert.rejects(f.service.fitbitStats(owner,remove,current));
    await assert.rejects(log({...remove,pointId:"../entry-1"}));
    const steps=await invoke({metric:"steps",days:7});
    assert.equal(steps.countSum,0);assert.equal(steps.days.length,1);
    const devices=await invoke({metric:"devices"});
    assert.deepEqual(devices.devices,[{model:"Charge 6",lastSyncTime:"2026-12-01T13:30:00Z"}]);
-   await assert.rejects(f.service.fitbitStats(speaker,{profileId:peer},current));
-   await assert.rejects(f.service.fitbitStats(speaker,{days:31},current));
+   await assert.rejects(f.service.fitbitStats(owner,{profileId:peer},current));
+   await assert.rejects(f.service.fitbitStats(owner,{days:31},current));
    assert.doesNotMatch(JSON.stringify([steps,devices]),/secret|token|fixture-health/);
-   await link(speaker,{...permissions,gmail:"read",health:"off"});
-   assert.equal(f.store.healthLink(speaker)?.id,id);
-   assert.equal(catalog.list(speaker,"gmail").length,1);
+   await link(owner,{...permissions,gmail:"read",health:"off"});
+   assert.equal(f.store.healthLink(owner)?.id,id);
+   assert.equal(catalog.list(owner,"gmail").length,1);
    deny=true;
    await assert.rejects(invoke({metric:"steps"}),/fitbit_cloud_read_denied/);
    assert.equal((await invoke({metric:"devices"})).devices.length,1);
-   assert.equal(f.store.get(speaker,id)?.status,"connected");
+   assert.equal(f.store.get(owner,id)?.status,"connected");
    identity="different-account";
    const before=reads;
    await assert.rejects(invoke({metric:"devices"}),/fitbit_identity_mismatch/);
    await assert.rejects(log({...entry,distanceMeters:2000}),/fitbit_identity_mismatch/);
    assert.equal(reads,before);
-   await f.service.disconnect(speaker,id,{operationId:"disconnect-health-fixture"},current);
-   assert.equal(f.store.healthLink(speaker),undefined);
+   await f.service.disconnect(owner,id,{operationId:"disconnect-health-fixture"},current);
+   assert.equal(f.store.healthLink(owner),undefined);
+   const absent=await invoke({metric:"devices"});
+   assert.equal(absent.ok,false);
+   assert.equal(absent.error,"fitbit_cloud_not_configured");
+   assert.equal(absent.wiring.profileId,owner);
+   assert.match(absent.wiring.guidance.join(" "),/Connections/);
+   assert.match(absent.wiring.checklist,/CLOUD-SETUP-CHECKLIST/);
  }finally{globalThis.fetch=original;await f.close();}
 });
 

@@ -28,6 +28,12 @@ export const connectionMetadataMigration = `
     identity_digest TEXT NOT NULL UNIQUE,
     health_only INTEGER NOT NULL
   );
+  -- A removed grant must never be restored from stale protected configuration.
+  CREATE TABLE IF NOT EXISTS health_link_retirements (
+    owner_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE
+  );
+  CREATE TRIGGER IF NOT EXISTS retire_legacy_health AFTER DELETE ON health_account_bindings
+    BEGIN INSERT OR IGNORE INTO health_link_retirements(owner_id) VALUES(OLD.owner_id); END;
   CREATE TRIGGER IF NOT EXISTS disconnect_health AFTER UPDATE OF status ON credential_connections
     WHEN NEW.status='disconnected'
     BEGIN DELETE FROM health_account_bindings WHERE connection_id=NEW.id; END;
@@ -77,6 +83,28 @@ export class ConnectionRepository implements ConnectionsStore {
       ON CONFLICT(owner_id) DO UPDATE SET health_only=excluded.health_only
       WHERE connection_id=excluded.connection_id AND identity_digest=excluded.identity_digest`).run(identityDigest,Number(healthOnly),owner,id);
     if(result.changes!==1)throw new Error("fitbit_binding_conflict");
+  }
+
+  importLegacyHealth(row:ConnectionRecord,digest:string,clientOwners:string[],clientId:string,clientSecretId:string) {
+    const db=this.database,owner=row.ownerProfileId;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if(this.healthLink(owner))return "already_linked";
+      if(db.prepare("SELECT 1 FROM health_link_retirements WHERE owner_id=?").get(owner))return "retired";
+      if(!clientOwners.some(id=>this.list(id).some(c=>c.kind==="google_client" && c.status==="connected" &&
+          c.clientId===clientId && c.secretId===clientSecretId)))return "google_client_not_configured";
+      // A prior consent, revoked row, or partially saved credential needs explicit reconciliation.
+      if(db.prepare(`SELECT 1 FROM credential_connections WHERE id=? OR secret_id=? OR
+        (kind='google' AND owner_profile_id=? AND (account_id=? OR lower(account)=lower(?)))`)
+        .get(row.id,row.secretId,owner,row.accountId!,row.account!))return "connection_exists";
+      if(this.healthConflict(owner,row.id,digest))return "fitbit_binding_conflict";
+      this.save(row);
+      this.bindHealth(owner,row.id,digest,true);
+      db.exec("COMMIT");
+      return "migrated";
+    } finally {
+      if(db.isTransaction)db.exec("ROLLBACK");
+    }
   }
 
   sharedWebsiteConnections(): ConnectionRecord[] {

@@ -1,3 +1,4 @@
+import { fitbitMember } from "../fitbit/contracts.ts";
 import {ScheduleCapabilities,permits} from "../domains/scheduling/capability.ts";
 import {ScheduledAccess} from "../domain-runtime/scheduled-access.ts";
 import { canSpeak, isFamilyChat } from "../family-routing.ts";
@@ -83,7 +84,9 @@ export function createNativeCredentialConsumer(options: {
           throw new ConnectionsError("signed_member_required",403);
         const current=()=>{scope.principal.assertCurrent();options.service.assertSecure();};
         current();
-        const result=await options.service[writing?"fitbitEntry":"fitbitStats"](scope.principal.profileId,input.args,current);
+        const {memberId,...args}=object(input.args);
+        const owner=fitbitMember(memberId,scope.principal.profileId);
+        const result=await options.service[writing?"fitbitEntry":"fitbitStats"](owner,args,current);
         current();sendJson(response,200,result);return;
       }
       if(scheduledCalendar && capability && scope.packet?.scheduledMemberGrant){

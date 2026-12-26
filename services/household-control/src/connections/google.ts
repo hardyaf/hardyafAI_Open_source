@@ -79,6 +79,26 @@ export async function createGoogleProvider(): Promise<GoogleProvider> {
       if (messageInput && (!context || !/^[a-f0-9]{64}$/.test(context.messageScope))) throw new ConnectionsError("google_message_scope_required", 403);
       const url = readUrl(operation, messageInput ?? input, context?.operationKey);
       const fetchJson=(target:URL)=>googleHttp(accessToken,target,'GET',undefined,context?.signal);
+      // Google may return no events on an intermediate page. Never report
+      // an empty window while a continuation or a malformed response remains.
+      if(operation==="calendar.list"){
+        const seen=new Set<string>(url.searchParams.getAll("pageToken"));
+        for(let page=0;page<8;page++){
+          const value=await fetchJson(url);
+          if(!value || typeof value!=="object" || Array.isArray(value) ||
+             (value.kind!==undefined && value.kind!=="calendar#events") || value.error!==undefined ||
+             (value.items===undefined && value.kind!=="calendar#events" && !value.nextPageToken) ||
+             (value.items!==undefined && !Array.isArray(value.items)))
+            throw new ConnectionsError("google_calendar_list_invalid",503);
+          const token=value.nextPageToken;
+          if(token!==undefined && (typeof token!=="string" || token.length>4096 || seen.has(token)))
+            throw new ConnectionsError("google_calendar_list_incomplete",503);
+          if(value.items?.length || !token)return {...value,items:value.items??[]};
+          seen.add(token);
+          url.searchParams.set("pageToken",token);
+        }
+        throw new ConnectionsError("google_calendar_list_incomplete",503);
+      }
       const value=await fetchJson(url);
       if (operation==="gmail.search") {
         const page=object(value);

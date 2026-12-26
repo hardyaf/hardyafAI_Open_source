@@ -132,8 +132,12 @@ selection and household data ownership are unchanged.
 
 A signed speaker can ask Jarvis to start a session, check its status or stop it in
 Private or Main. The chat tool uses the same protected profile-to-guest mapping as
-the phone button. The caller supplies no guest or account. A profile without a
-binding gets `fitbit_not_bound`. Pair and verify a new guest before binding it.
+the phone button. Jarvis selects the tracker owner's household profile with
+`memberId` on status, sync and stats. Omission defaults to the signed speaker.
+Keep the same member across pages and follow-up calls. The original speaker
+remains the actor. No guest ID, account token or path is accepted. A missing
+binding reports `fitbit_not_bound` for the selected member without switching
+to another tracker. Pair and verify a new guest before binding it.
 The family tools work without enabling any unrelated child profile grants.
 
 - `household_fitbit_status` reports session state and where to keep the tracker.

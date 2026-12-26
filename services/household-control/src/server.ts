@@ -4,6 +4,7 @@ import {createConversationOrganizationRoutes} from "./conversation-organization-
 import { maximumReceiptPhotoBytes, receiptCapturePath } from "./client-views/receipt-capture.ts";
 import { HOUSEHOLD_SERVICE_VERSION } from "./version.ts";
 import { createSecureListener } from "./platform/secure-listener.ts";
+import { fitbitWiring, healthConnection } from "./fitbit/wiring.ts";
 import { createFitbitRoutes } from "./fitbit/routes.ts";
 import { DeviceEffectStore } from "./fitbit/device-effects.ts";
 import { canSpeak, familyAgentId } from "./family-routing.ts";
@@ -629,7 +630,11 @@ function createRuntime() {
       policies=new NativeExecutionPolicies({configPath:configuration.execution.nativeConfigPath,image:configuration.execution.sandboxImage,workshop:configuration.execution.workshop});
       domains=new HouseholdDomainRuntime({database,adapter,artifacts,configuration,
         connectedGoogle:process.env.HARDY_CREDENTIALS_CONSUMER_SOCKET ? new ConnectedGoogleClient(process.env.HARDY_CREDENTIALS_CONSUMER_SOCKET) : undefined});
-      if (configuration.fitbit) fitbitRoutes=createFitbitRoutes({configuration:configuration.fitbit,effects:new DeviceEffectStore(database.domainConnection()),assertCurrent:assertDeviceCurrent});
+      void fitbitWiring(database.domainConnection(),configuration.fitbit).then(
+        report=>console.info("fitbit-wiring",JSON.stringify(report)),
+        ()=>console.warn("fitbit-wiring: startup report unavailable"));
+      if (configuration.fitbit) fitbitRoutes=createFitbitRoutes({configuration:configuration.fitbit,
+        connection:owner=>healthConnection(database.domainConnection(),owner),effects:new DeviceEffectStore(database.domainConnection()),assertCurrent:assertDeviceCurrent});
       receiptCaptures = domains.createReceiptCapture(resolve(stateRoot, "household-finances", "ledger.sqlite"), assertDeviceCurrent);
       clientRoutes=createClientViewRoutes({store,artifacts,reads:domains.clientQueries,assertCurrent:assertDeviceCurrent,
         progress:async(_profile,conversation,current)=>{current();const value=await (adapter as OpenClawAgentAdapter).getProgress(conversation);current();return value;}});

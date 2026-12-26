@@ -8,6 +8,7 @@ import type { FitbitConfiguration, FitbitController } from "./contracts.ts";
 
 const root = "/v1/fitbit";
 export function createFitbitRoutes(options: {
+  connection?:(owner:string)=>import("./contracts.ts").FitbitSnapshot["dataConnection"];
   configuration: FitbitConfiguration; effects: DeviceEffectStore;
   assertCurrent(context: RequestContext): void; controller?: FitbitController;
 }) {
@@ -45,6 +46,7 @@ export function createFitbitRoutes(options: {
       if (url.search) throw fitbitError("invalid_fitbit_request",400);
       if (request.method === "GET" && url.pathname === root) {
         const snapshot = projectSnapshot(await controller.execute("status",binding.guestId,current),options.configuration.locationLabel);
+        snapshot.dataConnection=options.connection?.(context.profile.id)??"not_connected";
         current(); sendJson(response,200,{ fitbit: snapshot }); return true;
       }
       if (!["POST","DELETE"].includes(request.method ?? "") || url.pathname !== root + "/sync") {
@@ -61,12 +63,14 @@ export function createFitbitRoutes(options: {
         "fitbit." + action, { guestId: binding.guestId });
       if (prior.replayed) {
         const snapshot=projectSnapshot(await controller.execute("status",binding.guestId,current),options.configuration.locationLabel);
+        snapshot.dataConnection=options.connection?.(context.profile.id)??"not_connected";
         current(); sendJson(response,200,{...prior.result,fitbit:snapshot,replayed:true}); return true;
       }
       let dispatched = false;
       try {
         current(); dispatched = true;
         const snapshot = projectSnapshot(await controller.execute(action,binding.guestId,current),options.configuration.locationLabel);
+        snapshot.dataConnection=options.connection?.(context.profile.id)??"not_connected";
         const result = { operationId: body.operationId, accepted:true, fitbit:snapshot, replayed:false };
         options.effects.finish(context.profile.id,body.operationId,"committed",result);
         current(); sendJson(response,202,result); return true;

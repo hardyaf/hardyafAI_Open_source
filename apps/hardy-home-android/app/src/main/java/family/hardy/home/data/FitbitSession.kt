@@ -33,6 +33,7 @@ internal class FitbitSession(
     fun refresh() { scope.launch { refreshNow() } }
     private fun projection(value: JSONObject, previous: FitbitState) = previous.copy(
         available = true, phase = value.optString("phase", "unavailable"), proximity = value.optString("proximityHint"),
+        dataConnection = value.optString("dataConnection"),
         endsAt = value.optString("endsAt").takeUnless { it == "null" }.orEmpty(), notice = "",
     )
     private suspend fun refreshNow() {

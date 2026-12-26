@@ -63,6 +63,8 @@ import type { HouseholdDatabase } from "../database.ts";
 import type { OpenClawAgentAdapter } from "../openclaw-adapter.ts";
 import type { ArtifactStore } from "../platform/artifacts.ts";
 import { operationalOverview, readTaskDiagnosticEvidence } from "./diagnostics.ts";
+import {fitbitMember} from "../fitbit/contracts.ts";
+import {fitbitWiring,profileWiring} from "../fitbit/wiring.ts";
 import {LocalSystemStatusReader,readSystemStatus,systemStatusAuthorized,assertSystemStatusAuthority} from "./system-status.ts";
 import type {SystemStatusReader} from "./system-status.ts";
 import { ContactsService,ArtifactContactsSourceAccess,createContactsTools } from "../domains/contacts/index.ts";
@@ -510,7 +512,10 @@ export class HouseholdDomainRuntime {
         const status=await readSystemStatus(this.systemStatus,{signal:principal.signal,assertCurrent:()=>this.assertSystemStatusCurrent(scope)});
         const operations=operationalOverview(this.database,new Set(domainCatalog.map(t=>t.nativeName)));
         this.assertSystemStatusCurrent(scope);
-        return {...status,operations};
+        const fitbit=await fitbitWiring(this.database.domainConnection(),this.config.fitbit)
+          .catch(()=>({status:"unknown",guidance:"Check the Fitbit bindings and controller on Hardybot."}));
+        this.assertSystemStatusCurrent(scope);
+        return {...status,operations,fitbit};
       }
       if(scope.mode!=="diagnostic"&&!ownerAutonomy)throw new DomainError("explicit_diagnostic_task_required",{httpStatus:403});
       return readTaskDiagnosticEvidence({database:this.database,artifacts:this.artifacts,native:this.adapter,profileId:principal.profileId,
@@ -584,9 +589,23 @@ export class HouseholdDomainRuntime {
           return searchSharedChats(args,native,this.database,conversation=>this.adapter.listMessages(conversation,{recentOnly:true}),this.artifacts);
         return this.memory.execute(tool.name,args,native);
       case "schedule":return this.schedule.execute(tool.name,args,native);
-      case "fitbit":
+      case "fitbit": {
         if(!familyWorkshop(scope)||!principal.requesterStores)throw new DomainError("signed_member_required",{httpStatus:403});
-        return this.fitbit.execute(tool.name,args,native);
+        const memberId=fitbitMember(args.memberId,principal.profileId);
+        const wiring=profileWiring(this.database.domainConnection(),this.config.fitbit,memberId);
+        if(tool.name==="household_fitbit_status" && !wiring.deviceBound)
+          return {fitbit:{available:false,issue:"fitbit_not_bound",dataConnection:wiring.dataConnection},wiring};
+        try {
+          const value=await this.fitbit.execute(tool.name,args,native) as {fitbit?:object};
+          if(value.fitbit)return {...value,fitbit:{...value.fitbit,dataConnection:wiring.dataConnection},wiring};
+          return args.memberId===undefined ? value : {...value,memberId};
+        } catch(error) {
+          // A missing link is a recoverable read error. Never report a failed write as accepted.
+          if(tool.name!=="household_fitbit_stats" || domainErrorCode(error)!=="fitbit_cloud_not_configured")throw error;
+          principal.assertCurrent();
+          return {ok:false,error:"fitbit_cloud_not_configured",wiring};
+        }
+      }
       default:throw new DomainError("domain_tool_unavailable",{httpStatus:404});
     }
   }

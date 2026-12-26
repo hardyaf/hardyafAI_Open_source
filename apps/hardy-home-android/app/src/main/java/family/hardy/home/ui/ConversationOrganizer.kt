@@ -217,6 +217,13 @@ private fun FitbitPanel(fitbit: FitbitState, repository: HouseholdRepository) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("My Fitbit", style = MaterialTheme.typography.titleSmall)
             Text(fitbit.proximity)
+            when (fitbit.dataConnection) {
+                "connected" -> Text("Google Health is linked.")
+                "not_connected" -> Text("Link Google Health in Connections to see stats.")
+                "needs_reauthorization" -> Text("Reconnect Google Health in Connections to see stats.")
+                "unknown" -> Text("Could not verify the Google Health link.")
+                else -> Unit
+            }
             val active = fitbit.phase in setOf("starting", "running", "stopping")
             Text(when (fitbit.phase) { "idle" -> "Ready for a sync session."; "starting" -> "Starting your Fitbit connection…"; "running" -> "Sync session running."; "stopping" -> "Finishing your sync session…"; else -> "Your Fitbit connection needs help." })
             if (active && fitbit.endsAt.isNotEmpty()) Text("Session ends ${displayTime(fitbit.endsAt)}", style = MaterialTheme.typography.labelSmall)

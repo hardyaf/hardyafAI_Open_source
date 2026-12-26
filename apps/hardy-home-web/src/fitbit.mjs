@@ -11,6 +11,12 @@ export function createFitbit({ api, element, stamp }) {
   let snapshot;
   let requestId;
   let requestMethod;
+  const health = {
+    connected: ' Google Health is linked.',
+    not_connected: ' Link Google Health in Connections to see stats.',
+    needs_reauthorization: ' Reconnect Google Health in Connections to see stats.',
+    unknown: ' Could not verify the Google Health link.',
+  };
   const phrases = {
     idle: 'Ready for a sync session.',
     starting: 'Starting your Fitbit connection…',
@@ -29,7 +35,7 @@ export function createFitbit({ api, element, stamp }) {
       document.getElementById('fitbit-proximity').textContent = snapshot.proximityHint;
       const details = snapshot.endsAt && ['starting','running'].includes(snapshot.phase)
         ? ' Session ends ' + stamp(snapshot.endsAt) + '.' : '';
-      status.textContent = phrases[snapshot.phase] + details +
+      status.textContent = phrases[snapshot.phase] + details + (health[snapshot.dataConnection] || '') +
         (snapshot.phase === 'idle' && snapshot.startedAt ? ' The session ended; its last successful sync is not confirmed yet.' : '');
     }
   }

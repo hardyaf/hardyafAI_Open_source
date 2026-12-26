@@ -117,6 +117,22 @@ const cloudConfig = (family?: "all-sources" | "google-wearables") => ({ ...confi
   cloud: { profiles: { belle: { expectedIdentity: "Person-1", credentialSecretId: "secret-1" } },
     ...(family ? { defaultSourceFamily: family } : {}) } });
 
+test("HH-FITBIT-002 member selection uses the chosen guest and Health token without switching the actor",async()=>{
+  const runner=fakeRunner(snap("idle")),health=fakeHealth();
+  const domain=new FitbitDomain({...cloudConfig(),profiles:{...config.profiles,theo:{guestId:"guest2"}}},runner,health);
+  const actor=ctx("alex","household");
+  await domain.execute("household_fitbit_status",{memberId:"theo"},actor);
+  await domain.execute("household_fitbit_sync",{memberId:"belle",action:"start"},actor);
+  await domain.execute("household_fitbit_sync",{memberId:"belle",action:"stop"},actor);
+  await domain.execute("household_fitbit_stats",{memberId:"belle",metric:"devices"},actor);
+  assert.deepEqual(runner.calls.map(c=>c.args),[["status","guest2"],["start","guest1"],["stop","guest1"]]);
+  assert.deepEqual(health.calls,["token:belle","identity","devices"]);
+  assert.equal(actor.profileId,"alex");
+  await assert.rejects(domain.execute("household_fitbit_sync",{action:"start",memberId:"missing"},ctx("belle")),/fitbit_not_bound/);
+  await assert.rejects(domain.execute("household_fitbit_sync",{action:"start",memberId:""},ctx("belle")),/invalid_fitbit_member/);
+  assert.equal(runner.calls.length,3);
+});
+
 test("stats gates on the cloud configuration", async () => {
   const domain = new FitbitDomain(config, fakeRunner(snap()));
   await assert.rejects(() => domain.execute("household_fitbit_stats", {}, ctx("belle")), /fitbit_cloud_not_configured/);

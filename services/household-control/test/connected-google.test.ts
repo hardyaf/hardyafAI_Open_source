@@ -84,7 +84,7 @@ test("native Google broker rejects shared audience and revoked device before pri
 test("Google read provider uses fixed read URLs and rejects caller-selected accounts and write shapes", async () => {
   const provider = await createGoogleProvider(), previous = globalThis.fetch;
   const calls: string[] = [];
-  globalThis.fetch = async (input, options) => { calls.push(String(input)); assert.equal((options?.headers as any).authorization, "Bearer fixture-access"); return new Response(JSON.stringify({ resultSizeEstimate:0,nextPageToken:"page2" }), { status: 200 }); };
+  globalThis.fetch = async (input, options) => { calls.push(String(input)); assert.equal((options?.headers as any).authorization, "Bearer fixture-access"); return new Response(JSON.stringify(String(input).includes("/calendar/v3/")?{kind:"calendar#events",items:[]}:{ resultSizeEstimate:0,nextPageToken:"page2" }), { status: 200 }); };
   try {
     assert.deepEqual(await provider.read("fixture-access", "gmail.search", { query: "from:school", limit: 10 }),{messages:[],resultSizeEstimate:0,nextPageToken:"page2"});
     assert.equal(new URL(calls[0]).origin, "https://gmail.googleapis.com"); assert.equal(new URL(calls[0]).pathname, "/gmail/v1/users/me/messages");
@@ -158,4 +158,25 @@ test("connected calendar date windows retain configured midnight offsets across 
     {profileId:"alex",agentId:"main",sessionKey:"fixture",conversationId:"fixture",audience:"private",allowedScopes:["personal"],authorizedAttendees:[],assertCurrent(){}});
   assert.equal(received?.from,"2026-03-08T00:00:00-05:00");
   assert.equal(received?.to,"2026-03-09T00:00:00-04:00");
+});
+
+test("HH-CAL-LIST-EMPTY-001 follows empty intermediate pages and preserves real empty calendars",async()=>{
+  const provider=await createGoogleProvider(),original=globalThis.fetch;
+  const calls:URL[]=[];
+  const pages:unknown[]=[{items:[],nextPageToken:"mid+1"},{items:[{id:"real"}],nextPageToken:"more"},{kind:"calendar#events"},{items:[]}];
+  globalThis.fetch=async url=>{calls.push(new URL(String(url)));return Response.json(pages.shift());};
+  const read=()=>provider.read("test","calendar.list",{from:"2026-12-21T00:00:00Z",to:"2026-12-27T00:00:00Z",limit:5,query:"journal"});
+  try{
+    assert.deepEqual(await read(),{items:[{id:"real"}],nextPageToken:"more"});
+    const expected=new URL(calls[0]);expected.searchParams.set("pageToken","mid+1");
+    assert.equal(calls[1].href,expected.href);
+    assert.deepEqual(await read(),{kind:"calendar#events",items:[]});
+    assert.deepEqual(await read(),{items:[]});
+    for(const invalid of [{},{items:null},{items:"bad"},{kind:"wrong",items:[]},{error:{code:503}}]){
+      pages.push(invalid);
+      await assert.rejects(read(),/google_calendar_list_invalid/);
+    }
+    pages.push({nextPageToken:"loop"},{items:[],nextPageToken:"loop"});
+    await assert.rejects(read(),/google_calendar_list_incomplete/);
+  }finally{globalThis.fetch=original;}
 });

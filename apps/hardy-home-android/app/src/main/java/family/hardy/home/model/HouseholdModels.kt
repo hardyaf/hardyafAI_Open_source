@@ -84,7 +84,7 @@ internal fun List<ConversationSummary>.findTasksConversation(): ConversationSumm
 
 data class ConversationFolder(val id: String, val name: String)
 
-data class FitbitState(val available: Boolean = false, val busy: Boolean = false, val phase: String = "idle", val proximity: String = "", val endsAt: String = "", val notice: String = "")
+data class FitbitState(val available: Boolean = false, val busy: Boolean = false, val phase: String = "idle", val proximity: String = "", val dataConnection: String = "", val endsAt: String = "", val notice: String = "")
 
 data class PromptPreset(
     val id: String,
